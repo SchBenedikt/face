@@ -9,7 +9,7 @@ from ui_cache import face_thumbnail
 def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_provenance, process_existing_images):
     """Web scraping page"""
 
-    st.header("🌐 Web Image Scraping")
+    st.header("Web import", icon=":material/language:")
     st.warning(
         "Only scrape images from domains and for purposes you are authorized to use. "
         "The crawler is restricted to the hostname entered, follows robots.txt, and blocks private-network targets."
@@ -131,7 +131,7 @@ def display_scraped_images(display_image_provenance, process_existing_images):
             st.write(f"**Found {len(scraped_images)} scraped images**")
 
         with col2:
-            show_all_scraped = st.toggle("Show All Scraped", value=True, help="Show all scraped images or limit to first 20")
+            show_all_scraped = st.toggle("Show All Scraped", value=False, help="Show all scraped images or limit to first 20")
 
         # Determine how many images to show
         images_to_show = scraped_images if show_all_scraped else scraped_images[:20]
@@ -157,9 +157,6 @@ def display_scraped_images(display_image_provenance, process_existing_images):
                                 display_image_provenance(image_path)
                         except Exception:
                             st.error("Failed to load")
-
-        if len(scraped_images) > 20:
-            st.info(f"Showing first 20 of {len(scraped_images)} images")
 
         # Process button
         if st.button("🔄 Process All Scraped Images"):

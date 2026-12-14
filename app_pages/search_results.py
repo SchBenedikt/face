@@ -1,4 +1,6 @@
 """Rendering helpers for local face-search results."""
+import csv
+import io
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib.parse import urlsplit
@@ -7,9 +9,43 @@ import pandas as pd
 import streamlit as st
 
 from config import RESULTS_PER_PAGE, THUMBNAIL_SIZE
-from search_scoring import top_score_gap
+from search_scoring import format_similarity, top_score_gap
 from ui_cache import face_thumbnail
 from utils import create_thumbnail, load_and_preprocess_image, parse_face_location
+
+
+def search_results_to_csv(results: List[Dict[str, Any]]) -> str:
+    """Serialize the currently displayed results for download.
+
+    Only the ranking context is exported (no embeddings), so the file is
+    safe to share as a work list: which image ranked where, under which
+    assigned name, and at which score."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "rank", "similarity_percent", "similarity", "file_name",
+        "image_path", "person_name", "face_size_px", "location", "face_id",
+    ])
+    for rank, result in enumerate(results, start=1):
+        metadata = result.get("metadata") or {}
+        box = parse_face_location(metadata.get("location"))
+        face_size = ""
+        if box is not None:
+            top, right, bottom, left = box
+            face_size = min(right - left, bottom - top)
+        similarity = result.get("similarity")
+        writer.writerow([
+            rank,
+            format_similarity(similarity),
+            "" if similarity is None else f"{float(similarity):.3f}",
+            Path(str(metadata.get("image_path", ""))).name,
+            metadata.get("image_path", ""),
+            metadata.get("full_name", ""),
+            face_size,
+            metadata.get("location", ""),
+            result.get("face_id", result.get("id", "")),
+        ])
+    return buffer.getvalue()
 
 
 def display_search_performance(metrics, history):
@@ -37,7 +73,8 @@ def display_search_performance(metrics, history):
         count_columns[1].metric("After face filters", metrics.get("eligible_candidates", 0))
         count_columns[2].metric("Results returned", metrics.get("results_returned", 0))
         st.caption(
-            f"Similarity cutoff used: {metrics.get('threshold', 0.0):.2f}. "
+            f"Similarity cutoff used: {format_similarity(metrics.get('threshold', 0.0))} "
+            f"({float(metrics.get('threshold', 0.0)):.2f}). "
             f"Face filtering took {metrics.get('filtering_ms', 0.0):.0f} ms. "
             "Combined processing time includes detection and search, but excludes image upload and decoding. "
             "The cutoff is a ranking filter, not an identity-confidence level."
@@ -116,7 +153,7 @@ def display_search_results(results: List[Dict[str, Any]]):
     if score_gap is not None:
         st.metric(
             "Gap between top two ranking scores",
-            f"{score_gap:.3f} / 1.000",
+            f"{format_similarity(score_gap)} ({score_gap:.3f})",
             help=(
                 "This compares the two highest cosine-similarity scores in the returned list. "
                 "It is not a calibrated measure of uncertainty or identity probability."
@@ -221,17 +258,29 @@ def display_search_results(results: List[Dict[str, Any]]):
         return
 
     # Display options
-    col1, col2 = st.columns([3, 1])
+    col1, col2, col3 = st.columns([3, 1, 1])
     with col1:
         st.write(f"**{len(filtered_results)} results displayed**")
 
     with col2:
+        st.download_button(
+            "Download CSV",
+            data=search_results_to_csv(filtered_results),
+            file_name="face-search-results.csv",
+            mime="text/csv",
+            key="download_search_results_csv",
+            width="stretch",
+            help="Export the currently filtered results (rank, score, file, name) as CSV.",
+        )
+
+    with col3:
         show_all = st.toggle("Show All Images", value=False, help="Toggle pagination on/off")
 
     # Use filtered results for display
     results = filtered_results
 
     # Determine what to display
+    page_offset = 0
     if show_all:
         # Show all results
         page_results = results
@@ -263,6 +312,7 @@ def display_search_results(results: List[Dict[str, Any]]):
 
         # Calculate page slice
         start_idx = (current_page - 1) * RESULTS_PER_PAGE
+        page_offset = start_idx
         end_idx = start_idx + RESULTS_PER_PAGE
         page_results = results[start_idx:end_idx]
 
@@ -270,6 +320,7 @@ def display_search_results(results: List[Dict[str, Any]]):
     cols = st.columns(4)
 
     for i, face_data in enumerate(page_results):
+        rank = page_offset + i + 1
         with cols[i % 4]:
             try:
                 metadata = face_data.get('metadata', {})
@@ -304,17 +355,17 @@ def display_search_results(results: List[Dict[str, Any]]):
 
                 quality_indicators = []
                 if face_size >= 80:
-                    quality_indicators.append("🔍 High Res")
+                    quality_indicators.append("High resolution")
                 elif face_size >= 50:
-                    quality_indicators.append("📏 Medium Res")
+                    quality_indicators.append("Medium resolution")
                 else:
-                    quality_indicators.append("📱 Low Res")
+                    quality_indicators.append("Low resolution")
                 if face_area > 6400:
-                    quality_indicators.append("✨ Large")
+                    quality_indicators.append("Large face")
 
                 st.metric(
                     "Cosine similarity score",
-                    f"{similarity_score:.3f} / 1.000",
+                    f"{format_similarity(similarity_score)} ({similarity_score:.3f})",
                     help="A ranking value for face-embedding similarity, not a probability that the identities match.",
                 )
                 st.caption(f"Higher values rank closer · face size: {face_size}px")
@@ -322,16 +373,16 @@ def display_search_results(results: List[Dict[str, Any]]):
                 if quality_indicators:
                     st.caption(" | ".join(quality_indicators))
 
-                st.write(f"**📁 {image_path.name}**")
+                st.write(f"**#{rank} · {image_path.name}**")
 
                 person_name = metadata.get('full_name', '')
                 if person_name:
-                    st.success(f"👤 **{person_name}**")
+                    st.success(f"**{person_name}**")
 
                 _display_image_source(metadata)
 
                 face_id = face_data.get('face_id', face_data.get('id', f"face_{i}"))
-                if st.button("ℹ️ Details", key=f"search_result_details_{face_id}", help="Open full image, analyze face, or assign a name.", width='stretch'):
+                if st.button("Details", key=f"search_result_details_{face_id}", help="Open full image, analyze face, or assign a name.", width='stretch', icon=":material/info:"):
                     st.session_state.info_face_id = face_id
                     st.session_state.info_image_path = image_path
                     st.session_state.info_face_location = location

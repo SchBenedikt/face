@@ -105,5 +105,7 @@ MAX_WORKERS = 4
 EMBEDDING_DIMENSION = 512
 
 # UI settings
-RESULTS_PER_PAGE = 100  # 100 pro Seite rendert schnell, ohne 500 Bilder je Rerun
+# 24 thumbnails per page keeps the first render fast and readable; the
+# results view offers a "show all" toggle for smaller result sets.
+RESULTS_PER_PAGE = 24
 THUMBNAIL_SIZE = (240, 240)  # 240px reichen für die Übersicht und sind viel schneller

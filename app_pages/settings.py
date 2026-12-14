@@ -147,7 +147,14 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             max_value=1.0,
             value=float(current_settings["similarity_threshold"]),
             step=0.05,
-            help="Minimum similarity for search results (0 = everything, 1 = identical)",
+            help=(
+                "Minimum cosine similarity for search results "
+                "(0 = everything, 1 = identical; e.g. 0.40 is shown as 40% in results)"
+            ),
+        )
+        st.caption(
+            f"Currently saved: {float(current_settings['similarity_threshold']):.2f} "
+            f"({float(current_settings['similarity_threshold']) * 100:.0f}%)"
         )
         with st.expander("Advanced settings", expanded=False):
             st.caption("Adjust processing limits and the optional fallback detector.")
@@ -286,7 +293,10 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         st.write("**Vector Database:** ChromaDB")
 
     with col2:
-        st.write(f"**Similarity Threshold:** {current_settings['similarity_threshold']:.2f}")
+        st.write(
+            f"**Similarity Threshold:** {current_settings['similarity_threshold']:.2f} "
+            f"({current_settings['similarity_threshold'] * 100:.0f}%)"
+        )
         st.write(f"**Max Results:** {current_settings['max_results']}")
         st.write(f"**Batch Size:** {current_settings['batch_size']}")
 

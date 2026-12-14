@@ -46,6 +46,10 @@ python setup_env.py
 streamlit run app.py
 ```
 
+If you use the included virtual environment, the `Makefile` provides the
+same shortcuts: `make run` starts the app, `make test` runs the regression
+suite, and `make check` runs the repository artifact guard.
+
 **🎉 That's it!** Open your browser to `http://localhost:8501` and start exploring.
 
 On an empty installation, choose **Add local images** or open **Import images**,
