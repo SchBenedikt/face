@@ -74,7 +74,10 @@ def render_face_library_page(faces_to_csv, invalidate_persons_cache, invalidate_
 
         with col2:
             st.markdown("**Filters**")
-            min_face_size = st.slider("Minimum face size (px)", 30, 200, 50)
+            min_face_size = st.slider(
+                "Minimum face size (px)", 30, 200, 30,
+                help="Faces smaller than this are hidden. 30px matches the indexer minimum.",
+            )
 
         # Stream database metadata in bounded chunks and keep the sorted page
         # in a short-lived SQLite file instead of caching every face in session.
@@ -138,6 +141,11 @@ def render_face_library_page(faces_to_csv, invalidate_persons_cache, invalidate_
             remaining_faces = filtered_total - (current_page * faces_per_page)
             faces_on_page = min(faces_per_page, remaining_faces)
             st.write(f"Showing {faces_on_page} of {filtered_total} faces")
+            if filtered_total < total_faces:
+                st.caption(
+                    f"{total_faces - filtered_total} face(s) hidden by the search "
+                    "term or minimum face size."
+                )
 
         with nav_col4:
             if st.button("Next", disabled=(current_page >= total_pages - 1), icon=":material/chevron_right:"):

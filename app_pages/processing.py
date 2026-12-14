@@ -13,97 +13,102 @@ IMAGE_SUFFIXES = tuple(sorted(IMAGE_EXTENSIONS))
 def render_batch_processing_page(discover_image_directories, show_embedding_pipeline_status, invalidate_gallery_cache, invalidate_persons_cache):
     """Enhanced batch processing page using fast_process.py for optimal performance."""
 
-    st.header("🚀 Fast Batch Face Processing")
+    st.header("Batch processing", icon=":material/rocket_launch:")
     st.markdown("**High-performance face detection and processing using optimized algorithms**")
     show_embedding_pipeline_status()
 
-    tab1, tab2 = st.tabs(["⚡ Fast Processing", "📊 Processing Stats"])
+    # A segmented control instead of tabs: only the selected section renders,
+    # so the statistics scan below does not run on every processing rerun.
+    section = st.segmented_control(
+        "Batch processing section",
+        ["Process images", "Processing statistics"],
+        default="Process images",
+        key="batch_processing_section",
+    )
 
-    with tab1:
-        # Processing mode selection
-        col1, col2 = st.columns([2, 1])
+    if section == "Processing statistics":
+        show_processing_statistics()
+        return
 
-        with col1:
-            st.subheader("🎯 Processing Mode")
-            processing_mode = st.radio(
-                "Select Processing Mode:",
-                ["🆕 Process New Images Only", "🔄 Update All Images (Replace Existing)"],
-                help="New: Skip already processed images for faster processing\nUpdate: Replace all existing face data with fresh analysis"
-            )
-            update_existing = processing_mode.startswith("🔄")
+    # Processing mode selection
+    col1, col2 = st.columns([2, 1])
 
-        with col2:
-            # Current database statistics
-            st.subheader("📊 Database Status")
-            try:
-                from vector_store import FaceVectorStore
-                vector_store = FaceVectorStore()
-                existing_data = vector_store.collection.get()
-                total_faces = len(existing_data.get('ids', []))
+    with col1:
+        st.subheader("🎯 Processing Mode")
+        processing_mode = st.radio(
+            "Select Processing Mode:",
+            ["🆕 Process New Images Only", "🔄 Update All Images (Replace Existing)"],
+            help="New: Skip already processed images for faster processing\nUpdate: Replace all existing face data with fresh analysis"
+        )
+        update_existing = processing_mode.startswith("🔄")
 
-                # Count unique images
-                unique_images = set()
-                if existing_data and existing_data.get('metadatas'):
-                    metadatas = existing_data.get('metadatas') or []
-                    for metadata in metadatas:
-                        if metadata and 'image_path' in metadata and isinstance(metadata['image_path'], str):
-                            unique_images.add(Path(metadata['image_path']).name)
+    with col2:
+        # Current database statistics. Reuse the session store and its
+        # cached stats instead of opening a second ChromaDB client and
+        # scanning every metadata row on each rerun.
+        st.subheader("Database status", icon=":material/database:")
+        try:
+            vector_store = st.session_state.get("vector_store")
+            if vector_store is None:
+                st.warning("Vector database is unavailable.")
+            else:
+                stats = vector_store.get_collection_stats()
+                if "error" in stats:
+                    st.error(f"Could not load database stats: {stats['error']}")
+                else:
+                    total_faces = int(stats.get("total_faces", 0))
+                    unique_images = int(stats.get("unique_images", 0))
+                    st.metric("Total Faces", f"{total_faces:,}")
+                    st.metric("Unique Images", f"{unique_images:,}")
+                    if total_faces > 0:
+                        avg_faces = total_faces / unique_images if unique_images else 0
+                        st.metric("Avg Faces/Image", f"{avg_faces:.1f}")
+        except Exception as e:
+            st.error(f"Could not load database stats: {e}")
 
-                st.metric("Total Faces", f"{total_faces:,}")
-                st.metric("Unique Images", f"{len(unique_images):,}")
+    st.divider()
 
-                if total_faces > 0:
-                    avg_faces = total_faces / len(unique_images) if unique_images else 0
-                    st.metric("Avg Faces/Image", f"{avg_faces:.1f}")
+    # Directory selection
+    st.subheader("📁 Directory Selection")
 
-            except Exception as e:
-                st.error(f"Could not load database stats: {e}")
+    # Auto-detect available directories with image counts
+    available_dirs = discover_image_directories()
 
+    if not available_dirs:
+        st.warning("📂 No image directories found. Please download or scrape images first.")
+        return
+
+    # Directory selection
+    selected_option = st.selectbox(
+        "Choose directory to process:",
+        options=[option[0] for option in available_dirs],
+        index=0,
+        help="Most recent downloaded directories are shown first"
+    )
+
+    # Get actual directory path
+    selected_dir = None
+    for option, path in available_dirs:
+        if option == selected_option:
+            selected_dir = path
+            break
+
+    if selected_dir:
+        st.success(f"📁 Selected: `{selected_dir}`")
+
+        # Processing button
         st.divider()
 
-        # Directory selection
-        st.subheader("📁 Directory Selection")
+        col1, col2, col3 = st.columns([1, 2, 1])
+        with col2:
+            if st.button(
+                f"🚀 {'Update' if update_existing else 'Process'} Images",
+                type="primary",
+                width='stretch',
+                help=f"{'Replace existing face data' if update_existing else 'Add new faces only'}"
+            ):
+                process_with_fast_engine(selected_dir, update_existing, invalidate_gallery_cache, invalidate_persons_cache)
 
-        # Auto-detect available directories with image counts
-        available_dirs = discover_image_directories()
-
-        if not available_dirs:
-            st.warning("📂 No image directories found. Please download or scrape images first.")
-            return
-
-        # Directory selection
-        selected_option = st.selectbox(
-            "Choose directory to process:",
-            options=[option[0] for option in available_dirs],
-            index=0,
-            help="Most recent downloaded directories are shown first"
-        )
-
-        # Get actual directory path
-        selected_dir = None
-        for option, path in available_dirs:
-            if option == selected_option:
-                selected_dir = path
-                break
-
-        if selected_dir:
-            st.success(f"📁 Selected: `{selected_dir}`")
-
-            # Processing button
-            st.divider()
-
-            col1, col2, col3 = st.columns([1, 2, 1])
-            with col2:
-                if st.button(
-                    f"🚀 {'Update' if update_existing else 'Process'} Images",
-                    type="primary",
-                    width='stretch',
-                    help=f"{'Replace existing face data' if update_existing else 'Add new faces only'}"
-                ):
-                    process_with_fast_engine(selected_dir, update_existing, invalidate_gallery_cache, invalidate_persons_cache)
-
-    with tab2:
-        show_processing_statistics()
 
 
 def process_with_fast_engine(directory_path, update_existing, invalidate_gallery_cache, invalidate_persons_cache):
@@ -288,8 +293,10 @@ def show_processing_statistics():
     st.subheader("📊 Database Statistics")
 
     try:
-        from vector_store import FaceVectorStore
-        vector_store = FaceVectorStore()
+        vector_store = st.session_state.get("vector_store")
+        if vector_store is None:
+            st.warning("Vector database is unavailable.")
+            return
         existing_data = vector_store.collection.get()
 
         if not existing_data or not existing_data.get('ids'):
@@ -367,9 +374,10 @@ def show_processing_statistics():
 def render_image_import_page(load_query_image, invalidate_persons_cache, invalidate_gallery_cache):
     """Image upload and processing page"""
 
-    st.header("📥 Image Upload & Processing")
+    st.header("Import images", icon=":material/upload:")
+    st.caption("Upload new images, or index images already in the app's image folders.")
 
-    tab1, tab2 = st.tabs(["Upload Images", "Process Existing Images"])
+    tab1, tab2 = st.tabs(["Upload images", "Process existing images"])
 
     with tab1:
         st.subheader("Upload New Images")

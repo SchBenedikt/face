@@ -42,6 +42,10 @@ def render_face_search_page(show_embedding_pipeline_status):
         "and ethnicity estimates. These model estimates can be wrong. Recorded image-source "
         "information appears with the result when available."
     )
+    st.caption(
+        "**Step 1** Upload an image → **Step 2** Detect faces → "
+        "**Step 3** Select a face → **Step 4** Review the results."
+    )
     show_embedding_pipeline_status()
 
     # Upload query image
@@ -200,7 +204,7 @@ def render_face_search_page(show_embedding_pipeline_status):
         with col_results:
             st.subheader("Search results", icon=":material/manage_search:")
         with col_clear:
-            if st.button("🗑️ Clear", help="Clear search results", key="clear_search_results"):
+            if st.button("Clear results", help="Clear search results", key="clear_search_results", icon=":material/delete_sweep:"):
                 st.session_state.search_results = []
                 st.session_state.pop("search_performance", None)
                 if 'detected_faces' in st.session_state:
@@ -299,7 +303,8 @@ def analyze_uploaded_image_for_faces(uploaded_file, max_results: int, similarity
 def show_face_selection_interface():
     """Show interface for selecting which face to search for"""
 
-    st.subheader("👥 Face Selection")
+    st.subheader("Select a face to search", icon=":material/face:")
+    st.caption("Step 3 — the number badges match the previews below.")
 
     detected_data = st.session_state.detected_faces
     face_locations = detected_data['face_locations']
@@ -494,7 +499,8 @@ def search_with_selected_face_enhanced(face_index: int):
             else:
                 st.warning(
                     f"No candidates were returned for face {face_index + 1} at the selected "
-                    f"similarity cutoff ({adjusted_threshold:.2f}). This is not proof that "
+                    f"similarity cutoff ({adjusted_threshold:.2f}, "
+                    f"{adjusted_threshold * 100:.0f}%). This is not proof that "
                     "the person is absent from your library."
                 )
 

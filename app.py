@@ -492,6 +492,10 @@ def main():
         page = st.selectbox(
             "Section", PAGES, key="nav_page", format_func=PAGE_LABELS.__getitem__
         )
+        st.caption(
+            "Typical flow: Import images → Batch processing → Face search → "
+            "Review groups → People."
+        )
 
         # Quick stats
         stats = st.session_state.vector_store.get_collection_stats()
@@ -500,6 +504,21 @@ def main():
             if "error" not in stats:
                 st.metric("Faces", stats.get("total_faces", 0))
                 st.metric("Images", stats.get("unique_images", 0))
+                if "named_faces" in stats:
+                    named = int(stats.get("named_faces", 0) or 0)
+                    unassigned = max(0, int(stats.get("total_faces", 0) or 0) - named)
+                    st.metric("With a name", named)
+                    st.metric("Without a name", unassigned)
+                    if unassigned > 0:
+                        if st.button(
+                            "Review unassigned faces",
+                            key="sidebar_review_groups",
+                            icon=":material/groups:",
+                            width="stretch",
+                            help="Open reviewed identity groups for faces without a name.",
+                        ):
+                            st.session_state.pending_page = "person_groups"
+                            st.rerun()
             else:
                 st.warning("Database unavailable")
 

@@ -5,7 +5,7 @@ import streamlit as st
 def render_database_stats_page(show_embedding_pipeline_status, invalidate_persons_cache, invalidate_gallery_cache):
     """Database statistics page"""
 
-    st.header("📊 Database Statistics")
+    st.header("Database statistics", icon=":material/database:")
     show_embedding_pipeline_status()
 
     # Get stats
@@ -28,6 +28,25 @@ def render_database_stats_page(show_embedding_pipeline_status, invalidate_person
             if stats.get("total_faces", 0) > 0 and stats.get("unique_images", 0) > 0:
                 faces_per_image = stats["total_faces"] / stats["unique_images"]
                 st.metric("Faces per Image", f"{faces_per_image:.1f}")
+
+        if "named_faces" in stats:
+            named = int(stats.get("named_faces", 0) or 0)
+            total = int(stats.get("total_faces", 0) or 0)
+            name_col1, name_col2, name_col3 = st.columns(3)
+            with name_col1:
+                st.metric("With a name", named)
+            with name_col2:
+                st.metric("Without a name", max(0, total - named))
+            with name_col3:
+                if total > 0 and total - named > 0:
+                    if st.button(
+                        "Review unassigned faces",
+                        key="stats_review_groups",
+                        icon=":material/groups:",
+                        width="stretch",
+                    ):
+                        st.session_state.pending_page = "person_groups"
+                        st.rerun()
 
         st.markdown("---")
 

@@ -974,6 +974,7 @@ class FaceVectorStore:
                 json.dump({
                     "total_faces": stats.get("total_faces", 0),
                     "unique_images": stats.get("unique_images", 0),
+                    "named_faces": stats.get("named_faces", 0),
                     "avg_embedding_dimension": stats.get("avg_embedding_dimension", 0),
                     "cached_at": datetime.now().isoformat(),
                 }, handle)
@@ -1009,17 +1010,27 @@ class FaceVectorStore:
             }
 
             if collection_count == 0:
-                stats.update({"unique_images": 0, "avg_embedding_dimension": 0})
+                stats.update({
+                    "unique_images": 0, "named_faces": 0, "avg_embedding_dimension": 0,
+                })
             else:
                 cached = None if force_refresh else self._load_stats_disk_cache()
-                if cached and cached.get("total_faces") == collection_count:
+                # Disk caches written before named_faces existed must not be
+                # trusted: their "0 named" would be a guess, not a measurement.
+                if (
+                    cached
+                    and cached.get("total_faces") == collection_count
+                    and "named_faces" in cached
+                ):
                     stats.update({
                         "unique_images": int(cached.get("unique_images", 0)),
+                        "named_faces": int(cached.get("named_faces", 0) or 0),
                         "avg_embedding_dimension": float(cached.get("avg_embedding_dimension", 0) or 0),
                     })
                     logger.info(f"Using stored stats for {collection_count} faces")
                 else:
                     unique_images = set()
+                    named_faces = 0
                     dimension_sum = 0
                     dimension_count = 0
                     chunk_size = 2000
@@ -1034,6 +1045,10 @@ class FaceVectorStore:
                         for metadata in chunk.get('metadatas') or []:
                             if not metadata:
                                 continue
+                            if str(metadata.get('full_name') or '').strip() or str(
+                                metadata.get('person_id') or ''
+                            ).strip():
+                                named_faces += 1
                             image_path = metadata.get('image_path')
                             if image_path:
                                 unique_images.add(image_path)
@@ -1045,6 +1060,7 @@ class FaceVectorStore:
 
                     stats.update({
                         "unique_images": len(unique_images),
+                        "named_faces": named_faces,
                         "avg_embedding_dimension": (dimension_sum / dimension_count) if dimension_count else 0,
                     })
                     self._save_stats_disk_cache(stats)

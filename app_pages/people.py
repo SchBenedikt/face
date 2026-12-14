@@ -343,27 +343,54 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                         st.rerun()
 
                 with col3:
-                    # Simplified one-click deletion
-                    if st.button("Remove name", key=f"remove_person_{person['person_id']}",
+                    # Two-step confirmation: one misclick must not strip the
+                    # name from every face of this person.
+                    confirm_key = f"confirm_remove_person_{person['person_id']}"
+                    if st.session_state.get(confirm_key):
+                        st.warning(
+                            f"Remove **{person['full_name']}** from all "
+                            f"{person['face_count']} face(s)? The faces stay in "
+                            "the library, only the name is removed."
+                        )
+                        confirm_col, cancel_col = st.columns(2)
+                        with confirm_col:
+                            confirm_remove = st.button(
+                                "Confirm removal",
+                                key=f"confirm_remove_name_{person['person_id']}",
+                                type="primary",
+                                width="stretch",
+                            )
+                        with cancel_col:
+                            cancel_remove = st.button(
+                                "Cancel",
+                                key=f"cancel_remove_name_{person['person_id']}",
+                                width="stretch",
+                            )
+                        if cancel_remove:
+                            st.session_state.pop(confirm_key, None)
+                            st.rerun()
+                        if confirm_remove:
+                            st.session_state.pop(confirm_key, None)
+                            with st.spinner("Removing the name from all faces..."):
+                                removed_count = 0
+                                for face_id in person['face_ids']:
+                                    if st.session_state.vector_store.remove_person_name(
+                                        face_id, actor=authenticated_actor()
+                                    ):
+                                        removed_count += 1
+
+                                if removed_count > 0:
+                                    st.success(f"Removed the name from {removed_count} faces.")
+                                    invalidate_persons_cache()
+                                    invalidate_gallery_cache()
+                                    st.rerun()
+                                else:
+                                    st.error("❌ Could not remove the name.")
+                    elif st.button("Remove name", key=f"remove_person_{person['person_id']}",
                                 help="Remove this name from all faces assigned to this person.",
                                 type="secondary"):
-                        # Direct deletion without confirmation - as requested
-                        with st.spinner("Removing the name from all faces..."):
-                            removed_count = 0
-                            for face_id in person['face_ids']:
-                                if st.session_state.vector_store.remove_person_name(
-                                    face_id, actor=authenticated_actor()
-                                ):
-                                    removed_count += 1
-
-                            if removed_count > 0:
-                                st.success(f"Removed the name from {removed_count} faces.")
-                                # Invalidate cached names and gallery metadata
-                                invalidate_persons_cache()
-                                invalidate_gallery_cache()
-                                st.rerun()
-                            else:
-                                st.error("❌ Could not remove the name.")
+                        st.session_state[confirm_key] = True
+                        st.rerun()
 
         # Display faces for selected person
         if st.session_state.get('selected_person'):
