@@ -1,0 +1,53 @@
+# Face Search – Start mit Docker Compose (einfachste Methode, keine Python-Installation nötig)
+#
+#   docker compose up --build
+#
+# Danach im Browser öffnen: http://127.0.0.1:8501
+# Beenden: docker compose down        (Daten bleiben im Volume "face-data" erhalten)
+#
+# Sicherheit: Der Port wird absichtlich nur an 127.0.0.1 (dieser Computer) gebunden.
+# Face-/Embedding-Daten sind biometrische Daten und gehören nicht ins Internet –
+# siehe SECURITY.md und docs/KONFIGURATION.md.
+services:
+  face-search:
+    build: .
+    image: face-search:local
+    container_name: face-search
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      # Optional: FACE_FORCE_CPU=1 setzen, wenn kein GPU-Backend genutzt werden soll.
+      FACE_DATA_DIR: /app/data
+    volumes:
+      # Alle erzeugten Daten (Index, Bilder, Backups) überleben Container-Neustarts.
+      - face-data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Optional HTTP service for embedding Face Search into other applications
+  # (REST API, siehe docs/SERVICE.md). Starten mit:
+  #   docker compose --profile api up face-service
+  # ACHTUNG: UI und Service nicht gleichzeitig auf dieselbe (eingebettete)
+  # ChromaDB zeigen lassen – entweder UI *oder* Service pro Daten-Volume nutzen.
+  face-service:
+    profiles: ["api"]
+    build: .
+    image: face-search:local
+    container_name: face-search-service
+    command: ["python", "-m", "face_service", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      FACE_DATA_DIR: /app/data
+      # Optional: FACE_SERVICE_TOKEN=<geheim> für Bearer-Auth (außer /health)
+    volumes:
+      - face-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  face-data:

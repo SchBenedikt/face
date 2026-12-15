@@ -1,0 +1,71 @@
+"""Configuration for :class:`face_service.FaceService`.
+
+The defaults are the already-tuned pipeline of this project (Buffalo_L
+embeddings, RetinaFace-first detection, cosine threshold 0.40), so most
+integrations need no tuning at all. Everything here is optional.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+#: Default cosine-similarity threshold that belongs to the bundled Buffalo_L
+#: pipeline (see ``config.SIMILARITY_THRESHOLD`` / docs/EVALUATION.md).
+DEFAULT_SIMILARITY_THRESHOLD = 0.40
+
+#: Uploads via the optional HTTP API / ``index_image_bytes`` are capped.
+DEFAULT_MAX_IMAGE_BYTES = 25 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class FaceServiceConfig:
+    """Settings for one :class:`~face_service.FaceService` instance.
+
+    Attributes:
+        data_dir: Directory holding the ChromaDB index (``face_vectors.db``),
+            ``settings.json`` and managed image folders. ``None`` resolves
+            ``$FACE_DATA_DIR`` or ``./data`` relative to the working directory,
+            exactly like the Streamlit app. When given explicitly, it is
+            exported as ``FACE_DATA_DIR`` before the engine/store are created
+            so settings and pipeline versioning stay consistent.
+        similarity_threshold: Minimum cosine similarity for search hits.
+        default_limit: Default maximum number of search hits.
+        max_image_bytes: Reject decoded uploads larger than this (bytes).
+    """
+
+    data_dir: Path | None = None
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD
+    default_limit: int = 10
+    max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= float(self.similarity_threshold) <= 1.0:
+            raise ValueError("similarity_threshold must be between 0.0 and 1.0")
+        if int(self.default_limit) < 1:
+            raise ValueError("default_limit must be at least 1")
+        if int(self.max_image_bytes) < 1:
+            raise ValueError("max_image_bytes must be at least 1")
+
+    @classmethod
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> "FaceServiceConfig":
+        """Build a config from ``FACE_DATA_DIR`` (and nothing else needs env)."""
+        values = os.environ if environ is None else environ
+        raw = (values.get("FACE_DATA_DIR") or "").strip()
+        return cls(data_dir=Path(raw).expanduser() if raw else None)
+
+    def resolve_data_dir(self) -> Path:
+        """Return the effective data directory (absolute)."""
+        if self.data_dir is not None:
+            return Path(self.data_dir).expanduser().resolve()
+        raw = (os.environ.get("FACE_DATA_DIR") or "").strip()
+        if raw:
+            return Path(raw).expanduser().resolve()
+        return (Path.cwd() / "data").resolve()
+
+    @property
+    def db_path(self) -> Path:
+        """ChromaDB location inside the data directory (matches the app)."""
+        return self.resolve_data_dir() / "face_vectors.db"

@@ -1,20 +1,35 @@
-# Handy shortcuts for local use. Falls back to the system Python when no
-# .venv exists, so `make run` also works right after cloning (the views
-# above still apply: create .venv and install requirements first).
+# Handy shortcuts for local use (Linux/macOS). Windows users: use
+# setup.bat/start.bat/setup.ps1/start.ps1, or Docker – see README.md.
+# On Linux/macOS the quickest path is simply:  ./setup.sh && ./start.sh
 
 PY := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 STREAMLIT := $(if $(wildcard .venv/bin/streamlit),.venv/bin/streamlit,$(PY) -m streamlit)
 
-.PHONY: run test check help
+.PHONY: setup run doctor test check docker-build docker-up docker-down help
 
-help: ## Show available targets
-	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F ':.*?## ' '{printf "  %-8s %s\n", $$1, $$2}'
+setup: ## Automated setup: .venv, dependencies, data dirs (idempotent)
+	./setup.sh
 
-run: ## Start the Streamlit app on http://localhost:8501
-	$(STREAMLIT) run app.py
+run: ## Start the app (auto-setup on first run) on http://127.0.0.1:8501
+	./start.sh
+
+doctor: ## Check the installation and explain any problems
+	./doctor.sh
 
 test: ## Run the regression suite (tests/)
 	$(PY) -m pytest -q tests
 
 check: ## Repository artifact guard (same check as CI)
 	$(PY) .github/scripts/check_repository_artifacts.py
+
+docker-build: ## Build the Docker image (face-search:local)
+	docker build -t face-search:local .
+
+docker-up: ## Start with Docker Compose on http://127.0.0.1:8501
+	docker compose up --build
+
+docker-down: ## Stop the Docker Compose stack (data volume is kept)
+	docker compose down
+
+help: ## Show available targets
+	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | awk -F ':.*?## ' '{printf "  %-14s %s\n", $$1, $$2}'

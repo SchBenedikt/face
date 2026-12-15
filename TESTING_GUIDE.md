@@ -22,7 +22,11 @@ python .github/scripts/check_repository_artifacts.py
 ```
 
 GitHub Actions runs these checks on pushes to `main` and pull requests targeting
-`main`, on Ubuntu with Python 3.11 and 3.12.
+`main`, on Ubuntu with Python 3.11 and 3.12. A separate workflow
+(`.github/workflows/docker.yml`) builds the Docker image and smoke-tests its
+health endpoint. The shared setup/start/doctor bootstrap
+(`scripts/bootstrap.py`) is covered by `tests/test_bootstrap.py` without
+network or installation side effects.
 
 See [Repository hygiene](REPOSITORY_HYGIENE.md) for the artifact guard's scope
 and a coordinated history-cleanup procedure.

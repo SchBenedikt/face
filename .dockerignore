@@ -1,0 +1,33 @@
+# Local environments, data and caches must never enter the image (or a build context leak).
+.git/
+.github/
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.cache/
+
+# User data / biometric data (comes from the volume at runtime)
+data/
+scraped/
+images/
+embeddings/
+
+# Secrets and local configuration
+.env
+.env.local
+.streamlit/secrets.toml
+
+# Local agent/tool directories
+.agents/
+.claude/
+.freebuff/
+.junie/
+
+# Logs and generated artifacts
+*.log
+*.db
+*.egg-info/

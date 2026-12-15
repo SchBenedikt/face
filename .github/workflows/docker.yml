@@ -1,0 +1,39 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t face-search:ci .
+      - name: Smoke-test the image (health endpoint)
+        run: |
+          docker run -d --name face-search-ci -p 127.0.0.1:8501:8501 face-search:ci
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8501/_stcore/health; then
+              echo "health endpoint OK"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "health endpoint did not become ready"
+          docker logs face-search-ci
+          exit 1
+      - name: Always clean up the smoke-test container
+        if: always()
+        run: docker rm -f face-search-ci || true
