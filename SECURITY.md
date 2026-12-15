@@ -1,56 +1,58 @@
-# Sicherheitshinweise & Datenschutz
+# Security policy & privacy
 
-## Meldung von Schwachstellen
+## Reporting vulnerabilities
 
-Bitte melde Sicherheitsprobleme **privat**, nicht als öffentliches Issue:
+Please report security problems **privately**, not as a public issue:
 
 - GitHub Private Vulnerability Reporting:
   <https://github.com/SchBenedikt/face/security/advisories/new>
-- Alternativ ein GitHub-Issue **ohne** Details öffnen und um einen privaten
-  Kontaktweg bitten.
+- Alternatively, open a GitHub issue **without details** and ask for a
+  private contact channel.
 
-Bitte keine echten Fotos, Embeddings, Backups oder Secrets in Meldungen
-anhängen. Wir bemühen uns um eine Rückmeldung innerhalb weniger Tage;
-korrigierende Updates erscheinen als Commits auf `main` und in der
-[CHANGELOG.md](CHANGELOG.md).
+Please do not attach real photos, embeddings, backups or secrets to reports.
+We aim to reply within a few days; fixes ship as commits on `main` and are
+recorded in [CHANGELOG.md](CHANGELOG.md).
 
-Unterstützt werden Sicherheitsupdates für die jeweils aktuelle Version auf
-`main` (keine gepflegten alten Releases).
+Security updates are provided for the current version on `main` (no
+maintained old releases).
 
-## Bedrohungsmodell & Härtung (bitte lesen)
+## Threat model & hardening (please read)
 
-Diese App verarbeitet **biometrische Daten** (Gesichts-Embeddings, Fotos,
-Namen) – behandle Installation, Backups und Exporte entsprechend sensibel.
+This app processes **biometric data** (face embeddings, photos, names) –
+treat installation, backups and exports as sensitive accordingly.
 
-- **Standard: nur lokal.** Streamlit bindet an `127.0.0.1`; Docker Compose
-  veröffentlicht den Port ausschließlich als `127.0.0.1:8501`. Der lokale
-  Modus hat **keine** Anmeldung. Binde die App niemals ohne gleichwertigen
-  Login-/Autorisierungsschutz an Netz-/Internetadressen.
-- **Geteilter Betrieb:** Nur mit Streamlit-OIDC (`[auth]` in der ignorierten
-  `.streamlit/secrets.toml`, niemals einchecken oder teilen) plus
-  `FACE_AUTH_REQUIRED=1` und exakter `FACE_ALLOWED_EMAILS`-Allowlist
-  (fail-closed bei leerer Liste) **und** TLS/Reverse-Proxy davor.
-  Details: [docs/KONFIGURATION.md](docs/KONFIGURATION.md).
-- **Secrets:** `.env` und `.streamlit/secrets.toml` sind per `.gitignore`/
-  `.dockerignore` ausgeschlossen und gehören nur auf den Server. Der
-  Repository-Artefaktwächter blockiert versehentlich getrackte
-  Umgebungsdateien, DBs, Logs und Schlüssel.
-- **Datenminimierung:** Nur Bilder importieren, zu deren Verarbeitung du
-  berechtigt bist. Export-ZIPs können Embeddings und Originalbilder
-  enthalten – wie die Daten selbst schützen und bei Bedarf löschen;
-  die App besitzt keine Ablauf-/Retention-Automatik.
-- **Container:** Das Image läuft als unprivilegierter Nutzer (`appuser`),
-  die Daten liegen in einem benannten Volume. Ports nur wie in
-  `docker-compose.yml` auf Loopback veröffentlichen.
-- **Kein Cloud-Dienst des Projekts:** Indexierte Bilder/Embeddings werden
-  nicht an einen Projekt-Server gesendet. Modellpakete/Web-Import können
-  beim ersten Nutzen bzw. auf deinen Wunsch Netzzugriffe auslösen –
-  Drittbedingungen prüfen.
+- **Default: local only.** Streamlit binds to `127.0.0.1`; Docker Compose
+  publishes the port exclusively as `127.0.0.1:8501`, and the published
+  GHCR image is meant to be run the same way. Local mode has **no login**.
+  Never bind the app to network/internet addresses without equivalent
+  login/authorization protection.
+- **Shared operation:** only with Streamlit OIDC (`[auth]` in the ignored
+  `.streamlit/secrets.toml`, never commit or share it) plus
+  `FACE_AUTH_REQUIRED=1` and an exact `FACE_ALLOWED_EMAILS` allowlist
+  (fail-closed when empty) **and** TLS/a reverse proxy in front. Details:
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+- **HTTP service:** likewise loopback by default; optionally require
+  `FACE_SERVICE_TOKEN` (Bearer) – a mitigation, not a production auth
+  system. See [docs/SERVICE.md](docs/SERVICE.md).
+- **Secrets:** `.env` and `.streamlit/secrets.toml` are excluded via
+  `.gitignore`/`.dockerignore` and belong only on the server. The
+  repository artifact guard blocks accidentally tracked environment files,
+  DBs, logs and keys.
+- **Data minimization:** only import images you are authorized to process.
+  Export ZIPs can contain embeddings and original images – protect them
+  like the data itself and delete when no longer needed; the app has no
+  retention/expiry automation.
+- **Container:** the published image runs as an unprivileged user
+  (`appuser`), data lives in a named volume. Only publish ports on loopback
+  as in `docker-compose.yml` / the README examples.
+- **No project cloud service:** indexed images/embeddings are not sent to a
+  project-operated server. Model packages/web import can cause network
+  traffic on first use or at your request – check third-party terms.
 
-## Bekannte Grenzen
+## Known limitations
 
-- Die App enthält keine Einwilligungsprüfung, Rechtskonformitäts-Checks oder
-  Fairness-/Bias-Evaluierung; Verantwortung liegt bei den Nutzenden.
-- Scores sind Rangsignale, keine Identitätsnachweise – keine Verwendung für
-  Entscheidungen mit hoher Tragweite.
-- Die App durchsucht nur die lokal indexierte Sammlung, nicht das Web.
+- The app contains no consent verification, legal-compliance checks or
+  fairness/bias evaluation; responsibility lies with the users.
+- Scores are ranking signals, not identity proofs – no use for high-stakes
+  decisions.
+- The app searches only the locally indexed collection, not the web.

@@ -1,78 +1,83 @@
-# Mitwirken (Contributing)
+# Contributing
 
-Danke für dein Interesse! Diese Anleitung richtet die Entwicklungsumgebung in
-wenigen Minuten ein und beschreibt die Standards für Beiträge.
+Thanks for your interest! This guide sets up the development environment in
+a few minutes and describes the standards for contributions. **Please write
+all code, comments, UI text and documentation in English.**
 
-## Voraussetzungen
+## Requirements
 
-- Python **3.11 oder 3.12** (getestete Versionen; 3.13+ wird noch nicht unterstützt)
-- Git; optional Docker (für den Container-Build-Test)
-- Für den optionalen Web-Import: Chromium via Playwright (siehe unten)
+- Python **3.11 or 3.12** (tested versions; 3.13+ is not supported yet)
+- Git; optionally Docker (for the container build test)
+- For optional web-import development: Chromium via Playwright (see below)
 
-## Entwicklungs-Setup (automatisiert)
+## Development setup (automated)
 
 ```bash
 git clone https://github.com/SchBenedikt/face.git
 cd face
-./setup.sh --dev        # .venv + Runtime- + Test-Abhängigkeiten (Windows: setup.bat --dev)
-./start.sh              # App starten
+./setup.sh --dev        # .venv + runtime and test dependencies (Windows: setup.bat --dev)
+./start.sh              # start the app
 ```
 
-Manuell äquivalent:
+Manual equivalent:
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt   # Windows: .venv\Scripts\pip …
-.venv/bin/python -m playwright install chromium # nur für Web-Import-Entwicklung
+.venv/bin/python -m playwright install chromium # web-import development only
 ```
 
-Alternativ als installierbares Paket mit Extras: `pip install -e ".[dev]"`
-(`pyproject.toml`; Runtime-Abhängigkeiten dort bitte mit `requirements.txt`
-synchron halten).
+Alternatively as an installable package with extras: `pip install -e ".[dev]"`
+(`pyproject.toml`; keep runtime dependencies there in sync with
+`requirements.txt`).
 
-## Prüfen vor jedem Commit
+## Check before every commit
 
 ```bash
-make test        # Regressionssuite (tests/) – synthetische Daten, keine echten Fotos
-make check       # Repository-Artefaktwächter (keine DBs/Logs/.env im Git)
-./doctor.sh --imports   # optional: Installation vollständig prüfen
+make test        # regression suite (tests/) – synthetic data, no real photos
+make check       # repository artifact guard (no DBs/logs/.env in Git)
+./doctor.sh --imports   # optional: verify the installation completely
 ```
 
-GitHub Actions führt auf Push/Pull-Request gegen `main` aus: Artefaktwächter +
-Tests auf Python 3.11 und 3.12 (Ubuntu) sowie einen Docker-Image-Build.
+GitHub Actions runs on push/pull-request against `main`: artifact guard +
+tests on Python 3.11 and 3.12 (Ubuntu), a Docker image build with a health
+smoke test, and – on a `v*` tag – publishing to GHCR/PyPI (see
+[docs/RELEASING.md](docs/RELEASING.md)).
 
-## Stil & Konventionen
+## Style & conventions
 
-- PEP-8-orientiert, klare Funktionen; `line-length = 120` ist in
-  `pyproject.toml` (Ruff) konfiguriert – kein striktes CI-Gate.
-- Bestehende Modul-/Seitenstruktur respektieren (`app.py` ist dünne
-  Verdrahtung, Logik liegt in `app_pages/` bzw. Kernmodulen). Große Umbrüche
-  bitte als Refactoring-PR getrennt von Features einreichen.
-- **Nie** echte Fotos, Embeddings, `.env`/Secrets oder generierte Artefakte
-  einchecken (der Artefaktwächter und `.gitignore`/`.dockerignore` schützen
-  das; bei Sperrung durch sie bitte nicht umgehen, sondern Ursache beheben).
-- Neue Nutzer-facing-Abläufe brauchen Tests in `tests/` und eine kurze
-  Doku-Aktualisierung (README / `docs/` / `FEATURES.md` / `CHANGELOG.md`).
-- Pipeline-relevante Änderungen (Detektor, Ausrichtung, Preprocessing,
-  Modellvertrag) müssen `EMBEDDING_PIPELINE_VERSION` erhöhen und die
-  Backup-/Reindex-Hinweise in `docs/ARCHITEKTUR.md` berücksichtigen.
-- Benutzertexte der Oberfläche sind derzeit Englisch; Setup-/Installations-
-  und Doku-Texte für Endnutzer:innen sind Deutsch mit englischen UI-Begriffen
-  in Klammern – diese Konvention beibehalten, bis eine i18n-Schicht existiert.
+- PEP-8 oriented, clear functions; `line-length = 120` is configured in
+  `pyproject.toml` (Ruff) – no strict CI gate.
+- Respect the existing module/page structure (`app.py` is thin wiring,
+  logic lives in `app_pages/` and core modules). Please submit large
+  restructurings as separate refactoring PRs, not mixed with features.
+- **Never** commit real photos, embeddings, `.env`/secrets or generated
+  artifacts (the artifact guard and `.gitignore`/`.dockerignore` protect
+  this; if they block you, fix the cause instead of working around them).
+- Tests live in `tests/` only. Root-level legacy `test_*.py` scripts were
+  removed in 1.1.0; do not add new ones.
+- New user-facing flows need tests in `tests/` and a short documentation
+  update (README / `docs/` / `FEATURES.md` / `CHANGELOG.md`).
+- Pipeline-relevant changes (detector, alignment, preprocessing, model
+  contract) must bump `EMBEDDING_PIPELINE_VERSION` and respect the
+  backup/re-index notes in `docs/ARCHITECTURE.md`.
+- The `face_service` public API (see `face_service/__init__.py`) is stable
+  from 1.0; extend it additively and cover new endpoints in
+  `tests/test_face_service.py` plus `docs/SERVICE.md`.
 
-## Pull Requests
+## Pull requests
 
-1. Branch von `main` (z. B. `feature/...`, `fix/...`).
-2. Änderungen klein und zielgerichtet halten; Tests + Doku/CHANGELOG mitliefern.
-3. `make test && make check` lokal grün.
-4. PR-Beschreibung: Was/Warum, wie geprüft, Datenschutz-/Pipeline-Auswirkungen.
-5. Nach Merge wird `main` direkt per Push veröffentlicht (Maintainer).
+1. Branch from `main` (e.g. `feature/...`, `fix/...`).
+2. Keep changes small and focused; include tests + docs/CHANGELOG.
+3. `make test && make check` green locally.
+4. PR description: what/why, how verified, privacy/pipeline impact.
+5. After merge, `main` is published directly (maintainer).
 
-## Lizenz der Beiträge
+## License of contributions
 
-Beiträge stehen unter der [MIT-Lizenz](LICENSE). Mit dem Einreichen stimmst du
-zu, dass deine Beiträge unter dieser Lizenz veröffentlicht werden dürfen.
+Contributions are made under the [MIT license](LICENSE). By submitting you
+agree that your contributions may be published under this license.
 
-## Sicherheitshinweise melden
+## Reporting security issues
 
-Bitte **nicht** öffentlich als Issue melden – siehe [SECURITY.md](SECURITY.md).
+Please do **not** report them as public issues – see [SECURITY.md](SECURITY.md).

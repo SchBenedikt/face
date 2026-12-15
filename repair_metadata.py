@@ -2,168 +2,168 @@
 """
 Metadata Repair Tool
 
-Repariert Metadaten nach dem Löschen von Duplikaten.
-Entfernt verwaiste Einträge für Dateien die nicht mehr existieren.
+Repairs metadata after duplicate deletion.
+Removes orphaned entries for files that no longer exist.
 
-Verwendung:
-    python3 repair_metadata.py                 # Zeigt Bericht
-    python3 repair_metadata.py --fix           # Repariert Metadaten
-    python3 repair_metadata.py --dir "pfad"    # Anderes Verzeichnis
+Usage:
+    python3 repair_metadata.py                 # show report
+    python3 repair_metadata.py --fix           # repair metadata
+    python3 repair_metadata.py --dir "path"    # other directory
 """
 
 import argparse
-import sys
 import json
+import sys
 from pathlib import Path
 
 
 def repair_metadata(image_dir: str, fix: bool = False) -> dict:
     """
-    Repariere Metadaten-Datei nach dem Löschen von Duplikaten
-    
+    Repair the metadata file after duplicate deletion
+
     Args:
-        image_dir: Pfad zum Bildverzeichnis
-        fix: Ob die Reparatur durchgeführt werden soll
-    
+        image_dir: path to the image directory
+        fix: whether to actually perform the repair
+
     Returns:
-        Statistiken über die Reparatur
+        statistics about the repair
     """
     image_path = Path(image_dir)
     metadata_file = image_path / "image_metadata.json"
-    
+
     if not metadata_file.exists():
-        return {"error": f"Metadaten-Datei nicht gefunden: {metadata_file}"}
-    
-    # Lade Metadaten
+        return {"error": f"Metadata file not found: {metadata_file}"}
+
+    # Load metadata
     try:
         with open(metadata_file, 'r', encoding='utf-8') as f:
             metadata = json.load(f)
-    except Exception as e:
-        return {"error": f"Fehler beim Laden der Metadaten: {e}"}
-    
-    # Prüfe welche Dateien existieren
+    except Exception as e:  # noqa: BLE001 - CLI utility: report the error and continue
+        return {"error": f"Error loading metadata: {e}"}
+
+    # Check which files exist
     existing_files = []
     missing_files = []
-    
-    print(f"🔍 Prüfe {len(metadata)} Metadaten-Einträge...")
-    
-    for file_path in metadata.keys():
+
+    print(f"🔍 Checking {len(metadata)} metadata entries...")
+
+    for file_path in metadata:
         physical_path = Path(file_path)
         if physical_path.exists():
             existing_files.append(file_path)
         else:
             missing_files.append(file_path)
-    
+
     stats = {
         "total_entries": len(metadata),
         "existing_files": len(existing_files),
         "missing_files": len(missing_files),
-        "missing_examples": missing_files[:10]  # Erste 10 als Beispiele
+        "missing_examples": missing_files[:10]  # first 10 as examples
     }
-    
+
     if fix and missing_files:
-        # Backup erstellen
+        # Create backup
         backup_file = metadata_file.with_suffix('.json.backup_repair')
         try:
             with open(backup_file, 'w', encoding='utf-8') as f:
                 json.dump(metadata, f, indent=2, ensure_ascii=False)
-            print(f"✅ Backup erstellt: {backup_file}")
-        except Exception as e:
-            return {"error": f"Fehler beim Backup erstellen: {e}"}
-        
-        # Entferne fehlende Dateien aus Metadaten
+            print(f"✅ Backup created: {backup_file}")
+        except Exception as e:  # noqa: BLE001 - CLI utility: report the error and continue
+            return {"error": f"Error creating backup: {e}"}
+
+        # Remove missing files from metadata
         for missing_file in missing_files:
             del metadata[missing_file]
-        
-        # Speichere reparierte Metadaten
+
+        # Save repaired metadata
         try:
             with open(metadata_file, 'w', encoding='utf-8') as f:
                 json.dump(metadata, f, indent=2, ensure_ascii=False)
             stats["repaired"] = True
-            print(f"✅ Metadaten repariert: {len(missing_files)} verwaiste Einträge entfernt")
-        except Exception as e:
-            return {"error": f"Fehler beim Speichern: {e}"}
-    
+            print(f"✅ Metadata repaired: {len(missing_files)} orphaned entries removed")
+        except Exception as e:  # noqa: BLE001 - CLI utility: report the error and continue
+            return {"error": f"Error saving: {e}"}
+
     return stats
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description='Repariere Metadaten nach Duplikat-Bereinigung',
+        description='Repair metadata after duplicate cleanup',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Beispiele:
-  python3 repair_metadata.py                    # Zeigt Problem-Bericht
-  python3 repair_metadata.py --fix              # Repariert Metadaten
-  python3 repair_metadata.py --dir "bilder/"    # Anderes Verzeichnis
+Examples:
+  python3 repair_metadata.py                    # show problem report
+  python3 repair_metadata.py --fix              # repair metadata
+  python3 repair_metadata.py --dir "images/"    # other directory
 
-Diese Tool behebt das Problem:
-  ERROR:utils:Image file does not exist: [datei]
+This tool fixes the problem:
+  ERROR:utils:Image file does not exist: [file]
 
-Das passiert wenn:
-  • Duplikate gelöscht wurden (physische Dateien weg)
-  • Aber Metadaten noch auf gelöschte Dateien verweisen
-  • Face Recognition versucht auf nicht-existierende Dateien zuzugreifen
+That happens when:
+  • duplicates were deleted (physical files gone)
+  • but metadata still references the deleted files
+  • face recognition tries to access non-existing files
         """
     )
-    
+
     parser.add_argument(
-        '--dir', 
+        '--dir',
         default='data/images',
-        help='Bildverzeichnis (Standard: data/images)'
+        help='image directory (default: data/images)'
     )
-    
+
     parser.add_argument(
-        '--fix', 
+        '--fix',
         action='store_true',
-        help='Metadaten tatsächlich reparieren (sonst nur Bericht)'
+        help='actually repair the metadata (otherwise report only)'
     )
-    
+
     args = parser.parse_args()
-    
-    print(f"🔧 Metadaten-Reparatur für: {args.dir}")
+
+    print(f"🔧 Metadata repair for: {args.dir}")
     print("=" * 50)
-    
-    # Führe Reparatur durch
+
+    # Perform repair
     stats = repair_metadata(args.dir, fix=args.fix)
-    
+
     if "error" in stats:
         print(f"❌ {stats['error']}")
         return 1
-    
-    # Zeige Statistiken
-    print(f"📊 Metadaten-Analyse:")
-    print(f"   • Gesamt Einträge: {stats['total_entries']}")
-    print(f"   • Existierende Dateien: {stats['existing_files']}")
-    print(f"   • Fehlende Dateien: {stats['missing_files']}")
-    
+
+    # Show statistics
+    print("📊 Metadata analysis:")
+    print(f"   • Total entries: {stats['total_entries']}")
+    print(f"   • Existing files: {stats['existing_files']}")
+    print(f"   • Missing files: {stats['missing_files']}")
+
     if stats['missing_files'] > 0:
-        print(f"\n⚠️ Problem gefunden:")
-        print(f"   {stats['missing_files']} Metadaten-Einträge verweisen auf gelöschte Dateien")
-        
-        if stats.get('missing_examples'):
-            print(f"\n📋 Beispiele fehlender Dateien:")
+        print("\n⚠️ Problem found:")
+        print(f"   {stats['missing_files']} metadata entries reference deleted files")
+
+        if stats['missing_examples']:
+            print("\n📋 Examples of missing files:")
             for example in stats['missing_examples'][:5]:
                 filename = Path(example).name
                 print(f"   • {filename}")
             if len(stats['missing_examples']) > 5:
-                print(f"   ... und {len(stats['missing_examples']) - 5} weitere")
-        
+                print(f"   ... and {len(stats['missing_examples']) - 5} more")
+
         if args.fix:
             if stats.get('repaired'):
-                print(f"\n✅ REPARATUR ERFOLGREICH")
-                print(f"   • {stats['missing_files']} verwaiste Einträge entfernt")
-                print(f"   • Metadaten-Datei bereinigt")
-                print(f"   • Face Recognition Fehler sollten verschwunden sein")
+                print("\n✅ REPAIR SUCCESSFUL")
+                print(f"   • {stats['missing_files']} orphaned entries removed")
+                print("   • Metadata file cleaned up")
+                print("   • Face recognition errors should be gone")
             else:
-                print(f"\n❌ Reparatur fehlgeschlagen")
+                print("\n❌ Repair failed")
         else:
-            print(f"\n💡 Reparatur ausführen:")
+            print("\n💡 To run the repair:")
             print(f"   python3 {sys.argv[0]} --fix --dir \"{args.dir}\"")
     else:
-        print(f"\n✅ Keine Probleme gefunden!")
-        print(f"   Alle Metadaten-Einträge verweisen auf existierende Dateien")
-    
+        print("\n✅ No problems found!")
+        print("   All metadata entries reference existing files")
+
     return 0
 
 

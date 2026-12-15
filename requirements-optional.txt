@@ -1,11 +1,8 @@
-# Optionale Zusätze, die die Streamlit-App (app.py) NICHT benötigt.
+# Optional extras that the Streamlit app (app.py) does NOT need.
 # Installation: pip install -r requirements-optional.txt
 #
-# face-recognition (dlib, braucht cmake + C++-Compiler) adds an optional
-# primary HOG/CNN detector. Without it, the app uses DeepFace detectors
+# face-recognition (dlib, needs cmake + a C++ compiler) adds an optional
+# fallback HOG/CNN detector. Without it, the app uses DeepFace detectors
 # (RetinaFace, MTCNN, OpenCV) followed by an OpenCV Haar fallback.
 # It also provides face_recognition_models used by fast_process.py.
 face-recognition>=1.3.0
-
-# Nur für das separate Live-Skript live/face.py.
-mediapipe>=0.10

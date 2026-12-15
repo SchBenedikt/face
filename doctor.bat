@@ -1,6 +1,6 @@
 @echo off
-rem Face Search - Systempruefung fuer Windows.
-rem Nutzung: doctor.bat [--imports] [--check-port 8501]
+rem Face Search - system check for Windows.
+rem Usage: doctor.bat [--imports] [--check-port 8501]
 setlocal
 cd /d "%~dp0"
 
@@ -16,5 +16,5 @@ python scripts\bootstrap.py doctor %*
 exit /b %ERRORLEVEL%
 
 :missing
-echo FEHLER: Python wurde nicht gefunden (noetig: 3.11 oder 3.12).
+echo ERROR: Python was not found (required: 3.11 or 3.12).
 exit /b 1

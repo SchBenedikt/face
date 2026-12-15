@@ -5,7 +5,7 @@
 PY := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 STREAMLIT := $(if $(wildcard .venv/bin/streamlit),.venv/bin/streamlit,$(PY) -m streamlit)
 
-.PHONY: setup run doctor test check docker-build docker-up docker-down help
+.PHONY: setup run doctor demo test check docker-build docker-up docker-down help
 
 setup: ## Automated setup: .venv, dependencies, data dirs (idempotent)
 	./setup.sh
@@ -15,6 +15,9 @@ run: ## Start the app (auto-setup on first run) on http://127.0.0.1:8501
 
 doctor: ## Check the installation and explain any problems
 	./doctor.sh
+
+demo: ## Seed synthetic demo portraits (no personal photos needed)
+	$(PY) scripts/demo_data.py
 
 test: ## Run the regression suite (tests/)
 	$(PY) -m pytest -q tests

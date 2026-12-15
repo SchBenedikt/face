@@ -1,7 +1,8 @@
-# Face Search – Docker image (einfachste Installation ohne lokale Python-Installation)
+# Face Search – Docker image (easiest installation, no local Python needed)
 # Build:  docker build -t face-search:local .
 # Run:    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data face-search:local
-#         (oder mit docker-compose.yml: docker compose up --build)
+#         (or with docker-compose.yml: docker compose up --build)
+# Published releases: docker pull ghcr.io/schbenedikt/face:latest
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -73,7 +73,7 @@ def main():
                     'middle_names': '',
                     'last_name': 'Person',
                     'birth_date': '1980-01-01',
-                    'birth_place': 'München',
+                    'birth_place': 'Munich',
                     'notes': 'Debug test person'
                 }
                 

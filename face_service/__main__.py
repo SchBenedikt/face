@@ -34,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         import uvicorn
     except ImportError:
         print(
-            "FEHLER: uvicorn fehlt. Bitte installieren: pip install \"face-search[service]\"",
+            "ERROR: uvicorn is missing. Please install: pip install \"face-search[service]\"",
             file=sys.stderr,
         )
         return 2
@@ -50,13 +50,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = FaceServiceConfig(data_dir=Path(args.data_dir), similarity_threshold=config.similarity_threshold)
     if args.host not in {"127.0.0.1", "localhost", "::1"} and not os.environ.get("FACE_SERVICE_TOKEN"):
         print(
-            "WARNUNG: Bindung an eine nicht-lokale Adresse ohne FACE_SERVICE_TOKEN. "
-            "Gesichts-/Embedding-Daten sind biometrische Daten — nur in einem "
-            "geschützten Netz betreiben (siehe SECURITY.md).",
+            "WARNING: binding to a non-local address without FACE_SERVICE_TOKEN. "
+            "Face/embedding data is biometric data — only run the service in a "
+            "protected network (see SECURITY.md).",
             file=sys.stderr,
         )
     app = create_app(FaceService(config))
-    print(f"Face Search Service auf http://{args.host}:{args.port} (OpenAPI: /docs, Beenden mit Ctrl+C)")
+    print(f"Face Search Service at http://{args.host}:{args.port} (OpenAPI: /docs, stop with Ctrl+C)")
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

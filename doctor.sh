@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Face Search – Systemprüfung für Linux und macOS (nutzbar vor/nach Setup).
-# Nutzung: ./doctor.sh [--imports] [--check-port 8501]
+# Face Search – system check for Linux and macOS (usable before/after setup).
+# Usage: ./doctor.sh [--imports] [--check-port 8501]
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -12,7 +12,7 @@ for candidate in python3.12 python3.11 python3 python; do
   fi
 done
 if [ -z "$PYTHON" ]; then
-  echo "FEHLER: Python wurde nicht gefunden (nötig: 3.11 oder 3.12)." >&2
+  echo "ERROR: Python was not found (required: 3.11 or 3.12)." >&2
   exit 1
 fi
 exec "$PYTHON" scripts/bootstrap.py doctor "$@"

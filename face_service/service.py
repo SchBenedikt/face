@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+import threading
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -75,10 +76,13 @@ class FaceService:
         self._store = store
         self._image_loader = image_loader
         self._env_applied = False
+        # The HTTP service shares one FaceService across request threads;
+        # lazy engine/store creation must not race (ChromaDB client cache).
+        self._init_lock = threading.Lock()
 
     # -- construction helpers -------------------------------------------------
     @classmethod
-    def from_env(cls) -> "FaceService":
+    def from_env(cls) -> FaceService:
         """Create a service from ``FACE_DATA_DIR`` (see FaceServiceConfig)."""
         return cls(FaceServiceConfig.from_env())
 
@@ -97,21 +101,27 @@ class FaceService:
 
     def _ensure_engine(self) -> Any:
         if self._engine is None:
-            self._apply_data_dir_env()
-            from face_recognition_engine import FaceRecognitionEngine
+            with self._init_lock:
+                if self._engine is None:
+                    self._apply_data_dir_env()
+                    from face_recognition_engine import FaceRecognitionEngine
 
-            self._engine = FaceRecognitionEngine()
+                    self._engine = FaceRecognitionEngine()
         return self._engine
 
     def _ensure_store(self) -> Any:
         if self._store is None:
-            self._apply_data_dir_env()
-            from vector_store import FaceVectorStore
+            with self._init_lock:
+                if self._store is None:
+                    self._apply_data_dir_env()
+                    from vector_store import get_shared_vector_store
 
-            data_dir = self.config.resolve_data_dir()
-            for sub in ("images", "embeddings", "scraped"):
-                (data_dir / sub).mkdir(parents=True, exist_ok=True)
-            self._store = FaceVectorStore(db_path=str(self.config.db_path))
+                    data_dir = self.config.resolve_data_dir()
+                    for sub in ("images", "embeddings", "scraped"):
+                        (data_dir / sub).mkdir(parents=True, exist_ok=True)
+                    self._store = get_shared_vector_store(
+                        db_path=str(self.config.db_path)
+                    )
         return self._store
 
     @property
@@ -149,7 +159,7 @@ class FaceService:
 
                 with Image.open(io.BytesIO(data)) as image:
                     return np.array(ImageOps.exif_transpose(image).convert("RGB"))
-            except Exception as exc:  # noqa: BLE001 - any decode failure is an invalid image
+            except Exception as exc:
                 raise InvalidImageError(f"could not decode image bytes: {exc}") from exc
         # Duck-typed array-like (numpy array in real use): hand it to the engine.
         return source

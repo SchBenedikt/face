@@ -1,6 +1,6 @@
 @echo off
-rem Face Search - automatische Einrichtung fuer Windows.
-rem Nutzung: setup.bat [--dev] [--no-browser]   (kann wiederholt werden)
+rem Face Search - automatic setup for Windows.
+rem Usage: setup.bat [--dev] [--no-browser]   (safe to re-run)
 setlocal
 cd /d "%~dp0"
 
@@ -16,9 +16,9 @@ python scripts\bootstrap.py setup %*
 exit /b %ERRORLEVEL%
 
 :missing
-echo FEHLER: Python wurde nicht gefunden.
-echo Bitte Python 3.11 oder 3.12 installieren: https://www.python.org/downloads/
-echo Wichtig: Bei der Installation "Add python.exe to PATH" ankreuzen.
-echo Danach setup.bat erneut ausfuehren.
+echo ERROR: Python was not found.
+echo Please install Python 3.11 or 3.12: https://www.python.org/downloads/
+echo Important: tick "Add python.exe to PATH" during installation.
+echo Then run setup.bat again.
 pause
 exit /b 1

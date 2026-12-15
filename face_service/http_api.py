@@ -85,7 +85,7 @@ def create_app(
             "Local face indexing/search service. Scores are cosine similarities "
             "(ranking signals), not identity probabilities."
         ),
-        version="1.0.0",
+        version="1.1.0",
     )
     app.state.face_service = faces
 
@@ -126,14 +126,14 @@ def create_app(
         return {"results": [result.to_dict() for result in results]}
 
     @app.post("/index/image", dependencies=[Depends(require_token)])
-    async def index_image(file: UploadFile = File(...)) -> dict[str, Any]:
+    async def index_image(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008 - FastAPI upload idiom
         data = await file.read()
         result = faces.index_image_bytes(data, filename=file.filename or "upload.jpg")
         return result.to_dict()
 
     @app.post("/search/image", dependencies=[Depends(require_token)])
     async def search_image(
-        file: UploadFile = File(...),
+        file: UploadFile = File(...),  # noqa: B008 - FastAPI upload idiom
         face_index: int = Form(default=0),
         limit: int | None = Form(default=None),
         min_similarity: float | None = Form(default=None),
@@ -166,7 +166,7 @@ def create_app(
 
     @app.post("/search/images", dependencies=[Depends(require_token)])
     async def search_images(
-        files: list[UploadFile] = File(...),
+        files: list[UploadFile] = File(...),  # noqa: B008 - FastAPI upload idiom
         face_index: int = Form(default=0),
         limit: int | None = Form(default=None),
         min_similarity: float | None = Form(default=None),

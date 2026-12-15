@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "face-search"
-version = "1.0.0"
+version = "1.1.0"
 description = "Local face search over your own photos (Streamlit, DeepFace/Buffalo_L, ChromaDB) – everything stays on your device."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -66,7 +66,7 @@ Issues = "https://github.com/SchBenedikt/face/issues"
 [tool.setuptools]
 py-modules = [
     "access_control", "app", "async_utils", "benchmark_vector_search",
-    "clean_duplicates", "clear_caches", "config", "create_ui_mockups",
+    "clean_duplicates", "clear_caches", "config",
     "debug_persons", "duplicate_backup", "duplicate_detector",
     "evaluate_cfp_pairs", "evaluate_face_search", "evaluate_lfw_pairs",
     "face_grouping", "face_recognition_engine", "face_utils",

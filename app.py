@@ -41,9 +41,10 @@ except Exception as exc:  # noqa: BLE001 - surface any import-time failure to th
     )
 
 try:
-    from vector_store import FaceVectorStore
+    from vector_store import FaceVectorStore, get_shared_vector_store
 except Exception as exc:  # noqa: BLE001
     FaceVectorStore = None
+    get_shared_vector_store = None
     import_errors["Vector database (chromadb)"] = ("pip install chromadb", exc)
 
 try:
@@ -299,7 +300,9 @@ if 'vector_store' not in st.session_state:
     st.session_state.vector_store_error = None
     if FaceVectorStore is not None:
         try:
-            st.session_state.vector_store = FaceVectorStore()
+            # One shared store per process: concurrent first sessions would
+            # otherwise race ChromaDB's client cache (see vector_store.py).
+            st.session_state.vector_store = get_shared_vector_store()
         except Exception as exc:  # noqa: BLE001 - shown in the UI below
             st.session_state.vector_store_error = f"{type(exc).__name__}: {exc}"
 

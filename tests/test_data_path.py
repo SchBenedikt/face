@@ -89,8 +89,6 @@ assert not exceptions(at), exceptions(at)
 
 success = texts(at, "success")
 assert any("Successfully processed" in value for value in success), success
-infos = texts(at, "info")
-assert not any("Noch keine Gesichter in der Datenbank" in value for value in infos), infos
 assert any(
     metric.label in {"Total Faces", "Faces"} and str(metric.value) == "4"
     for metric in at.metric

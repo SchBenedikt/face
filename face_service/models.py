@@ -28,7 +28,7 @@ class FaceBox:
         return {"top": self.top, "right": self.right, "bottom": self.bottom, "left": self.left}
 
     @classmethod
-    def parse(cls, value: Any) -> "FaceBox | None":
+    def parse(cls, value: Any) -> FaceBox | None:
         """Accept stored forms: ``"t,r,b,l"`` string, dict, or 4-sequence."""
         if value is None:
             return None
@@ -90,7 +90,7 @@ class SearchHit:
         }
 
     @classmethod
-    def from_store_row(cls, row: dict[str, Any]) -> "SearchHit":
+    def from_store_row(cls, row: dict[str, Any]) -> SearchHit:
         metadata = row.get("metadata") or {}
         score = row.get("similarity", row.get("ranking_score", row.get("cosine_similarity", 0.0)))
         name = metadata.get("full_name") or metadata.get("person_name") or None
@@ -126,7 +126,7 @@ class FaceRecord:
         }
 
     @classmethod
-    def from_store_row(cls, row: dict[str, Any]) -> "FaceRecord":
+    def from_store_row(cls, row: dict[str, Any]) -> FaceRecord:
         metadata = row.get("metadata") or row
         # Gallery rows may flatten metadata next to face_id; handle both.
         if "image_path" not in metadata and "image_path" in row:
@@ -187,7 +187,7 @@ class PersonRecord:
         }
 
     @classmethod
-    def from_store_row(cls, row: dict[str, Any]) -> "PersonRecord":
+    def from_store_row(cls, row: dict[str, Any]) -> PersonRecord:
         name = row.get("full_name") or row.get("person_name") or ""
         if not name:
             parts = [
@@ -247,7 +247,7 @@ class FaceCluster:
         }
 
     @classmethod
-    def from_store_group(cls, group: dict[str, Any]) -> "FaceCluster":
+    def from_store_group(cls, group: dict[str, Any]) -> FaceCluster:
         faces = tuple(
             FaceRecord.from_store_row(
                 {"face_id": entry.get("face_id", ""), "metadata": entry.get("metadata") or {}}
@@ -287,7 +287,7 @@ class EmbeddingCluster:
         }
 
     @classmethod
-    def from_indices(cls, indices: list[int]) -> "EmbeddingCluster":
+    def from_indices(cls, indices: list[int]) -> EmbeddingCluster:
         return cls(
             cluster_id=_stable_cluster_id([str(i) for i in indices]),
             indices=tuple(indices),
