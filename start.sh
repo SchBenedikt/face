@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Face Search – starten für Linux und macOS.
-# Richtet die App bei Bedarf automatisch ein (wie ./setup.sh) und startet sie.
-# Nutzung: ./start.sh [--port 8501]   – Beenden mit Ctrl+C
+# Face Search – start on Linux and macOS.
+# Sets everything up automatically on first run (like ./setup.sh), then starts.
+# Usage: ./start.sh [--port 8501]   – stop with Ctrl+C
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -14,8 +14,8 @@ for candidate in python3.12 python3.11 python3 python; do
 done
 
 if [ -z "$PYTHON" ]; then
-  echo "FEHLER: Python wurde nicht gefunden." >&2
-  echo "Bitte zuerst ./setup.sh ausführen (Python 3.11/3.12 ist nötig)." >&2
+  echo "ERROR: Python was not found." >&2
+  echo "Please run ./setup.sh first (Python 3.11/3.12 is required)." >&2
   exit 1
 fi
 

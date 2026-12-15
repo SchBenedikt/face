@@ -1,6 +1,6 @@
-# Face Search – automatische Einrichtung für Windows (PowerShell).
-# Nutzung:  powershell -ExecutionPolicy Bypass -File .\setup.ps1 [--dev] [--no-browser]
-#           oder aus bestehender PowerShell:  .\setup.ps1
+# Face Search – automatic setup for Windows (PowerShell).
+# Usage:  powershell -ExecutionPolicy Bypass -File .\setup.ps1 [--dev] [--no-browser]
+#         or from an existing PowerShell session:  .\setup.ps1
 $ErrorActionPreference = "Continue"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -11,10 +11,10 @@ if (-not $python) {
     $pythonArgs = @()
 }
 if (-not $python) {
-    Write-Error "Python wurde nicht gefunden. Bitte Python 3.11 oder 3.12 installieren: https://www.python.org/downloads/ (Option 'Add python.exe to PATH' ankreuzen)."
+    Write-Error "Python was not found. Please install Python 3.11 or 3.12: https://www.python.org/downloads/ (tick 'Add python.exe to PATH')."
     exit 1
 }
 
-# bootstrap.py sucht selbst eine unterstützte Python-Version (3.11/3.12) für die .venv.
+# bootstrap.py itself searches for a supported Python version (3.11/3.12) for the .venv.
 & $python.Source @pythonArgs (Join-Path $PSScriptRoot "scripts\bootstrap.py") setup @args
 exit $LASTEXITCODE

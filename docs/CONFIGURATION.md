@@ -1,0 +1,73 @@
+# Configuration
+
+The app works without any configuration. Optionally everything can be
+controlled via environment variables – easiest in the `.env` file in the
+project folder (template: `.env.example`, copied once by setup). Real
+environment variables take precedence over `.env`. **Never commit or share
+the `.env`** – it is excluded via `.gitignore`.
+
+## Environment variables
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `FACE_DATA_DIR` | `./data` | Location of the index (ChromaDB), images, backups and `settings.json`. Relative paths resolve from the project folder. In Docker fixed to `/app/data` (volume). |
+| `FACE_PYTHON` | – | (Setup scripts only) path/command of a specific Python 3.11/3.12, e.g. `FACE_PYTHON=/usr/bin/python3.12 ./setup.sh`. |
+| `FACE_FORCE_CPU` | off | `1` forces CPU mode (`CUDA_VISIBLE_DEVICES=-1`). Without it, a compatible GPU backend uses the graphics card. CPU thread limits are separate: `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `NUMEXPR_NUM_THREADS`, `OPENBLAS_NUM_THREADS` (default `1` each, see `setup_env.py`). |
+| `FACE_GROUPING_THRESHOLD` | `0.35` | Starting threshold for **suggestions** for identity grouping (Buffalo_L). Suggestions are always reviewed by you and never adopted automatically. |
+| `FACE_GROUPING_MARGIN` | `0.04` | Additional safety margin for grouping suggestions. |
+| `FACE_AUTO_ASSIGN_THRESHOLD` | `0.68` | Conservative threshold of the legacy API; the UI always requires review. |
+| `FACE_AUTH_REQUIRED` | off | `1` enables the login requirement for shared deployments (see below). |
+| `FACE_ALLOWED_EMAILS` | empty | Comma-separated exact email allowlist for login mode (wildcards are ignored; empty = everyone denied). |
+| `FACE_SERVICE_TOKEN` | empty | (HTTP service only) if set, all endpoints except `/health` require `Authorization: Bearer <token>` – see [SERVICE.md](SERVICE.md). |
+
+Further settings (model, thresholds, detector order) live in `config.py`
+and can be changed in the app under **Settings**. The active search
+threshold defaults to `0.40` (Buffalo_L); the presets *Balanced / High
+Precision / High Recall* adjust it. Changing the model (Buffalo_L ↔
+ArcFace) requires re-indexing all folders – the app guides you with a
+backup and warnings (see section 6 in [USER-GUIDE.md](USER-GUIDE.md)).
+
+## Changing address and port
+
+```bash
+./start.sh --port 8502                       # Linux/macOS
+start.bat --port 8502                        # Windows
+python scripts/bootstrap.py start --port 8502
+```
+
+Default is `127.0.0.1:8501` – local only. Do **not** bind to `0.0.0.0` or a
+LAN/internet address without login protection: faces and embeddings are
+biometric data (details: [SECURITY.md](../SECURITY.md)).
+
+## Shared access with login (OIDC) – servers only
+
+Only needed if the app is to be offered to **other people over the
+network**. Local mode stays login-free and reachable only locally.
+
+1. In the ignored file `.streamlit/secrets.toml` (never commit):
+   ```toml
+   [auth]
+   redirect_uri = "https://face.example.com/oauth2callback"
+   cookie_secret = "replace-with-a-long-random-secret"
+   client_id = "your-oidc-client-id"
+   client_secret = "your-oidc-client-secret"
+   server_metadata_url = "https://identity.example.com/.well-known/openid-configuration"
+   ```
+2. Server environment: `FACE_AUTH_REQUIRED=1` and
+   `FACE_ALLOWED_EMAILS=alice@example.com,bob@example.com`.
+3. Behavior: without a (verified, exactly allowlisted) email, access is
+   denied (“fail-closed”); an empty allowlist locks everyone out. The email
+   is recorded in audit events for identity assignments.
+4. Additionally put TLS/a reverse proxy in front of the app and only give
+   access to trusted users.
+
+## Hardware notes
+
+- The app preserves the machine's CUDA visibility so a compatible
+  GPU-capable DeepFace backend can use the GPU. The default install uses
+  ONNX Runtime; TensorFlow/PyTorch backends need their DeepFace extras and
+  matching GPU libraries.
+- Set `FACE_FORCE_CPU=1` before starting to debug reproducibly CPU-only.
+- Models download weights on first use (once); afterwards locally. The
+  index converter excludes incompatible old vectors – after a pipeline
+  change, reprocess folders via **Batch processing**.

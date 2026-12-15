@@ -1,76 +1,117 @@
 # Changelog
 
-Alle nennenswerten Änderungen werden hier dokumentiert.
-Format: [Keep a Changelog](https://keepachangelog.com/de/1.1.0/);
-Versionierung: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes are documented here.
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.1.0] – 2026-12-15
+
+### Added
+
+- **Publishing automation:** `.github/workflows/publish.yml` publishes, on a
+  `v*` tag, the Docker image to GHCR
+  (`ghcr.io/schbenedikt/face`, tags: `latest`, semver, sha), the Python
+  package to PyPI via trusted publishing, and a GitHub release with the
+  built wheel/sdist. Process documented in `docs/RELEASING.md`; README and
+  installation docs now show `docker pull` usage.
+- **Demo mode:** `scripts/demo_data.py` (also `make demo`) seeds clearly
+  synthetic demo portraits with demo names so anyone can explore the UI
+  without personal photos. New demo screenshots in `docs/screenshots/`
+  (`demo-face-library.png`, `demo-people.png`) are referenced from the README.
+
+### Changed
+
+- **Everything user-facing is now English:** README rewritten in English;
+  setup/start/doctor CLI and wrapper scripts (`setup.sh|bat|ps1` etc.),
+  the service CLI, `.env.example`, Docker/Compose comments and all
+  documentation (`docs/USER-GUIDE.md`, `CONFIGURATION.md`,
+  `ARCHITECTURE.md`, `EVALUATION.md`, `SERVICE.md`, `INSTALLATION.md`,
+  `CONTRIBUTING.md`, `SECURITY.md`, this changelog) were translated and
+  proofread. German file names (`BENUTZERANLEITUNG.md`, `KONFIGURATION.md`,
+  `ARCHITEKTUR.md`) were renamed to English equivalents.
+- Bumped the package version to 1.1.0 (pyproject, bootstrap and
+  `face_service` kept in sync by tests).
+
+### Removed (cleanup)
+
+- Legacy root-level test scripts (`test_basic_functionality.py`,
+  `test_comprehensive.py`, `test_face_improvements.py`,
+  `test_image_quality.py`, `test_person_names.py`) – superseded by the
+  `tests/` suite; removed a stale German empty-state assertion from
+  `tests/test_data_path.py` and dropped the deleted crawler from
+  `tests/test_scraper_safety.py`.
+- Obsolete legacy files: `image-download.py` (disabled bulk crawler; use
+  the in-app Web import), `create_ui_mockups.py`, the unsupported
+  live-camera experiment `live/face.py` (a planned feature, not part of the
+  app or service; recoverable from Git history) and the stale German
+  `IMAGE_QUALITY_MANAGER.md`. `files_docs.md` updated accordingly.
 
 ## [1.0.0] – 2026-12-15
 
-### Hinzugefügt (Added)
+### Added
 
-- **Automatisiertes Setup & Start für alle Plattformen:** `setup.sh`/
-  `start.sh`/`doctor.sh` (Linux/macOS), `setup.bat`/`start.bat`/`doctor.bat`
-  und `setup.ps1`/`start.ps1`/`doctor.ps1` (Windows) auf Basis des
-  plattformübergreifenden, nur-Standardbibliothek-Moduls
-  `scripts/bootstrap.py` – prüft Python 3.11/3.12, erstellt `.venv`,
-  installiert Abhängigkeiten (optional Chromium/`--dev`), legt Datenordner
-  und `.env` an, ist idempotent und startet die App bei Bedarf direkt.
-  Erreichbar auch als installierte Konsole `face-search setup|start|doctor`.
-- **`doctor`-Systemprüfung** (`./doctor.sh`): verständliche
-  PASS/WARN/FAIL-Meldungen zu Python-Version, `.venv`, Streamlit,
-  Datenverzeichnis, optional Importen (`--imports`) und Port (`--check-port`).
-- **Docker:** `Dockerfile` (Python 3.12-slim, unprivilegierter Nutzer,
-  Healthcheck) + `docker-compose.yml` (Port nur auf `127.0.0.1:8501`, Volume
-  `face-data`) + `.dockerignore`. CI baut das Image automatisch.
-- **Professionelle Dokumentation (Deutsch):** neues `README.md` mit
-  1-Befehl-Schnellstart, `docs/INSTALLATION.md` (alle Installationswege +
-  Fehlerbehebungstabelle), `docs/BENUTZERANLEITUNG.md` (Schritt für
-  Schritt), `docs/KONFIGURATION.md`, `docs/ARCHITEKTUR.md`,
-  `docs/EVALUATION.md` (Messwerte aus dem früheren README).
-- **Projekt-Metadaten:** `pyproject.toml` (Version 1.0.0, Abhängigkeiten,
-  pytest-/Ruff-Konfiguration, Paketlisten), `requirements-dev.txt`,
-  `CONTRIBUTING.md`, `SECURITY.md` (privates Meldeverfahren, Härtung),
-  `MIT-Lizenz` (`LICENSE`), diese `CHANGELOG.md`.
-- **Makefile-Ziele:** `setup`, `doctor`, `docker-build`, `docker-up`,
-  `docker-down` (neben `run`, `test`, `check`).
-- **Tests:** `tests/test_bootstrap.py` (Versions-/Interpretererkennung,
-  Datenordner, `.env`-Schutz, Versionsgleichstand pyproject↔Bootstrap,
-  Wrapper-/Docker-Dateien).
-- **CI:** Docker-Image-Build-Workflow; Bootstrap des Artefaktwächters bleibt.
+- **Automated setup & start for all platforms:** `setup.sh`/`start.sh`/
+  `doctor.sh` (Linux/macOS), `setup.bat`/`start.bat`/`doctor.bat` and
+  `setup.ps1`/`start.ps1`/`doctor.ps1` (Windows), based on the
+  cross-platform standard-library module `scripts/bootstrap.py` – checks
+  Python 3.11/3.12, creates `.venv`, installs dependencies (optional
+  Chromium/`--dev`), creates data folders and `.env`, is idempotent and
+  starts the app directly when needed. Also available as the installed
+  console `face-search setup|start|doctor`.
+- **`doctor` system check** (`./doctor.sh`): plain-language PASS/WARN/FAIL
+  messages for Python version, `.venv`, Streamlit, data directory,
+  optionally imports (`--imports`) and port (`--check-port`).
+- **Docker:** `Dockerfile` (Python 3.12-slim, unprivileged user, health
+  check) + `docker-compose.yml` (port only on `127.0.0.1:8501`, volume
+  `face-data`) + `.dockerignore`. CI builds the image automatically.
+- **Professional documentation:** `docs/INSTALLATION.md` (all installation
+  paths + troubleshooting table), `docs/USER-GUIDE.md` (step by step),
+  `docs/CONFIGURATION.md`, `docs/ARCHITECTURE.md`, `docs/EVALUATION.md`
+  (measurements formerly in the README).
+- **Project metadata:** `pyproject.toml` (version, dependencies,
+  pytest/Ruff configuration, package lists), `requirements-dev.txt`,
+  `CONTRIBUTING.md`, `SECURITY.md` (private reporting process, hardening),
+  MIT `LICENSE`, this `CHANGELOG.md`.
+- **Makefile targets:** `setup`, `doctor`, `docker-build`, `docker-up`,
+  `docker-down` (in addition to `run`, `test`, `check`).
+- **Tests:** `tests/test_bootstrap.py` (version/interpreter detection,
+  data folders, `.env` protection, pyproject↔bootstrap version sync,
+  wrapper/Docker files).
+- **CI:** Docker image build workflow.
 
-- **Einbettbare Bibliothek + HTTP-Service für andere Anwendungen:**
-  Neues Paket `face_service` (`FaceService` mit `index_image(s|_directory|_bytes)`,
+### Added (embeddable service)
+
+- **Embeddable library + HTTP service for other applications:** new package
+  `face_service` (`FaceService` with `index_image(s|_directory|_bytes)`,
   `search_by_image|_embedding`, `similar_to_face`, `detect_faces`,
-  `get_face/list_faces`, `assign_name/remove_name/delete_face`, `stats/health`;
-  `FaceServiceConfig` mit getunten Buffalo_L-Defaults, stabile DTOs in
-  `models.py`, Fehlerhierarchie in `errors.py`). Embeddings werden nie
-  zurückgegeben. Optionaler FastAPI-Service (`face-search-service`,
-  `python -m face_service`, OpenAPI unter `/docs`, Bearer-Token via
-  `FACE_SERVICE_TOKEN`, Endpunkte unter `docs/SERVICE.md`), Docker-Compose-
-  Profil `api`, Beispiele unter `examples/` und Tests in
-  `tests/test_face_service.py`. Paket-Extra `service` in `pyproject.toml`.
-  Der Service umfasst auch für Foto-Apps typische Operationen: Personen-
-  verzeichnis (`list_persons/get_person/faces_of_person`), Suche per Name,
-  kandidatenähnliche unzugeordnete Gesichter pro Person
-  (`candidates_for_person`), Gruppierung unbenannter Gesichter zu Clustern
-  mit stabiler ID (`suggest_face_groups/cluster_unnamed_faces`, HTTP
-  `GET /faces/groups`), zustandsloses Embedding-Clustering
-  (`cluster_embeddings`, HTTP `POST /cluster/embeddings`), Mehrbild-Suche
-  (`search_by_images`, HTTP `POST /search/images`) und sortierbare
-  Gesichtslisten (`list_faces(sort_by=…)`, HTTP-Query `sort_by/descending`).
+  `get_face/list_faces`, `assign_name/remove_name/delete_face`,
+  `stats/health`; `FaceServiceConfig` with tuned Buffalo_L defaults, stable
+  DTOs in `models.py`, an exception hierarchy in `errors.py`). Embeddings
+  are never returned. Optional FastAPI service (`face-search-service`,
+  `python -m face_service`, OpenAPI at `/docs`, Bearer token via
+  `FACE_SERVICE_TOKEN`, endpoints in `docs/SERVICE.md`), Docker Compose
+  profile `api`, examples under `examples/` and tests in
+  `tests/test_face_service.py`. Package extra `service` in `pyproject.toml`.
+  The service also covers operations typical for photo apps: person
+  directory (`list_persons/get_person/faces_of_person`), search by name,
+  unassigned candidate faces per person (`candidates_for_person`), grouping
+  of unnamed faces into clusters with stable IDs
+  (`suggest_face_groups/cluster_unnamed_faces`, HTTP `GET /faces/groups`),
+  stateless embedding clustering (`cluster_embeddings`, HTTP
+  `POST /cluster/embeddings`), multi-image search (`search_by_images`, HTTP
+  `POST /search/images`) and sortable face lists
+  (`list_faces(sort_by=…)`, HTTP query `sort_by/descending`).
 
-### Geändert (Changed)
+### Changed
 
-- `README.md` komplett neu strukturiert (deutsch, für die breite Masse):
-  Schnellstart zuerst, technische Details in `docs/` ausgelagert.
-- `.env.example` dokumentiert jetzt alle unterstützten Variablen
-  (`FACE_DATA_DIR`, `FACE_FORCE_CPU`, Schwellen, OIDC-Login-Variablen).
-- `.gitignore`: Paket-/Build-Artefakte und lokale Tool-Verzeichnisse
-  ausgeschlossen.
+- `.env.example` now documents all supported variables (`FACE_DATA_DIR`,
+  `FACE_FORCE_CPU`, thresholds, OIDC login variables, service token).
+- `.gitignore`: packaging/build artifacts and local tool directories excluded.
 
-### Behoben / geklärt (Fixed)
+### Fixed / clarified
 
-- Roadmap-Punkt „Docker containerization“ ist umgesetzt; Lizenzstatus von
-  „keine Lizenz“ auf MIT geklärt (siehe `LICENSE`).
+- Roadmap item “Docker containerization” implemented; license status
+  clarified from “no license” to MIT (see `LICENSE`).
 
+[1.1.0]: https://github.com/SchBenedikt/face/releases/tag/v1.1.0
 [1.0.0]: https://github.com/SchBenedikt/face/releases/tag/v1.0.0

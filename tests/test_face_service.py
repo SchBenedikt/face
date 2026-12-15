@@ -467,6 +467,41 @@ def test_search_by_images_merges_and_dedupes(service):
     assert [h.face_id for h in hits] == ["face_a_0", "face_b_0"]
 
 
+def test_shared_vector_store_is_singleton_under_concurrency(tmp_path):
+    """Concurrent first sessions must not race ChromaDB client creation.
+
+    Regression test: two simultaneous Streamlit sessions used to fail with
+    KeyError/tenant errors when each created its own FaceVectorStore for
+    the same path at the same time.
+    """
+    import threading
+
+    from vector_store import get_shared_vector_store
+
+    db_path = str(tmp_path / "face_vectors.db")
+    results: list = []
+    errors: list[Exception] = []
+
+    def grab():
+        try:
+            results.append(get_shared_vector_store(db_path=db_path))
+        except Exception as exc:  # noqa: BLE001 - collected and asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=grab) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 8
+    assert all(store is results[0] for store in results)
+    # A different path yields a different shared store.
+    other = get_shared_vector_store(db_path=str(tmp_path / "other.db"))
+    assert other is not results[0]
+
+
 def test_list_faces_sorting(service, tmp_path):
     svc, _, _ = service
     for name in ("b.jpg", "a.jpg"):

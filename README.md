@@ -1,37 +1,47 @@
-# 🔍 Face Search – Gesichtersuche in deinen eigenen Fotos (lokal)
+# 🔍 Face Search – find people in your own photos (locally)
 
 <div align="center">
 
 ![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-blue.svg)
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.49%2B-red.svg)
-![Lizenz](https://img.shields.io/badge/Lizenz-MIT-green.svg)
+![Docker](https://img.shields.io/badge/Docker-GHCR-blue.svg)
+![License](https://img.shields.io/badge/License-MIT-green.svg)
 [![CI](https://github.com/SchBenedikt/face/actions/workflows/ci.yml/badge.svg)](https://github.com/SchBenedikt/face/actions/workflows/ci.yml)
 
-**Finde Personen in deiner eigenen Fotosammlung wieder – komplett lokal auf
-deinem Gerät, ohne Cloud und ohne ein Konto.**
+**Find people in your own photo collection again – completely local on your
+device, no cloud, no account.**
 
-[⚡ Schnellstart](#-schnellstart-in-1-minute) •
-[📖 Benutzeranleitung](docs/BENUTZERANLEITUNG.md) •
+[⚡ Quick start](#-quick-start-in-1-minute) •
+[📖 User guide](docs/USER-GUIDE.md) •
 [🛠️ Installation](docs/INSTALLATION.md) •
-[🔐 Sicherheit](SECURITY.md) •
-[🧑‍💻 Mitwirken](CONTRIBUTING.md)
+[🔐 Security](SECURITY.md) •
+[🧑‍💻 Contributing](CONTRIBUTING.md)
 
 </div>
 
-> **Was ist das?** Du importierst Fotos, die du verarbeiten darfst. Die App
-> erkennt Gesichter, indexiert sie lokal und beantwortet: *„Auf welchen
-> meiner Fotos kommt diese Person vor?“* – mit einer gerankten Trefferliste,
-> die du selbst prüfst. Sie durchsucht **nicht** das Internet und sie liefert
-> **keinen Identitätsbeweis**: ähnliche Gesichter können falsch positiv sein.
-> Technische Messwerte stehen in [docs/EVALUATION.md](docs/EVALUATION.md).
+> **What is this?** You import photos you are authorized to process. The app
+> detects faces, indexes them locally, and answers: *“On which of my photos
+> does this person appear?”* – with a ranked result list that you review
+> yourself. It does **not** search the public web and it is **not** proof of
+> identity: similar faces can produce false positives. Technical measurements
+> are documented in [docs/EVALUATION.md](docs/EVALUATION.md).
 
-![Face Search mit leerer lokaler Datenbank](docs/screenshots/first-run-empty-library.png)
+![Face library with seeded demo portraits](docs/screenshots/demo-face-library.png)
 
-![Setup- und Laufzeitdiagnose](docs/screenshots/settings-diagnostics.png)
+![People page with demo names](docs/screenshots/demo-people.png)
 
-## ⚡ Schnellstart (in 1 Minute)
+![Face Search with an empty local index](docs/screenshots/first-run-empty-library.png)
 
-**Weg A – Docker (kein Python nötig):**
+## ⚡ Quick start (in 1 minute)
+
+**Option A – Docker image (no Python required):**
+
+```bash
+docker pull ghcr.io/schbenedikt/face:latest
+docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest
+```
+
+Or from a clone (builds the same image locally):
 
 ```bash
 git clone https://github.com/SchBenedikt/face.git
@@ -39,164 +49,179 @@ cd face
 docker compose up --build
 ```
 
-**Weg B – Setup-Skript (automatisch, ohne Docker):**
+**Option B – setup script (automatic, no Docker):**
 
 ```bash
-# Linux / macOS oder PowerShell (Windows):
-./setup.sh && ./start.sh          # Windows sonst: setup.bat, dann start.bat
+# Linux / macOS – on Windows use setup.bat/start.bat or setup.ps1/start.ps1
+./setup.sh && ./start.sh
 ```
 
-Dann im Browser öffnen: **http://127.0.0.1:8501**
+Then open **http://127.0.0.1:8501** in your browser.
 
-Das war's: Verarbeitung lädt einmalig Abhängigkeiten/Modellgewichte (Internet
-nötig), danach läuft alles lokal. Importiere erste Bilder über
-**Import images**, warte die Verarbeitung ab und durchsuche sie unter
-**Face search**. Schritt für Schritt:
-[Benutzeranleitung](docs/BENUTZERANLEITUNG.md) ·
-Alle Installationswege & Fehlerbehebung: [docs/INSTALLATION.md](docs/INSTALLATION.md).
+That is it: the first start downloads dependencies/model weights once
+(internet required), afterwards everything runs locally. Import your first
+photos via **Import images**, wait for processing, then search them under
+**Face search**. Step by step:
+[User guide](docs/USER-GUIDE.md) ·
+All installation options & troubleshooting: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
-> Systemprüfung jederzeit: `./doctor.sh` (Windows: `doctor.bat`) – prüft
-> Python-Version, Umgebung und Datenordner und erklärt Probleme verständlich.
+> System check at any time: `./doctor.sh` (Windows: `doctor.bat`) – verifies
+> the Python version, environment and data folders and explains problems in
+> plain language.
 
-## ✨ Was die App kann
+### 🎭 Try the demo mode first
 
-- **Gesichtersuche** mit Buffalo_L-Embeddings (RetinaFace-first, ausgerichtete
-  Zuschnitte), Cosine-Ranking und einstellbarer Schwelle
-  (Presets: Balanced / High Precision / High Recall; Standard 0,40)
-- **Bilder importieren & indizieren** – lokal per Upload/Ordner oder per
-  autorisiertem Web-Import (mit Berechtigungsbestätigung, `robots.txt`,
-  Host-Limits und Herkunftsnachweis pro Bild)
-- **Personen verwalten** – Namen vergeben, ähnliche unbenannte Gesichter als
-  geprüfte Gruppen-Vorschläge übernehmen (nie automatische Zuordnung ohne Review)
-- **Bibliothek & Organisation** – durchsuchen, filtern, CSV/ZIP-Export und
-  -wiederherstellung, Duplikat-Erkennung mit Vorschauliste und
-  Wiederherstellungs-Archiv
-- **Backups & Migration** – versionierte portable ZIPs (Bilder und Embeddings
-  sind Opt-ins; Embeddings sind für eine durchsuchbare Wiederherstellung nötig)
-- **Datenschutz-Steuerung** – lokalen Index und abgeleitete Daten in den
-  Einstellungen dauerhaft löschen (Quellbilder nur auf ausdrückliche Wahl)
-- **Optionale Analyse** – Alters-/Geschlechts-/Emotions-/Ethnizitäts-**Schätzungen**
-  (experimentell, können falsch sein)
+No photos at hand? Seed clearly synthetic demo portraits and explore the UI:
 
-## 🚀 So läuft dein erster Start
+```bash
+python scripts/demo_data.py     # Windows: .venv\Scripts\python scripts\demo_data.py
+./start.sh
+```
 
-1. **Import images** – eigene Bilder hochladen oder Ordner wählen.
-2. **Batch processing** – Verarbeitung abwarten (die App meldet Bilder/Gesichter).
-3. **Face search** – ein Anfrage-Bild mit Gesicht hochladen, Treffer prüfen.
-4. **Review groups → People** – Namen vergeben und Vorschläge bestätigen.
+This writes demo images into `data/images/demo-portraits/` and indexes them
+with demo names. Remove them any time in **Settings → Privacy and local
+data**, or delete the `demo-portraits` folder and re-index. The screenshots
+above were taken in this demo mode.
 
-Ausführlich mit allen Funktionen, Modellwechsel und Löschrechten:
-[docs/BENUTZERANLEITUNG.md](docs/BENUTZERANLEITUNG.md).
+## ✨ What the app can do
 
-## 🔌 Für andere Apps: Bibliothek & HTTP-Service
+- **Face search** with Buffalo_L embeddings (RetinaFace-first, aligned
+  crops), cosine ranking and an adjustable threshold (presets: Balanced /
+  High Precision / High Recall; default 0.40)
+- **Import & index images** – locally by upload/folder, or via an authorized
+  web import (with authorization confirmation, `robots.txt`, per-host
+  limits and a provenance record per image)
+- **Manage people** – assign names, and turn similar unnamed faces into
+  reviewed group suggestions (never auto-assigned without review)
+- **Library & organization** – search, filter, CSV/ZIP export and restore,
+  duplicate detection with preview list and recovery archive
+- **Backups & migration** – versioned portable ZIPs (images and embeddings
+  are opt-ins; embeddings are required to restore a searchable index)
+- **Privacy controls** – permanently delete the local index and derived
+  data in Settings (source images only if you explicitly choose so)
+- **Optional analysis** – age/gender/emotion/ethnicity *estimates*
+  (experimental, can be wrong)
 
-Die getunte Pipeline (Buffalo_L, Schwelle 0,40, Pipeline-Versionierung) steckt
-auch als **wiederverwendbarer Baustein** in diesem Projekt – andere Apps
-müssen kein Gesichtserkennungs-Modell selbst feintunen. Wie bei
-Immich/Nextcloud Recognize läuft die „Intelligenz“ zentral, deine Anwendung
-ruft sie nur auf:
+## 🚀 Your first start, step by step
+
+1. **Import images** – upload your own photos or pick a folder you may process.
+2. **Batch processing** – wait for processing (the app reports images/faces).
+3. **Face search** – upload a query image with a face, review the hits.
+4. **Review groups → People** – assign names and confirm suggestions.
+
+Details, model switching and deletion rights:
+[User guide](docs/USER-GUIDE.md).
+
+## 🔌 For other applications: library & HTTP service
+
+The tuned pipeline (Buffalo_L, threshold 0.40, pipeline versioning) is also
+available as a **reusable building block** – other applications do not need
+to fine-tune a face model themselves. Like Immich or Nextcloud Recognize,
+the “intelligence” runs centrally and your app simply calls it:
 
 ```python
 from face_service import FaceService
 
 faces = FaceService()
-faces.index_directory("urlaubsfotos")
-hits = faces.search_by_image("portrait.jpg", limit=5)  # ranked, ohne Embeddings
-groups = faces.suggest_face_groups(limit=20)           # unbenannte Gesichter clustern
-persons = faces.list_persons()                         # Personenverzeichnis + Suche per Name
+faces.index_directory("holiday-photos")
+hits = faces.search_by_image("portrait.jpg", limit=5)  # ranked, no embeddings returned
+groups = faces.suggest_face_groups(limit=20)           # cluster unnamed faces
+persons = faces.list_persons()                         # person directory + search by name
 ```
 
-Oder als **HTTP-Service** für beliebige Sprachen:
-`face-search-service --port 8000` (Docker: `docker compose --profile api up face-service`).
-Beispiele, Endpunkte & Sicherheit: [docs/SERVICE.md](docs/SERVICE.md) ·
+Or as an **HTTP service** for any language:
+`face-search-service --port 8000`
+(Docker: `docker compose --profile api up face-service`).
+Examples, endpoints & security: [docs/SERVICE.md](docs/SERVICE.md) ·
 [`examples/embed_in_your_app.py`](examples/embed_in_your_app.py) ·
 [`examples/http_client.py`](examples/http_client.py).
 
-## 🔐 Datenschutz & Sicherheit (wichtig!)
+## 🔐 Privacy & security (important!)
 
-Gesichter und die daraus berechneten Embeddings gelten als **biometrische
-Daten**. Deshalb:
+Faces and the embeddings computed from them count as **biometric data**.
+Therefore:
 
-- Die App läuft standardmäßig **nur auf diesem Computer**
-  (`127.0.0.1`) – lokal ohne Login, per Docker ebenfalls nur an Loopback gebunden.
-- **Niemals** ohne Login-Schutz ins Internet stellen. Für gemeinsam genutzte
-  Server: Streamlit-OIDC + E-Mail-Allowlist (`FACE_AUTH_REQUIRED`,
-  `FACE_ALLOWED_EMAILS`) plus TLS – Anleitung in
-  [docs/KONFIGURATION.md](docs/KONFIGURATION.md) und [SECURITY.md](SECURITY.md).
-- Verarbeite nur Bilder, zu deren Nutzung du berechtigt bist; die App kann
-  Einwilligungen nicht prüfen. Suche nur in deiner lokal indexierten
-  Sammlung, nicht im Web.
-- Einstellungen/Backups können sensible Embeddings enthalten – wie Passwörter
-  behandeln, nicht teilen und bei Nichtgebrauch löschen.
-- Scores sind Rangsignale, keine Wahrscheinlichkeiten und kein Identitätsnachweis.
-  Keine Verwendung für Entscheidungen mit hoher Tragweite.
+- By default the app runs **only on this computer** (`127.0.0.1`) – locally
+  without login; the Docker image likewise binds only to loopback on the host.
+- **Never** expose it to the internet without login protection. For shared
+  servers: Streamlit OIDC + email allowlist (`FACE_AUTH_REQUIRED`,
+  `FACE_ALLOWED_EMAILS`) plus TLS – instructions in
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and [SECURITY.md](SECURITY.md).
+- Process only images you are authorized to use; the app cannot verify
+  consent. Search covers only your locally indexed collection, not the web.
+- Settings/backups can contain sensitive embeddings – treat them like
+  passwords, do not share them, and delete them when no longer needed.
+- Scores are ranking signals, not probabilities and not proof of identity.
+  Do not use them for high-stakes decisions.
 
-## 🖥️ Systemvoraussetzungen
+## 🖥️ System requirements
 
-Python **3.11 oder 3.12** (Setup-Skripte prüfen und finden die passende
-Version automatisch; 3.13+ wird derzeit nicht unterstützt) **oder** Docker.
-8 GB RAM für kleine Sammlungen empfohlen; CPU genügt, GPU ist optional.
-Details und alle Installationswege: [docs/INSTALLATION.md](docs/INSTALLATION.md).
+Python **3.11 or 3.12** (the setup scripts find and verify the right version
+automatically; 3.13+ is not supported yet) **or** Docker. 8 GB RAM is
+recommended for small collections; a CPU is sufficient, a GPU is optional.
+Details and all installation paths: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
-## ⚙️ Konfiguration (optional)
+## ⚙️ Configuration (optional)
 
-Funktioniert ohne Konfiguration. Wichtigste Schalter in `.env`
-(Vorlage `.env.example`, wird vom Setup kopiert):
+Works without any configuration. The most important switches live in `.env`
+(template `.env.example`, copied by setup):
 
-| Variable | Standard | Zweck |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `FACE_DATA_DIR` | `./data` | Wo Index, Bilder, Backups liegen |
-| `FACE_FORCE_CPU` | aus | `1` = nur CPU statt GPU-Backend |
-| `FACE_AUTH_REQUIRED` / `FACE_ALLOWED_EMAILS` | aus/leer | Login-Zwang für Server (siehe oben) |
+| `FACE_DATA_DIR` | `./data` | Where index, images and backups live |
+| `FACE_FORCE_CPU` | off | `1` = CPU only instead of a GPU backend |
+| `FACE_ALLOWED_EMAILS` / `FACE_AUTH_REQUIRED` | off/empty | Login requirement for servers (see above) |
 
-Alle Variablen, Schwellen sowie Port-Änderung (`./start.sh --port 8502`):
-[docs/KONFIGURATION.md](docs/KONFIGURATION.md).
+All variables, thresholds and port changes (`./start.sh --port 8502`):
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-## 🧑‍💻 Für Entwickler:innen
+## 🧑‍💻 For developers
 
 ```bash
-./setup.sh --dev      # .venv + Runtime- und Test-Abhängigkeiten
-make test             # Regressionssuite (tests/)
-make check            # Artefaktwächter (keine privaten/generierten Dateien im Git)
-make run              # App starten (bzw. ./start.sh)
+./setup.sh --dev      # .venv + runtime and test dependencies
+make test             # regression suite (tests/)
+make check            # artifact guard (no private/generated files in Git)
+make demo             # seed synthetic demo data (see above)
+make run              # start the app (or ./start.sh)
 ```
 
-Oder `pip install -e ".[dev]"` (siehe `pyproject.toml`). CI läuft auf
-Python 3.11/3.12 plus Docker-Build. Details:
-[CONTRIBUTING.md](CONTRIBUTING.md) · [TESTING_GUIDE.md](TESTING_GUIDE.md) ·
-Architektur: [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md) ·
-Funktionsmatrix: [FEATURES.md](FEATURES.md).
+Or `pip install -e ".[dev]"` (see `pyproject.toml`). CI runs on Python 3.11
+and 3.12 plus a Docker build; tagged releases publish a Docker image to
+GHCR and a package to PyPI (see [docs/RELEASING.md](docs/RELEASING.md)).
+Details: [CONTRIBUTING.md](CONTRIBUTING.md) · [TESTING_GUIDE.md](TESTING_GUIDE.md) ·
+Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
+Feature matrix: [FEATURES.md](FEATURES.md).
 
-## 📚 Dokumentation
+## 📚 Documentation
 
-| Dokument | Inhalt |
+| Document | Contents |
 | --- | --- |
-| [docs/INSTALLATION.md](docs/INSTALLATION.md) | Alle Installationswege (Docker/Skript/manuell), Fehlerbehebung |
-| [docs/BENUTZERANLEITUNG.md](docs/BENUTZERANLEITUNG.md) | Schritt-für-Schritt für Anwender:innen: Import, Suche, Personen, Backups, Löschen |
-| [docs/KONFIGURATION.md](docs/KONFIGURATION.md) | Umgebungsvariablen, Port, OIDC-Login, Hardware |
-| [docs/SERVICE.md](docs/SERVICE.md) | Bibliothek (`face_service`) & HTTP-service für andere Anwendungen, inkl. Beispiele |
-| [docs/ARCHITEKTUR.md](docs/ARCHITEKTUR.md) | Aufbau, Modelle/Pipeline-Versionierung, Datenablage |
-| [docs/EVALUATION.md](docs/EVALUATION.md) | Messwerte zu Modellen, Schwellen und Vektorsuche |
-| [FEATURES.md](FEATURES.md) | Funktionsstatus & Grenzen im Detail |
-| [TESTING_GUIDE.md](TESTING_GUIDE.md) | Testumfang und CI |
-| [CONTRIBUTING.md](CONTRIBUTING.md) / [SECURITY.md](SECURITY.md) | Mitwirken / Schwachstellen melden |
-| [CHANGELOG.md](CHANGELOG.md) | Was sich in welcher Version geändert hat |
+| [docs/INSTALLATION.md](docs/INSTALLATION.md) | All installation paths (Docker/script/manual), troubleshooting |
+| [docs/USER-GUIDE.md](docs/USER-GUIDE.md) | Step-by-step for users: import, search, people, backups, deletion |
+| [docs/SERVICE.md](docs/SERVICE.md) | Library (`face_service`) & HTTP service for other applications, incl. examples |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables, port, OIDC login, hardware |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | Measurements for models, thresholds and vector search |
+| [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
+| [FEATURES.md](FEATURES.md) | Feature status & limits in detail |
+| [TESTING_GUIDE.md](TESTING_GUIDE.md) | Test scope and CI |
 
 ## 🗺️ Roadmap
 
-Erledigt: Docker-Containerisierung (v1.0.0). Offen (geplant, nicht enthalten):
-Live-Kamera-Modus, mobile Begleit-Apps, REST-API, mehrsprachige Oberfläche.
+Done: Docker containerization and GHCR publishing (v1.0.0/v1.1.0), embeddable
+library + HTTP service. Planned (not included): live-camera mode, mobile
+companion apps, REST gateway beyond the ML service, multi-language UI.
 
-## 📄 Lizenz & Danksagung
+## 📄 License & acknowledgments
 
-MIT-Lizenz – Details in [LICENSE](LICENSE). Die App selbst ist Open Source;
-fremde Datensätze/Webseiten und Modellbedingungen unterliegen ihren eigenen
-Bedingungen. Dank an die Open-Source-Projekte
+MIT license – see [LICENSE](LICENSE). The app itself is open source; external
+datasets/websites and model terms are subject to their own conditions.
+Thanks to the open-source projects
 [DeepFace](https://github.com/serengil/deepface),
 [Streamlit](https://streamlit.io/), [ChromaDB](https://www.trychroma.com/)
-und [OpenCV](https://opencv.org/) – sowie an alle
-[Beitragenden](https://github.com/SchBenedikt/face/graphs/contributors).
+and [OpenCV](https://opencv.org/) – and to all
+[contributors](https://github.com/SchBenedikt/face/graphs/contributors).
 
-**⭐ Wenn dir das Projekt hilft, gib ihm gern einen Stern!**
+**⭐ If this project helps you, consider giving it a star!**
 
-[🔝 Nach oben](#-face-search--gesichtersuche-in-deinen-eigenen-fotos-lokal)
+[🔝 Back to top](#-face-search--find-people-in-your-own-photos-locally)

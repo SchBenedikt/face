@@ -50,7 +50,7 @@ class FaceServiceConfig:
             raise ValueError("max_image_bytes must be at least 1")
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> "FaceServiceConfig":
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> FaceServiceConfig:
         """Build a config from ``FACE_DATA_DIR`` (and nothing else needs env)."""
         values = os.environ if environ is None else environ
         raw = (values.get("FACE_DATA_DIR") or "").strip()

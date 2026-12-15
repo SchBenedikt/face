@@ -1,13 +1,13 @@
-# Face Search – Start mit Docker Compose (einfachste Methode, keine Python-Installation nötig)
+# Face Search – start with Docker Compose (easiest method, no Python installation needed)
 #
 #   docker compose up --build
 #
-# Danach im Browser öffnen: http://127.0.0.1:8501
-# Beenden: docker compose down        (Daten bleiben im Volume "face-data" erhalten)
+# Then open in your browser: http://127.0.0.1:8501
+# Stop: docker compose down        (data stays in the "face-data" volume)
 #
-# Sicherheit: Der Port wird absichtlich nur an 127.0.0.1 (dieser Computer) gebunden.
-# Face-/Embedding-Daten sind biometrische Daten und gehören nicht ins Internet –
-# siehe SECURITY.md und docs/KONFIGURATION.md.
+# Security: the port is intentionally bound to 127.0.0.1 (this computer) only.
+# Face/embedding data is biometric data and does not belong on the internet –
+# see SECURITY.md and docs/CONFIGURATION.md.
 services:
   face-search:
     build: .
@@ -16,10 +16,10 @@ services:
     ports:
       - "127.0.0.1:8501:8501"
     environment:
-      # Optional: FACE_FORCE_CPU=1 setzen, wenn kein GPU-Backend genutzt werden soll.
+      # Optional: set FACE_FORCE_CPU=1 if no GPU backend should be used.
       FACE_DATA_DIR: /app/data
     volumes:
-      # Alle erzeugten Daten (Index, Bilder, Backups) überleben Container-Neustarts.
+      # All generated data (index, images, backups) survives container restarts.
       - face-data:/app/data
     restart: unless-stopped
     healthcheck:
@@ -30,10 +30,10 @@ services:
       start_period: 60s
 
   # Optional HTTP service for embedding Face Search into other applications
-  # (REST API, siehe docs/SERVICE.md). Starten mit:
+  # (REST API, see docs/SERVICE.md). Start with:
   #   docker compose --profile api up face-service
-  # ACHTUNG: UI und Service nicht gleichzeitig auf dieselbe (eingebettete)
-  # ChromaDB zeigen lassen – entweder UI *oder* Service pro Daten-Volume nutzen.
+  # WARNING: never point the UI and the service at the same (embedded)
+  # ChromaDB at the same time – use either the UI *or* the service per volume.
   face-service:
     profiles: ["api"]
     build: .
@@ -44,7 +44,7 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       FACE_DATA_DIR: /app/data
-      # Optional: FACE_SERVICE_TOKEN=<geheim> für Bearer-Auth (außer /health)
+      # Optional: FACE_SERVICE_TOKEN=<secret> for bearer auth (except /health)
     volumes:
       - face-data:/app/data
     restart: unless-stopped

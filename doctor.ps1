@@ -1,5 +1,5 @@
-# Face Search – Systemprüfung für Windows (PowerShell).
-# Nutzung:  powershell -ExecutionPolicy Bypass -File .\doctor.ps1 [--imports]
+# Face Search – system check for Windows (PowerShell).
+# Usage:  powershell -ExecutionPolicy Bypass -File .\doctor.ps1 [--imports]
 $ErrorActionPreference = "Continue"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -10,7 +10,7 @@ if (-not $python) {
     $pythonArgs = @()
 }
 if (-not $python) {
-    Write-Error "Python wurde nicht gefunden (nötig: 3.11 oder 3.12)."
+    Write-Error "Python was not found (required: 3.11 or 3.12)."
     exit 1
 }
 

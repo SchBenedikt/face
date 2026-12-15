@@ -30,14 +30,14 @@ for directory in [DATA_DIR, IMAGES_DIR, EMBEDDINGS_DIR, SCRAPED_DIR]:
         print(f"Warning: Could not create directory {directory}: {exc}")
 
 # Face recognition settings
-FACE_RECOGNITION_MODEL = "cnn"  # "hog" (schneller) oder "cnn" (genauer)
+FACE_RECOGNITION_MODEL = "cnn"  # "hog" (faster) or "cnn" (more accurate)
 FACE_RECOGNITION_TOLERANCE = 0.6
-MIN_FACE_SIZE = (30, 30)  # Kleinere Gesichter zulassen
-MAX_FACE_SIZE = (None, None)  # Keine Begrenzung für Gesichtsgröße - maximale Qualität
+MIN_FACE_SIZE = (30, 30)  # Allow smaller faces
+MAX_FACE_SIZE = (None, None)  # No face-size limit – maximum quality
 
 # Model comparison:
-# HOG: Schneller, weniger Ressourcen, gut für Echtzeit
-# CNN: Genauer, mehr Ressourcen, besser für Qualität
+# HOG: faster, fewer resources, good for real time
+# CNN: more accurate, more resources, better quality
 
 # Vector database settings
 VECTOR_DB_PATH = str(DATA_DIR / "face_vectors.db")
@@ -89,7 +89,7 @@ DEFAULT_SCRAPING_SITES = [
     'https://example.com',  # Add safe example sites
 ]
 
-# Duplikat-Erkennung
+# Duplicate detection
 ENABLE_DUPLICATE_DETECTION = True
 DUPLICATE_HASH_ALGORITHM = "md5"  # md5, sha1, sha256
 
@@ -108,4 +108,4 @@ EMBEDDING_DIMENSION = 512
 # 24 thumbnails per page keeps the first render fast and readable; the
 # results view offers a "show all" toggle for smaller result sets.
 RESULTS_PER_PAGE = 24
-THUMBNAIL_SIZE = (240, 240)  # 240px reichen für die Übersicht und sind viel schneller
+THUMBNAIL_SIZE = (240, 240)  # 240px is enough for the overview and much faster

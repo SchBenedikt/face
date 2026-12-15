@@ -35,22 +35,22 @@ from .models import (
 )
 from .service import FaceService
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
-    "FaceService",
-    "FaceServiceConfig",
     "EmbeddingCluster",
     "FaceBox",
     "FaceCluster",
+    "FaceNotFoundError",
     "FaceRecord",
+    "FaceService",
+    "FaceServiceConfig",
+    "FaceServiceError",
     "HealthStatus",
     "IndexResult",
-    "PersonRecord",
-    "SearchHit",
-    "FaceServiceError",
-    "FaceNotFoundError",
     "InvalidImageError",
     "NoFaceDetectedError",
+    "PersonRecord",
+    "SearchHit",
     "__version__",
 ]

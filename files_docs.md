@@ -10,7 +10,7 @@ This file describes the current application source. It is not a security or comp
 4. `vector_store.py` stores normalized embeddings and metadata in ChromaDB, then ranks indexed faces by cosine similarity.
 5. Search covers the configured local collection. It does not search public websites.
 
-The detector tries the optional `face_recognition` package first when installed. DeepFace backends are then tried in configured order, followed by the OpenCV Haar fallback. The active search score is cosine similarity; it is not a probability of identity.
+The detector tries DeepFace backends (RetinaFace, MTCNN, OpenCV) first in configured order and reuses their aligned crops; the optional `face_recognition` (dlib) detector and the OpenCV Haar detector are fallbacks. The active search score is cosine similarity; it is not a probability of identity.
 
 ## Main modules
 
@@ -23,7 +23,6 @@ The detector tries the optional `face_recognition` package first when installed.
 - `settings_store.py` — Validated JSON settings stored under the configured data directory.
 - `fast_process.py` — CLI batch indexing for `IMAGES_DIR`; `--update` refreshes that directory.
 - `fast_config.py` — Shared data paths, supported image formats, and batch size. It does not select a different model.
-- `image-download.py` — Interactive image crawler. Running it contacts external websites.
 - `clean_duplicates.py` — Reports or removes image-file variants; it does not validate face identities.
 - `image_quality_manager.py` and `duplicate_detector.py` — Image quality and duplicate utilities.
 

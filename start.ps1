@@ -1,6 +1,6 @@
-# Face Search – starten für Windows (PowerShell, richtet bei Bedarf automatisch ein).
-# Nutzung:  powershell -ExecutionPolicy Bypass -File .\start.ps1 [--port 8501]
-#           oder aus bestehender PowerShell:  .\start.ps1   – Beenden mit Ctrl+C
+# Face Search – start on Windows (PowerShell, sets up automatically on first run).
+# Usage:  powershell -ExecutionPolicy Bypass -File .\start.ps1 [--port 8501]
+#         or from an existing PowerShell session:  .\start.ps1   – stop with Ctrl+C
 $ErrorActionPreference = "Continue"
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -11,7 +11,7 @@ if (-not $python) {
     $pythonArgs = @()
 }
 if (-not $python) {
-    Write-Error "Python wurde nicht gefunden. Bitte zuerst setup.ps1 ausführen (Python 3.11/3.12 ist nötig)."
+    Write-Error "Python was not found. Please run setup.ps1 first (Python 3.11/3.12 is required)."
     exit 1
 }
 

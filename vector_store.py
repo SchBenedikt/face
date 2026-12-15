@@ -15,6 +15,7 @@ import logging
 import json
 import sqlite3
 import tempfile
+import threading
 from datetime import datetime
 import uuid
 
@@ -186,6 +187,39 @@ def _inherit_matched_person_metadata(
             used_new.add(new_index)
 
     return updated
+
+
+_SHARED_STORE_LOCK = threading.Lock()
+_SHARED_STORES: Dict[Tuple[str, str], "FaceVectorStore"] = {}
+
+
+def get_shared_vector_store(
+    db_path: str = VECTOR_DB_PATH,
+    collection_name: str = COLLECTION_NAME,
+) -> "FaceVectorStore":
+    """Return the process-wide FaceVectorStore for a database path.
+
+    Creating a second ChromaDB PersistentClient for the same path from
+    concurrent threads (e.g. two Streamlit sessions starting at once)
+    races ChromaDB's internal client cache and fails with KeyError or
+    tenant-connection errors. The web app therefore shares exactly one
+    store per (path, collection) in this process, created under a lock.
+    Direct ``FaceVectorStore(...)`` construction remains available and
+    unchanged for CLI tools and tests that need an isolated instance.
+    """
+    key = (str(Path(db_path).expanduser().resolve()), collection_name)
+    with _SHARED_STORE_LOCK:
+        store = _SHARED_STORES.get(key)
+        if store is None:
+            store = FaceVectorStore(db_path=db_path, collection_name=collection_name)
+            _SHARED_STORES[key] = store
+        else:
+            # The embedding model can be changed in Settings between
+            # sessions; re-sync the cached pipeline version with the
+            # persisted settings instead of keeping the first-seen one.
+            store.refresh_embedding_pipeline_version()
+        return store
+
 
 class FaceVectorStore:
     """
