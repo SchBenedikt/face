@@ -1,0 +1,56 @@
+"""Embeddable local face-search library + optional HTTP service.
+
+Other applications can reuse this project's tuned face pipeline instead of
+training/tuning a model of their own::
+
+    from face_service import FaceService
+
+    faces = FaceService()
+    faces.index_directory("my-photos")
+    hits = faces.search_by_image("query.jpg", limit=5)
+
+For applications in other languages, run the HTTP service
+(``face-search-service``) and call its REST endpoints — see
+``face_service/http_api.py`` and ``docs/SERVICE.md``.
+
+Embeddings are biometric data and are never returned by this API.
+"""
+
+from .config import FaceServiceConfig
+from .errors import (
+    FaceNotFoundError,
+    FaceServiceError,
+    InvalidImageError,
+    NoFaceDetectedError,
+)
+from .models import (
+    EmbeddingCluster,
+    FaceBox,
+    FaceCluster,
+    FaceRecord,
+    HealthStatus,
+    IndexResult,
+    PersonRecord,
+    SearchHit,
+)
+from .service import FaceService
+
+__version__ = "1.0.0"
+
+__all__ = [
+    "FaceService",
+    "FaceServiceConfig",
+    "EmbeddingCluster",
+    "FaceBox",
+    "FaceCluster",
+    "FaceRecord",
+    "HealthStatus",
+    "IndexResult",
+    "PersonRecord",
+    "SearchHit",
+    "FaceServiceError",
+    "FaceNotFoundError",
+    "InvalidImageError",
+    "NoFaceDetectedError",
+    "__version__",
+]

@@ -17,6 +17,7 @@ high-stakes decisions or unrestricted use.
 | Shared or internet-facing deployment | Implemented with configuration | Optional fail-closed Streamlit OIDC login and exact email allowlist gate all app pages and data actions when `FACE_AUTH_REQUIRED=1`. Operators must configure OIDC secrets and `FACE_ALLOWED_EMAILS`; default local mode is unauthenticated and should remain bound to localhost. |
 | Biometric data deletion | Implemented with limits | Settings clears the searchable face index, cached thumbnails, duplicate-file path/hash metadata, image provenance sidecars, derived embedding files, and local recovery archives. A second option removes source images referenced by the index and all images in the app's managed folders. There is no automatic expiration; files in other folders remain unless referenced by the index and the user selects source-image deletion. |
 | Portable archive export and restore | Implemented with limits | ZIP archives can include selected face records, provenance metadata, optional original images, and optional embeddings. A SHA-256 manifest protects archive entries. Restore validates the pipeline and refuses duplicate face IDs. Downloads are capped at 128 MiB; demographic model outputs and thumbnails are not exported. |
+| Embeddable library & HTTP service | Implemented (service extra optional) | The `face_service` package exposes the tuned pipeline (index/search by image(s) or embedding, person directory and search-by-name, unassigned-candidate suggestions, unnamed-face grouping/clustering with stable cluster ids, stateless embedding clustering, sortable face lists, guarded name assignment, health/stats) to other Python applications; the optional FastAPI service (`face-search-service`, extra `service`) offers the same operations over HTTP for other stacks (Immich/Nextcloud-style consumption). Embeddings are never returned by either API; clusters are review suggestions and are never applied automatically. One process per data directory; see `docs/SERVICE.md`. |
 | Live camera and mobile clients | Planned | No supported live-camera workflow or mobile application is included. |
 
 ## Score semantics
@@ -29,6 +30,6 @@ search uses `FaceVectorStore` and does not blend unvalidated distance metrics.
 
 ## Evaluation
 
-The README records reproducible diagnostic samples for LFW and CFP. Those
+`docs/EVALUATION.md` records reproducible diagnostic samples for LFW and CFP. Those
 measurements are limited to their datasets and sampling procedures; they do not
 establish performance on a user's collection or justify high-stakes use.

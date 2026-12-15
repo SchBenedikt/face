@@ -1,0 +1,86 @@
+# Face Search – project metadata and tool configuration.
+#
+# Normal users do not need this file: use ./setup.sh + ./start.sh
+# (Windows: setup.bat / start.bat), `make setup && make run`, or Docker.
+# Developers may alternatively run:  pip install -e ".[dev]"
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "face-search"
+version = "1.0.0"
+description = "Local face search over your own photos (Streamlit, DeepFace/Buffalo_L, ChromaDB) – everything stays on your device."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "MIT" }
+keywords = ["face recognition", "face search", "streamlit", "privacy", "local-first"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Graphics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Keep in sync with requirements.txt (the setup scripts install from there).
+dependencies = [
+    "streamlit>=1.49,<2",
+    "numpy>=2.0,<3",
+    "pandas>=2.2",
+    "pillow>=10.0",
+    "opencv-python-headless>=4.11",
+    "chromadb>=1.0",
+    "deepface>=0.0.105",
+    "aiohttp>=3.9",
+    "aiofiles>=23.0",
+    "beautifulsoup4>=4.12",
+    "tqdm>=4.66",
+    "playwright>=1.40",
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+# Optional HTTP service (face-search-service); the library itself needs no extras.
+service = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+face-search = "scripts.bootstrap:main"
+face-search-service = "face_service.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/SchBenedikt/face"
+Issues = "https://github.com/SchBenedikt/face/issues"
+
+# The application is a flat collection of modules at the repository root
+# (started with `streamlit run app.py` from a checkout) plus two packages.
+[tool.setuptools]
+py-modules = [
+    "access_control", "app", "async_utils", "benchmark_vector_search",
+    "clean_duplicates", "clear_caches", "config", "create_ui_mockups",
+    "debug_persons", "duplicate_backup", "duplicate_detector",
+    "evaluate_cfp_pairs", "evaluate_face_search", "evaluate_lfw_pairs",
+    "face_grouping", "face_recognition_engine", "face_utils",
+    "fast_config", "fast_process", "image", "image_provenance",
+    "image_quality_manager", "old_image_scraper", "portable_export",
+    "privacy_data", "quick_process", "repair_metadata",
+    "scraper_safety", "search_scoring", "settings_store", "setup_env",
+    "similarity", "ui_cache", "utils", "vector_store",
+]
+packages = ["app_pages", "face_service", "scripts"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
