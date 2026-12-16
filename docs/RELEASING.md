@@ -1,12 +1,18 @@
 # Releasing – publishing the Docker image and the Python package
 
 Releases are published automatically by GitHub Actions
-(`.github/workflows/publish.yml`) when a `v*` tag is pushed – e.g. `v1.1.0`.
-The workflow:
+(`.github/workflows/publish.yml`) when a `v*` tag is pushed – e.g. `v1.1.1`.
+The workflow also verifies that the tag matches the package version and
+runs `twine check` on the built distributions before uploading.
+
+> **Why `face-search-local`?** The plain name `face-search` on PyPI already
+> belongs to an unrelated project (`emingenc/face-search`), so this
+> distribution could never be published under it (that was the v1.1.0
+> PyPI failure). `face-search-local` was verified free on PyPI.
 
 1. **Docker → GHCR:** builds the image (linux/amd64 + linux/arm64) and
    pushes it to `ghcr.io/schbenedikt/face` with tags `latest`, the semver
-   (`1.1.0`) and the commit SHA. Users can then run:
+   (`1.1.1`) and the commit SHA. Users can then run:
    ```bash
    docker pull ghcr.io/schbenedikt/face:latest
    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest
@@ -25,11 +31,13 @@ The workflow:
 Trusted publishing must be configured once on PyPI, otherwise step 2 fails
 (steps 1 and 3 still succeed):
 
-1. Create the project on <https://pypi.org> (uploading via the first
-   release does this automatically if the trusted publisher matches), or
-   open the project settings.
+1. On <https://pypi.org>, register a **pending publisher** for the new
+   project name (PyPI: *Your projects → Add a pending publisher*) – the
+   first successful upload then creates the project `face-search-local`
+   automatically. (These are exactly the OIDC claim values the workflow
+   presents: `repo:SchBenedikt/face:environment:pypi`.)
 2. Under *Publishing* → *Add a trusted publisher*, enter:
-   - PyPI project name: `face-search`
+   - PyPI project name: `face-search-local`
    - Owner: `SchBenedikt`
    - Repository name: `face`
    - Workflow name: `publish.yml`
@@ -38,7 +46,7 @@ Trusted publishing must be configured once on PyPI, otherwise step 2 fails
      project wants protection rules)
 3. Until this is configured, users can install the exact same code from the
    GitHub release assets or directly from Git:
-   `pip install "face-search @ git+https://github.com/SchBenedikt/face@v1.1.0"`.
+   `pip install "face-search-local @ git+https://github.com/SchBenedikt/face@v1.1.1"`.
 
 ## Cutting a release (checklist)
 
@@ -50,8 +58,8 @@ Trusted publishing must be configured once on PyPI, otherwise step 2 fails
    if the Dockerfile changed.
 4. Commit, push to `main`, then tag and push the tag:
    ```bash
-   git tag v1.1.0
-   git push origin v1.1.0
+   git tag v1.1.1
+   git push origin v1.1.1
    ```
 5. Watch the *Publish* workflow run; verify the GHCR image tags, the PyPI
    project and the GitHub release afterwards. If the PyPI trusted publisher

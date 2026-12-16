@@ -7,6 +7,13 @@ for a labeled retrieval benchmark.
 """
 from __future__ import annotations
 
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import gc
 import logging

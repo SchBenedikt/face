@@ -1,51 +1,73 @@
 # Repository artifact and history cleanup
 
-The current `main` tree is protected by `.gitignore` and
-`.github/scripts/check_repository_artifacts.py`. The guard rejects generated
-database files, backups, environment files, and files larger than 10 MiB. It
-runs in CI on pushes and pull requests. `python .github/scripts/check_repository_artifacts.py`
-also verifies the checked-out tree locally.
+## Current protection
 
-## History audit
+The CI artifact guard checks tracked files in the current tree. It rejects
+known generated database/OS artifacts, database and backup suffixes, private
+environment/key files, and files larger than 10 MiB. It does not inspect older
+Git objects. Run it before pushing:
 
-The audit on 2026-11-23 found no database, OS, bulk-URL-dump, or backup files
-in the current `main` tree. The local clone still has about 933 MiB of packed
-objects across its fetched refs. The reachable `main` history contains about
-1.04 GB of unique file data, including about 985 MB in common photo formats.
-The file contents were not reviewed for personal data, consent, or licensing,
-so this report does not claim that historical images are safe to redistribute.
+```bash
+python .github/scripts/check_repository_artifacts.py
+git ls-files
+```
 
-Removing files from the current tree does not remove old blobs from Git
-history. A history rewrite changes commit IDs. Updating `main` alone also
-does not reclaim objects that remain reachable from other branches, tags, or
-open pull requests.
+The current `main` tree passes that guard. The local Git object pack is
+933.47 MiB. A metadata-only scan of reachable refs confirms large historical
+image and generated URL-list objects remain. Their contents were not inspected,
+so this does not establish consent, privacy, or license compatibility. Keep
+exact affected paths private and review them before a rewrite. A history rewrite
+is a separate coordinated operation; a passing tree check does not shrink
+existing clones or the hosted object store.
 
-## Coordinated rewrite procedure
+## Start with an empty local index
 
-Do this only after the repository owner approves the exact set of paths and
-refs to rewrite and all contributors agree to a short push freeze.
+The app creates its ChromaDB collection on first startup. To verify the empty
+database path without touching an existing library, point `FACE_DATA_DIR` at a
+new directory before launching the app:
 
-1. Inventory open pull requests, all branch and tag refs, and any automation
-   that depends on their commit IDs. Decide which refs must be retained and
-   which historical image/data paths are approved for removal. Never remove
-   historical photos solely because they are large.
-2. Make a fresh mirror clone and fetch all refs. Create a private, access-
-   restricted backup outside the working repository with
-   `git bundle create ../face-precleanup.bundle --all`, then record and verify
-   its SHA-256 checksum. The bundle may contain sensitive images and must be
-   stored and shared accordingly.
-3. Rewrite only the approved paths and refs in that isolated clone with a
-   reviewed history-filtering tool. Run the test suite and artifact guard on
-   the rewritten default branch; verify the retained refs and repository size.
-4. Before publishing, confirm the expected current remote commit has not
-   changed. Update only the approved refs using an explicit
-   `--force-with-lease=<ref>:<expected-old-commit>` value. Do not use an
-   unconditional force push or overwrite unreviewed pull-request refs.
-5. Tell contributors that old commit IDs are obsolete and that their clones
-   must be recreated or carefully rebased. Remove or rewrite any remaining
-   refs that still keep the old objects reachable; otherwise GitHub may keep
-   the old data in repository storage.
+```bash
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python setup_env.py
+export FACE_DATA_DIR="$(mktemp -d)"
+python -c 'from config import VECTOR_DB_PATH, COLLECTION_NAME; from vector_store import FaceVectorStore; store = FaceVectorStore(); stats = store.get_collection_stats(); print("Initialized {} at {}; faces={}".format(COLLECTION_NAME, VECTOR_DB_PATH, stats["total_faces"]))'
+streamlit run app.py
+```
 
-The repository owner should retain the private backup until the rewritten
-repository and all required branches have been verified. The backup should
-then be deleted according to the owner's data-retention policy.
+The new index starts with zero faces. Add images only after confirming you have
+the right to process them. Keep the temporary data directory if you want to
+retain that library; remove it only when you intend to delete that local data.
+
+## Coordinated history rewrite
+
+Before rewriting history:
+
+1. Announce a write freeze and coordinate with every contributor and bot that
+   can push branches or tags. Record the exact artifact paths after a private
+   review; do not publish file contents or sensitive provenance.
+2. Create and verify a mirror backup outside the working checkout:
+
+   ```bash
+   git clone --mirror https://github.com/SchBenedikt/face.git face-history-backup.git
+   git -C face-history-backup.git fsck --full
+   git -C face-history-backup.git count-objects -vH
+   ```
+
+3. Make a second disposable mirror, then use `git filter-repo` with the reviewed
+   exact paths. Include every branch and tag that will be force-pushed. Keep the
+   original mirror untouched until the hosted repository and a fresh clone
+   have been verified.
+4. In the filtered mirror, inspect all refs and reachable object sizes, run the
+   artifact guard from a fresh checkout, and confirm the removed paths are no
+   longer present in reachable history. Record the before/after pack sizes.
+5. Force-push the rewritten refs only after repository-owner approval and the
+   write freeze. Tell contributors to discard old clones and re-clone; merging
+   old branches can reintroduce the removed history.
+6. After the push, verify `main`, the intended branch/tag set, a fresh clone,
+   the artifact guard, and GitHub Actions. Retain the verified mirror backup
+   until the team confirms the rewrite is stable.
+
+Do not delete the backup as part of the rewrite. Coordinate any eventual backup
+retention or removal separately.

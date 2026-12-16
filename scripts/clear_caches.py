@@ -6,8 +6,15 @@ Clears all application caches after duplicate cleanup or other changes.
 Fixes "Image not found" problems in the Streamlit frontend.
 
 Usage:
-    python3 clear_caches.py
+    python3 scripts/clear_caches.py
 """
+
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 
 import json
 import os

@@ -8,12 +8,19 @@ Downloaded images stay in the external data cache, never in this repository.
 """
 from __future__ import annotations
 
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
+import json
+import time
 from collections import Counter
 from hashlib import sha1
-import json
 from pathlib import Path
-import time
 from typing import Any
 
 import numpy as np
@@ -25,9 +32,8 @@ from settings_store import active_embedding_model, active_embedding_pipeline_ver
 def _to_uint8(image: np.ndarray) -> np.ndarray:
     """Convert sklearn's normalized float images to RGB pixels safely."""
     image = np.asarray(image)
-    if np.issubdtype(image.dtype, np.floating):
-        if image.size and np.nanmax(image) <= 1.0:
-            image = image * 255.0
+    if np.issubdtype(image.dtype, np.floating) and image.size and np.nanmax(image) <= 1.0:
+        image = image * 255.0
     return np.clip(image, 0, 255).astype(np.uint8)
 
 

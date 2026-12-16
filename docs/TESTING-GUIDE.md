@@ -34,7 +34,7 @@ All tests live in `tests/`. The legacy root-level `test_*.py` scripts were
 removed in 1.1.0 (they duplicated this suite and had drifted from the current
 pipeline); run `python -m pytest -q tests` instead of individual files.
 
-See [Repository hygiene](REPOSITORY_HYGIENE.md) for the artifact guard's scope
+See [Repository hygiene](repository-hygiene.md) for the artifact guard's scope
 and a coordinated history-cleanup procedure.
 
 ## Coverage

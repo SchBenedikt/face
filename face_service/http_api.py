@@ -3,7 +3,7 @@
 Other applications in any language can use this service instead of bundling
 their own face model: index images, search by a query photo, manage names.
 
-Install the extra with ``pip install "face-search[service]"`` (or
+Install the extra with ``pip install "face-search-local[service]"`` (or
 ``pip install fastapi uvicorn python-multipart``), then run::
 
     face-search-service --host 127.0.0.1 --port 8000
@@ -48,7 +48,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-try:  # Optional extra ("face-search[service]"); resolved at module level so
+try:  # Optional extra ("face-search-local[service]"); resolved at module level so
     # FastAPI can evaluate the endpoint annotations defined in create_app().
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
     from fastapi.responses import JSONResponse
@@ -73,7 +73,7 @@ def create_app(
     if FastAPI is None:  # pragma: no cover - exercised only without the extra
         raise RuntimeError(
             "The HTTP service needs FastAPI. Install it with: "
-            'pip install "face-search[service]"  (or: pip install fastapi uvicorn python-multipart)'
+            'pip install "face-search-local[service]"  (or: pip install fastapi uvicorn python-multipart)'
         )
 
     faces = service or FaceService(config or FaceServiceConfig.from_env())
@@ -85,7 +85,7 @@ def create_app(
             "Local face indexing/search service. Scores are cosine similarities "
             "(ranking signals), not identity probabilities."
         ),
-        version="1.1.0",
+        version="1.1.1",
     )
     app.state.face_service = faces
 

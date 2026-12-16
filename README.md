@@ -188,9 +188,9 @@ make run              # start the app (or ./start.sh)
 Or `pip install -e ".[dev]"` (see `pyproject.toml`). CI runs on Python 3.11
 and 3.12 plus a Docker build; tagged releases publish a Docker image to
 GHCR and a package to PyPI (see [docs/RELEASING.md](docs/RELEASING.md)).
-Details: [CONTRIBUTING.md](CONTRIBUTING.md) · [TESTING_GUIDE.md](TESTING_GUIDE.md) ·
+Details: [CONTRIBUTING.md](CONTRIBUTING.md) · [docs/TESTING-GUIDE.md](docs/TESTING-GUIDE.md) ·
 Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
-Feature matrix: [FEATURES.md](FEATURES.md).
+Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 
 ## 📚 Documentation
 
@@ -203,8 +203,8 @@ Feature matrix: [FEATURES.md](FEATURES.md).
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Measurements for models, thresholds and vector search |
 | [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
-| [FEATURES.md](FEATURES.md) | Feature status & limits in detail |
-| [TESTING_GUIDE.md](TESTING_GUIDE.md) | Test scope and CI |
+| [docs/FEATURES.md](docs/FEATURES.md) | Feature status & limits in detail |
+| [docs/TESTING-GUIDE.md](docs/TESTING-GUIDE.md) | Test scope and CI |
 
 ## 🗺️ Roadmap
 

@@ -32,7 +32,7 @@ local ChromaDB collection and indexed image paths.
 - **`vector_store.py`** – ChromaDB management and similarity search.
 - **`image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
-- **`fast_process.py`** – batch processing as a command-line tool.
+- **`scripts/fast_process.py`** – batch processing as a command-line tool.
 - **`scripts/bootstrap.py`** – cross-platform setup/start/doctor (used by
   `setup.sh|bat|ps1`, `start.*`, `doctor.*` and the `face-search` console
   from `pyproject.toml`). Standard library only.

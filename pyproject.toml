@@ -8,8 +8,8 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "face-search"
-version = "1.1.0"
+name = "face-search-local"
+version = "1.1.1"
 description = "Local face search over your own photos (Streamlit, DeepFace/Buffalo_L, ChromaDB) – everything stays on your device."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
@@ -65,16 +65,13 @@ Issues = "https://github.com/SchBenedikt/face/issues"
 # (started with `streamlit run app.py` from a checkout) plus two packages.
 [tool.setuptools]
 py-modules = [
-    "access_control", "app", "async_utils", "benchmark_vector_search",
-    "clean_duplicates", "clear_caches", "config",
-    "debug_persons", "duplicate_backup", "duplicate_detector",
-    "evaluate_cfp_pairs", "evaluate_face_search", "evaluate_lfw_pairs",
+    "access_control", "app", "async_utils", "config",
+    "duplicate_backup", "duplicate_detector",
     "face_grouping", "face_recognition_engine", "face_utils",
-    "fast_config", "fast_process", "image", "image_provenance",
+    "fast_config", "image_provenance",
     "image_quality_manager", "old_image_scraper", "portable_export",
-    "privacy_data", "quick_process", "repair_metadata",
-    "scraper_safety", "search_scoring", "settings_store", "setup_env",
-    "similarity", "ui_cache", "utils", "vector_store",
+    "privacy_data", "scraper_safety", "search_scoring", "settings_store",
+    "setup_env", "similarity", "ui_cache", "utils", "vector_store",
 ]
 packages = ["app_pages", "face_service", "scripts"]
 

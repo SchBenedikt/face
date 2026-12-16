@@ -8,6 +8,13 @@ models, while each embedding is produced by the application's engine.
 """
 from __future__ import annotations
 
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import hashlib
 import json
@@ -134,7 +141,7 @@ def _metrics(
     same = labels
     different = ~labels
     return {
-        "pairs_scored": int(len(scores)),
+        "pairs_scored": len(scores),
         "same_pairs_scored": int(np.count_nonzero(same)),
         "different_pairs_scored": int(np.count_nonzero(different)),
         "auc": float(roc_auc_score(labels, scores)),

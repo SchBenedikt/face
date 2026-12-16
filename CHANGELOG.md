@@ -4,6 +4,42 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] – 2026-12-16
+
+### Fixed
+
+- **PyPI publishing:** the distribution was named `face-search`, which is
+  already owned by another PyPI project (`emingenc/face-search`, up to
+  0.2.1), so uploads could never succeed. Renamed the distribution to
+  **`face-search-local`** (verified free on PyPI) across `pyproject.toml`,
+  the publish workflow and all install instructions. The GitHub Actions
+  workflow now also verifies that the git tag matches the package version
+  and runs `twine check` before uploading. One remaining owner step, by
+  PyPI's design: register the pending trusted publisher for
+  `face-search-local` (exact values in `docs/RELEASING.md`), then re-run
+  the failed job. GHCR image and GitHub release publishing already worked.
+
+### Changed (repository layout)
+
+- Standalone CLI tools moved from the repository root into `scripts/`
+  (`evaluate_*`, `benchmark_vector_search`, `clean_duplicates`,
+  `clear_caches`, `repair_metadata`, `quick_process`, `fast_process`,
+  `debug_persons`, legacy `image.py`). They gain a small `sys.path`
+  bootstrap so `python scripts/<tool>.py` works from the root exactly like
+  before; `fast_process` is now imported as `scripts.fast_process`.
+- Documentation moved into `docs/` (`FEATURES.md`, `TESTING-GUIDE.md`,
+  `PROJECT-STRUCTURE.md` formerly `files_docs.md`, and the fuller
+  `REPOSITORY_HYGIENE.md` merged into `docs/repository-hygiene.md`).
+  The root now only carries `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`
+  and `SECURITY.md` at the top level.
+- `docs/repository-hygiene.md` kept as the single hygiene document.
+
+### Added
+
+- `tests/test_docs.py`: link-integrity, English/no-umlaut and folder-layout
+  guards so documentation and structure stay honest.
+- `.github/dependabot.yml` for weekly pip/Actions/Docker updates.
+
 ## [1.1.0] – 2026-12-15
 
 ### Added
@@ -113,5 +149,6 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.1.1]: https://github.com/SchBenedikt/face/releases/tag/v1.1.1
 [1.1.0]: https://github.com/SchBenedikt/face/releases/tag/v1.1.0
 [1.0.0]: https://github.com/SchBenedikt/face/releases/tag/v1.0.0
