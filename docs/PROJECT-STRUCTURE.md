@@ -19,11 +19,11 @@ The detector tries DeepFace backends (RetinaFace, MTCNN, OpenCV) first in config
 - `vector_store.py` — ChromaDB collections, pipeline-version checks, similarity search, grouping, and person metadata.
 - `similarity.py` — Normalization and distance conversion helpers.
 - `face_grouping.py` — Clustering helpers for reviewed identity groups.
-- `evaluate_face_search.py` — Retrieval and threshold metrics for labeled, identity-folder datasets.
+- `scripts/evaluate_face_search.py` — Retrieval and threshold metrics for labeled, identity-folder datasets.
 - `settings_store.py` — Validated JSON settings stored under the configured data directory.
-- `fast_process.py` — CLI batch indexing for `IMAGES_DIR`; `--update` refreshes that directory.
+- `scripts/fast_process.py` — CLI batch indexing for `IMAGES_DIR`; `--update` refreshes that directory.
 - `fast_config.py` — Shared data paths, supported image formats, and batch size. It does not select a different model.
-- `clean_duplicates.py` — Reports or removes image-file variants; it does not validate face identities.
+- `scripts/clean_duplicates.py` — Reports or removes image-file variants; it does not validate face identities.
 - `image_quality_manager.py` and `duplicate_detector.py` — Image quality and duplicate utilities.
 
 ## Configuration and data
@@ -39,4 +39,4 @@ The detector tries DeepFace backends (RetinaFace, MTCNN, OpenCV) first in config
 - `requirements.txt` contains the Streamlit app runtime dependencies.
 - `requirements-optional.txt` contains optional dlib and MediaPipe packages.
 - `tests/` contains the current pytest suite and local stubs.
-- `README.md`, `FEATURES.md`, and `TESTING_GUIDE.md` describe setup, features, and validation guidance.
+- `README.md`, `docs/FEATURES.md`, and `docs/TESTING-GUIDE.md` describe setup, features, and validation guidance.

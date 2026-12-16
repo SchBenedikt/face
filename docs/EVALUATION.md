@@ -44,8 +44,8 @@ FaceNet512 gave 185/200 and 0/200 at 0.50. The crop and pair construction
 differ from the table above, so these are supporting diagnostics only.
 
 To repeat the matched retrieval comparison, install optional `scikit-learn`
-and run `.venv/bin/python evaluate_face_search.py --lfw-people --max-images
-300 --seed 2026`. Pair evaluation: `.venv/bin/python evaluate_lfw_pairs.py
+and run `.venv/bin/python scripts/evaluate_face_search.py --lfw-people --max-images
+300 --seed 2026`. Pair evaluation: `.venv/bin/python scripts/evaluate_lfw_pairs.py
 --pairs-per-class 200`; specify `--thresholds` to inspect other operating
 points. LFW downloads are cached outside the repository.
 
@@ -64,7 +64,7 @@ measure identity accuracy.
 
 These are one-run local measurements and depend on hardware and storage.
 Repeat them on the target machine with
-`.venv/bin/python benchmark_vector_search.py`. Search covers only images
+`.venv/bin/python scripts/benchmark_vector_search.py`. Search covers only images
 indexed in this application's database; it does not search the public web.
 
 ## Further diagnostics
@@ -84,7 +84,7 @@ indexed in this application's database; it does not search the public web.
   At 0.55: 100% precision, 64.8% recall, but 127 groups. Do not reuse the
   Buffalo_L grouping threshold for ArcFace.
 - Repeat/expand the CFP comparison:
-  `.venv/bin/python evaluate_cfp_pairs.py /path/to/cfp --pairs-per-class 50 --seed 20261123 --models Buffalo_L ArcFace --thresholds 0.30,0.35,0.40,0.45,0.50 --embedding-cache /path/to/cache.npz --output /path/to/results.json`.
+  `.venv/bin/python scripts/evaluate_cfp_pairs.py /path/to/cfp --pairs-per-class 50 --seed 20261123 --models Buffalo_L ArcFace --thresholds 0.30,0.35,0.40,0.45,0.50 --embedding-cache /path/to/cache.npz --output /path/to/results.json`.
   `--pairs-per-class 0` uses all 7,000 official pairs. The optional cache
   contains derived face embeddings – keep it local and delete it afterwards.
 - These diagnostics do not establish web-scale retrieval performance or a
@@ -97,7 +97,7 @@ indexed in this application's database; it does not search the public web.
 Put images in one subdirectory per identity and run:
 
 ```bash
-python evaluate_face_search.py data/demo_images
+python scripts/evaluate_face_search.py data/demo_images
 ```
 
 The report includes face-detection coverage, Top-1/Top-5 retrieval, and

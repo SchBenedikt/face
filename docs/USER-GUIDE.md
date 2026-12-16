@@ -77,7 +77,7 @@ required); afterwards everything runs locally.
   preview list is checked and a recovery archive (faces + source images,
   biometric data!) is stored under `data/duplicate_backups` – keep it there
   or deliberately delete it. Restore via **Recovery archives → Restore**.
-- Command line (optional): `python clean_duplicates.py --dir data/images --report`
+- Command line (optional): `python scripts/clean_duplicates.py --dir data/images --report`
   lists duplicates; only `--clean` (confirmation `DELETE` or `--yes`)
   deletes after cleanup.
 

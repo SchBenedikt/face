@@ -15,7 +15,7 @@ def fast_process_module(monkeypatch, tmp_path):
     # fast_process configures a file logger at import time; keep its log out of
     # the shared repository while exercising the update decision helper.
     monkeypatch.chdir(tmp_path)
-    import fast_process
+    from scripts import fast_process
 
     return fast_process
 

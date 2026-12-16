@@ -57,7 +57,7 @@ smoke test, and – on a `v*` tag – publishing to GHCR/PyPI (see
 - Tests live in `tests/` only. Root-level legacy `test_*.py` scripts were
   removed in 1.1.0; do not add new ones.
 - New user-facing flows need tests in `tests/` and a short documentation
-  update (README / `docs/` / `FEATURES.md` / `CHANGELOG.md`).
+  update (README / `docs/` / `docs/FEATURES.md` / `CHANGELOG.md`).
 - Pipeline-relevant changes (detector, alignment, preprocessing, model
   contract) must bump `EMBEDDING_PIPELINE_VERSION` and respect the
   backup/re-index notes in `docs/ARCHITECTURE.md`.

@@ -3,9 +3,16 @@
 Debug script to check person assignment in ChromaDB
 """
 
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import logging
+
 from vector_store import FaceVectorStore
-import config
 
 # Set up logging
 logging.basicConfig(level=logging.DEBUG)
@@ -81,7 +88,7 @@ def main():
                 result = vector_store.assign_person_name(test_face_id, test_person_data)
                 
                 if result:
-                    print(f"   ✅ Test assignment successful!")
+                    print("   ✅ Test assignment successful!")
                     
                     # Now try get_all_persons again
                     persons_after = vector_store.get_all_persons()
@@ -90,7 +97,7 @@ def main():
                     if persons_after:
                         print(f"   First person: {persons_after[0]}")
                 else:
-                    print(f"   ❌ Test assignment failed!")
+                    print("   ❌ Test assignment failed!")
     
     else:
         print(f"\n✅ Found {len(persons)} persons:")
@@ -107,7 +114,7 @@ def main():
                 print(f"    First face ID: {first_face['face_id']}")
                 print(f"    First face metadata keys: {list(first_face.get('metadata', {}).keys())}")
             else:
-                print(f"    ❌ No faces returned by get_faces_by_person_id!")
+                print("    ❌ No faces returned by get_faces_by_person_id!")
             break  # Just test first person
 
 if __name__ == "__main__":

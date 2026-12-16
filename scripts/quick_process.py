@@ -2,12 +2,18 @@
 """
 Quick script to process all scraped images and populate the database
 """
-import asyncio
+
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 import logging
-from pathlib import Path
+
 from face_recognition_engine import FaceRecognitionEngine
-from vector_store import FaceVectorStore
 from old_image_scraper import advanced_scraper
+from vector_store import FaceVectorStore
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -85,7 +91,7 @@ def quick_process_all():
             else:
                 print(f"  ℹ️ Batch {batch_num}: No faces found")
                 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - per-batch failure must not abort the whole run
             print(f"  ❌ Batch {batch_num} error: {e}")
             continue
     

@@ -7,6 +7,13 @@ largest face is evaluated. Results describe this dataset, not other collections.
 """
 from __future__ import annotations
 
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+
 import argparse
 import json
 import tempfile
@@ -17,8 +24,8 @@ from typing import Any
 
 import numpy as np
 
-from face_recognition_engine import FaceRecognitionEngine
 from config import FACE_GROUPING_MARGIN
+from face_recognition_engine import FaceRecognitionEngine
 from settings_store import active_embedding_model
 from utils import load_and_preprocess_image
 
@@ -308,8 +315,8 @@ def evaluate(
         "chroma_top1_error_count": ann_top1_error_count,
         "chroma_top1_errors": ann_top1_errors,
         "chroma_index_and_query_seconds": ann_index_seconds,
-        "same_identity_pairs": int(len(same_scores)),
-        "different_identity_pairs": int(len(different_scores)),
+        "same_identity_pairs": len(same_scores),
+        "different_identity_pairs": len(different_scores),
         "same_identity_median_cosine": float(np.median(same_scores)) if len(same_scores) else None,
         "different_identity_median_cosine": float(np.median(different_scores)) if len(different_scores) else None,
         "pair_metrics": pair_metrics,

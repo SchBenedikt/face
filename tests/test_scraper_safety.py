@@ -111,7 +111,7 @@ def test_http_connector_resolves_only_the_pinned_approved_address():
 
 @pytest.mark.parametrize("script_name", ["image.py"])
 def test_legacy_bulk_crawler_entry_point_is_disabled(capsys, script_name):
-    script = Path(__file__).resolve().parents[1] / script_name
+    script = Path(__file__).resolve().parents[1] / "scripts" / script_name
     spec = importlib.util.spec_from_file_location("legacy_image_download", script)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None

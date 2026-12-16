@@ -1,0 +1,31 @@
+# Keep dependencies and CI actions up to date automatically.
+# Python dependencies are grouped into a single weekly PR per ecosystem area.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps"
+    groups:
+      runtime:
+        patterns: ["*"]
+        exclude-patterns: ["pytest", "fastapi", "uvicorn", "httpx", "python-multipart"]
+      service:
+        patterns: ["fastapi", "uvicorn", "httpx", "python-multipart"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps"

@@ -6,10 +6,17 @@ Repairs metadata after duplicate deletion.
 Removes orphaned entries for files that no longer exist.
 
 Usage:
-    python3 repair_metadata.py                 # show report
-    python3 repair_metadata.py --fix           # repair metadata
-    python3 repair_metadata.py --dir "path"    # other directory
+    python3 scripts/repair_metadata.py                 # show report
+    python3 scripts/repair_metadata.py --fix           # repair metadata
+    python3 scripts/repair_metadata.py --dir "path"    # other directory
 """
+
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 
 import argparse
 import json
@@ -93,9 +100,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python3 repair_metadata.py                    # show problem report
-  python3 repair_metadata.py --fix              # repair metadata
-  python3 repair_metadata.py --dir "images/"    # other directory
+  python3 scripts/repair_metadata.py                    # show problem report
+  python3 scripts/repair_metadata.py --fix              # repair metadata
+  python3 scripts/repair_metadata.py --dir "images/"    # other directory
 
 This tool fixes the problem:
   ERROR:utils:Image file does not exist: [file]

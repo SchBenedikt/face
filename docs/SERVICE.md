@@ -100,7 +100,7 @@ Important notes for integrators:
 ## Option 2: HTTP service (for apps in any language)
 
 ```bash
-pip install "face-search[service]"     # FastAPI + Uvicorn + python-multipart
+pip install "face-search-local[service]"     # FastAPI + Uvicorn + python-multipart
 face-search-service --port 8000        # default bind: 127.0.0.1 (local only!)
 # or: python -m face_service serve --port 8000
 # or with Docker (published image):

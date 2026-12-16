@@ -255,7 +255,7 @@ def test_pruning_removes_only_faces_whose_file_is_gone(tmp_path):
 
 
 def test_fast_process_filters_on_the_full_path_not_the_file_name(tmp_path):
-    from fast_process import filter_unprocessed_images
+    from scripts.fast_process import filter_unprocessed_images
 
     first = tmp_path / "a" / "same.jpg"
     second = tmp_path / "b" / "same.jpg"

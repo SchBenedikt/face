@@ -123,7 +123,7 @@ def process_with_fast_engine(directory_path, update_existing, invalidate_gallery
             st.error("The selected folder is outside the configured image directories.")
             return
 
-        from fast_process import process_images_streamlit
+        from scripts.fast_process import process_images_streamlit
 
         # Create progress containers
         progress_container = st.container()

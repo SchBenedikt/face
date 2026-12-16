@@ -3,11 +3,17 @@
 Fast Batch Face Processing Script
 Optimized for maximum speed with decent accuracy
 """
+
+# Allow running as `python scripts/<this file>` from the repository root:
+# the application modules live at the top level.
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import logging
 import sys
 import time
-import logging
 from pathlib import Path
-from typing import List
 
 # Import fast configuration
 from fast_config import *
@@ -24,7 +30,7 @@ logging.basicConfig(
 
 logger = logging.getLogger(__name__)
 
-def get_image_files_fast(directory: Path) -> List[Path]:
+def get_image_files_fast(directory: Path) -> list[Path]:
     """Fast image file discovery"""
     image_files = []
     for ext in SUPPORTED_FORMATS:
@@ -51,7 +57,7 @@ def processed_image_paths(vector_store) -> set:
     return processed
 
 
-def filter_unprocessed_images(image_files: List[Path], processed_paths: set) -> List[Path]:
+def filter_unprocessed_images(image_files: list[Path], processed_paths: set) -> list[Path]:
     """Keep files whose full path is new; equal file names in other folders stay."""
     return [path for path in image_files if _normalised_path(path) not in processed_paths]
 
@@ -362,8 +368,8 @@ def process_images_streamlit(
         
         return result
         
-    except Exception as e:
-        return {"success": False, "message": f"Error during processing: {str(e)}"}
+    except Exception as e:  # noqa: BLE001 - reported to the caller as a result dict
+        return {"success": False, "message": f"Error during processing: {e!s}"}
 
 if __name__ == "__main__":
     import argparse
@@ -385,12 +391,12 @@ if __name__ == "__main__":
         print("Example:")
         print("• 100 unique images with 2 faces each = 200 faces in the database")
         print("• 50 unique images with 1 face each = 50 faces in the database")
-        exit(0)
+        sys.exit(0)
     
     try:
         process_images_fast(update_existing=args.update)
     except KeyboardInterrupt:
         print("\n⚠️ Processing interrupted by user")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - top-level CLI handler reports and exits via main flow
         print(f"\n❌ Error during processing: {e}")
         logger.error(f"Fast processing failed: {e}")
