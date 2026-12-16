@@ -3,7 +3,7 @@
 # Run:    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data face-search:local
 #         (or with docker-compose.yml: docker compose up --build)
 # Published releases: docker pull ghcr.io/schbenedikt/face:latest
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
