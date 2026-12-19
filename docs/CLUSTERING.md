@@ -160,8 +160,10 @@ for existing named-person profiles:
   (default 24, range 1-168) has elapsed since the last finished run. The
   setting is off by default, so no periodic work starts without explicit opt-in.
 
-The synthetic benchmark in `scripts/benchmark_cluster_optimization.py` is
-recorded in [EVALUATION.md](EVALUATION.md).
+The synthetic benchmark in `scripts/benchmark_cluster_optimization.py` and
+the end-to-end demo collection evaluation in
+`scripts/evaluate_demo_cluster_optimization.py` are recorded in
+[EVALUATION.md](EVALUATION.md).
 
 ## Background refinement and defaults
 
