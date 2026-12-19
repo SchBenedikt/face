@@ -416,6 +416,7 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
         "detection_model": "cnn",
         "detector_backend": "auto",
         "tiled_detection": "auto",
+        "incremental_assignment": "off",
         "recognition_profile": "maximum_accuracy",
     }
 

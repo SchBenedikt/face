@@ -45,8 +45,19 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "detection_model": "cnn",
         "detector_backend": "auto",
         "tiled_detection": "auto",
+        "incremental_assignment": "off",
         "recognition_profile": "maximum_accuracy",
     }
+
+
+def test_incremental_assignment_is_off_by_default_and_validated(isolated_settings):
+    assert settings_store.load_settings()["incremental_assignment"] == "off"
+    saved, errors = settings_store.save_settings({"incremental_assignment": "auto"})
+    assert saved, errors
+    assert settings_store.load_settings()["incremental_assignment"] == "auto"
+    saved, errors = settings_store.save_settings({"incremental_assignment": "always"})
+    assert not saved
+    assert "incremental_assignment" in errors
 
 
 def test_invalid_values_are_rejected_without_touching_the_file(isolated_settings):

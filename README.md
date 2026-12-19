@@ -101,7 +101,9 @@ above were taken in this demo mode.
   (blocked vectorised centroid clustering, bounded-memory merge, DBSCAN-like
   core refinement) that stays fast and memory-bounded on large collections.
   Review groups are paginated so thousands of groups load quickly. Never
-  auto-assigned without review
+  auto-assigned without review; an opt-in incremental mode can assign new
+  faces to existing named people using vector-search candidates, adaptive
+  thresholds and permanent user corrections (off by default)
 - **Library & organization** – search, filter, CSV/ZIP export and restore,
   duplicate detection with preview list and recovery archive
 - **Backups & migration** – versioned portable ZIPs (images and embeddings

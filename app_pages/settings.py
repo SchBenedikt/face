@@ -411,6 +411,19 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "off disables the retry. Tiling changes the pipeline identity."
                 ),
             )
+            incremental_options = ["off", "auto"]
+            incremental_assignment = st.selectbox(
+                "Incremental identity auto-assignment",
+                options=incremental_options,
+                index=incremental_options.index(current_settings.get("incremental_assignment", "off")),
+                help=(
+                    "Off (default): new faces are never named automatically. Auto: after "
+                    "processing, new unnamed faces are assigned only when vector-search "
+                    "candidates pass adaptive quality-aware thresholds, margins and user "
+                    "correction checks; ambiguous faces stay unassigned. This is opt-in "
+                    "because the thresholds are not externally calibrated."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -458,6 +471,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "detection_model": detection_model,
             "detector_backend": detector_backend,
             "tiled_detection": tiled_detection,
+            "incremental_assignment": incremental_assignment,
             "recognition_profile": recognition_profile,
         })
         if saved:
@@ -530,6 +544,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             st.write("**Active detector:** DeepFace with RetinaFace/MTCNN fallback")
         st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
         st.write(f"**Small-face tiled detection:** {current_settings.get('tiled_detection', 'auto')}")
+        st.write(f"**Incremental identity auto-assignment:** {current_settings.get('incremental_assignment', 'off')}")
         st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', DEFAULT_PROFILE)).display_name}")
         st.write("**Vector Database:** ChromaDB")
 

@@ -176,6 +176,30 @@ groups per page) so thousands of groups do not load thousands of thumbnails.
 Real accuracy still depends on the face model, thresholds and image quality;
 see the LFW/CFP diagnostics above and review groups manually.
 
+## Incremental identity assignment benchmark (synthetic)
+
+`python scripts/benchmark_incremental_assignment.py` (seed 11, 120 known
+identities, 4 enrollment faces each, 930 stream faces: normal, borderline
+low-quality, profile, ambiguous lookalike-pair and noise faces; 512
+dimensions). The stream is split into half calibration / half held-out test.
+For every method one base threshold from the same grid (0.46 to 0.74 in 0.04
+steps) is chosen on the calibration half by F1, then evaluated on the test
+half:
+
+| Method | Chosen threshold | Precision | Recall | F1 | Wrong assignments | False-accept rate | Unassigned ambiguous/noise |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy centroid | 0.46 | 0.932 | 1.000 | 0.965 | 31 | 0.067 | 12 |
+| multi-prototype fixed | 0.46 | 0.932 | 1.000 | 0.965 | 31 | 0.067 | 12 |
+| incremental adaptive | 0.46 | 0.998 | 0.993 | 0.995 | 1 | 0.002 | 42 |
+
+The incremental run used margin 0.08, quality penalty max 0.05 and
+missing-prototype penalty 0.03; single-pass time on this CPU was 0.98 s
+(vector search candidate lookup) versus 4.19 s for the fixed multi-prototype
+scan and 0.05 s for the single-centroid loop. A shuffled stream-order check
+produced identical decisions. These are synthetic embeddings and one local
+run; they show the intended precision/ambiguity trade-off on this synthetic
+protocol, not accuracy on real photos. Auto-assignment stays off by default.
+
 ## Local dataset and comparison tools
 
 No external datasets are bundled. These scripts evaluate local files you
