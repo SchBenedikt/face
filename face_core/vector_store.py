@@ -33,6 +33,14 @@ from face_core.face_grouping import (
     group_embeddings,
 )
 from face_core.image_provenance import read_image_provenance
+from face_core.identity_feedback import (
+    clear_feedback,
+    feedback_path_for_db,
+    load_feedback,
+    record_different,
+    record_different_between,
+    record_same,
+)
 from face_core.settings_store import (
     active_embedding_pipeline_metadata,
     active_embedding_pipeline_version,
@@ -233,6 +241,7 @@ class FaceVectorStore:
     def __init__(self, db_path: str = VECTOR_DB_PATH, collection_name: str = COLLECTION_NAME):
         self.db_path = db_path
         self.collection_name = collection_name
+        self._identity_feedback_path = feedback_path_for_db(db_path)
         
         # Cache for expensive stats calculation
         self._stats_cache = None
@@ -1989,6 +1998,54 @@ class FaceVectorStore:
             logger.warning(f"Could not build person centroids: {exc}")
             return {}
 
+    def get_identity_feedback(self) -> Dict[str, Any]:
+        """Return learned same-person / different-people constraints."""
+        return load_feedback(self._identity_feedback_path)
+
+    def record_identity_feedback(
+        self,
+        verdict: str,
+        face_ids: List[str],
+        *,
+        other_face_ids: Optional[List[str]] = None,
+        source: str = "review_groups",
+        actor: str = "local-user",
+    ) -> Dict[str, Any]:
+        """Persist user feedback that grouping must follow.
+
+        ``verdict`` is ``"same"`` (all given faces are one person) or
+        ``"different"`` (they are not the same person; with ``other_face_ids``
+        each face of ``face_ids`` differs from each face of ``other_face_ids``).
+        """
+        verdict = str(verdict or "").strip().lower()
+        if verdict == "same":
+            return record_same(
+                face_ids,
+                source=source,
+                actor=actor,
+                path=self._identity_feedback_path,
+            )
+        if verdict == "different":
+            if other_face_ids:
+                return record_different_between(
+                    face_ids,
+                    other_face_ids,
+                    source=source,
+                    actor=actor,
+                    path=self._identity_feedback_path,
+                )
+            return record_different(
+                face_ids,
+                source=source,
+                actor=actor,
+                path=self._identity_feedback_path,
+            )
+        raise ValueError("verdict must be 'same' or 'different'")
+
+    def clear_identity_feedback(self) -> bool:
+        """Forget all learned same-person / different-people feedback."""
+        return clear_feedback(self._identity_feedback_path)
+
     def get_face_groups(
         self,
         threshold: float | None = None,
@@ -2003,6 +2060,10 @@ class FaceVectorStore:
         before assigning anything. A face with no similar unnamed face forms
         a group of size one, so every unassigned face can be reviewed and
         named. Pass ``min_size=2`` to return only repeated faces.
+
+        Learned identity feedback is applied: user-confirmed same-person faces
+        stay together and user-confirmed different people never share a group
+        or a person suggestion.
         """
         if threshold is None:
             threshold = active_grouping_threshold()
@@ -2029,12 +2090,17 @@ class FaceVectorStore:
             if embeddings is None:
                 embeddings = []
 
+            feedback = load_feedback(self._identity_feedback_path)
+            same_constraints = feedback.get('same') or []
+            different_constraints = feedback.get('different') or []
+
             unnamed_ids: List[str] = []
             unnamed_embeddings: List[np.ndarray] = []
             metadata_by_id: Dict[str, Dict[str, Any]] = {}
             embedding_by_id: Dict[str, np.ndarray] = {}
             person_vectors: Dict[str, List[np.ndarray]] = {}
             person_metadata: Dict[str, Dict[str, Any]] = {}
+            named_face_person: Dict[str, str] = {}
 
             for face_id, metadata, embedding in zip(ids, metadatas, embeddings):
                 metadata = metadata or {}
@@ -2045,6 +2111,7 @@ class FaceVectorStore:
                 if person_id:
                     person_vectors.setdefault(person_id, []).append(vector)
                     person_metadata.setdefault(person_id, metadata)
+                    named_face_person[str(face_id)] = person_id
                 else:
                     key = str(face_id)
                     unnamed_ids.append(key)
@@ -2062,6 +2129,8 @@ class FaceVectorStore:
                 threshold=threshold,
                 margin=margin,
                 core_min_size=core_min_size,
+                must_link=same_constraints,
+                cannot_link=different_constraints,
             )
             clusters = [
                 cluster for cluster in clusters
@@ -2071,8 +2140,20 @@ class FaceVectorStore:
             # One vectorised similarity pass against all named-person centroids
             # instead of one Python loop per group and person.
             person_suggestions: List[Optional[Dict[str, Any]]] = [None] * len(clusters)
+            feedback_forbidden: Dict[str, set[str]] = {}
+            feedback_must: Dict[str, set[str]] = {}
+            if same_constraints or different_constraints:
+                for first, second in different_constraints:
+                    feedback_forbidden.setdefault(first, set()).add(second)
+                    feedback_forbidden.setdefault(second, set()).add(first)
+                for first, second in same_constraints:
+                    feedback_must.setdefault(first, set()).add(second)
+                    feedback_must.setdefault(second, set()).add(first)
             if person_centroids and clusters:
                 person_ids = list(person_centroids)
+                person_index = {
+                    person_id: index for index, person_id in enumerate(person_ids)
+                }
                 person_matrix = np.stack(
                     [person_centroids[person_id] for person_id in person_ids]
                 ).astype(np.float32)
@@ -2081,11 +2162,45 @@ class FaceVectorStore:
                 ).astype(np.float32)
                 similarities = cluster_matrix @ person_matrix.T
                 best_indices = np.argmax(similarities, axis=1)
-                for row_index, best_index in enumerate(best_indices):
-                    best_similarity = float(similarities[row_index, int(best_index)])
-                    if best_similarity < threshold:
+                for row_index, cluster in enumerate(clusters):
+                    selected_index: Optional[int] = None
+                    if feedback_forbidden or feedback_must:
+                        blocked_ids: set[str] = set()
+                        linked_ids: set[str] = set()
+                        for face_id in cluster['face_ids']:
+                            blocked_ids |= feedback_forbidden.get(face_id, set())
+                            linked_ids |= feedback_must.get(face_id, set())
+                        blocked_persons = {
+                            named_face_person[face_id]
+                            for face_id in blocked_ids
+                            if face_id in named_face_person
+                        }
+                        linked_persons = sorted({
+                            named_face_person[face_id]
+                            for face_id in linked_ids
+                            if face_id in named_face_person
+                            and named_face_person[face_id] not in blocked_persons
+                        })
+                        if linked_persons:
+                            selected_index = person_index[linked_persons[0]]
+                        else:
+                            for candidate in np.argsort(
+                                -similarities[row_index]
+                            ).tolist():
+                                if float(similarities[row_index, candidate]) < threshold:
+                                    break
+                                if person_ids[candidate] in blocked_persons:
+                                    continue
+                                selected_index = candidate
+                                break
+                    else:
+                        selected_index = int(best_indices[row_index])
+                        if float(similarities[row_index, selected_index]) < threshold:
+                            selected_index = None
+                    if selected_index is None:
                         continue
-                    best_person_id = person_ids[int(best_index)]
+                    best_similarity = float(similarities[row_index, selected_index])
+                    best_person_id = person_ids[selected_index]
                     metadata = person_metadata.get(best_person_id, {})
                     name = metadata.get('full_name') or ' '.join(
                         part for part in (
