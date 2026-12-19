@@ -66,7 +66,7 @@ Complete runnable example:
 | `list_persons()` / `get_person(person_id)` / `faces_of_person(person_id)` | Person directory and their faces |
 | `search_by_name(query)` | Faces by (partial) assigned person name |
 | `candidates_for_person(person_id, ...)` | Still-unassigned faces similar to this person (review candidates) |
-| `suggest_face_groups(threshold=None, min_size=2, limit=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign |
+| `suggest_face_groups(threshold=None, min_size=1, limit=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign. A face without a similar unnamed face is a cluster of size one; pass `min_size=2` to return only repeated faces |
 | `FaceService.cluster_embeddings(embeddings, threshold=0.35)` | Stateless clustering of arbitrary embedding vectors (greedy centroid, pure Python) |
 | `assign_name(face_id, full_name, actor=...)` / `remove_name(...)` / `delete_face(face_id)` | Maintenance |
 | `stats()` / `health()` | Counters / readiness + pipeline compatibility |
@@ -100,7 +100,7 @@ Important notes for integrators:
 ## Option 2: HTTP service (for apps in any language)
 
 ```bash
-pip install "face-search-local[service]"     # FastAPI + Uvicorn + python-multipart
+pip install "smart-face-recognition[service]"     # FastAPI + Uvicorn + python-multipart
 face-search-service --port 8000        # default bind: 127.0.0.1 (local only!)
 # or: python -m face_service serve --port 8000
 # or with Docker (published image):
@@ -133,6 +133,8 @@ only).
 | `GET /faces/{face_id}` | – | `FaceRecord` (404 unknown) |
 | `PUT /faces/{face_id}/name` | JSON `{"name": "…", "actor": "…"}` | `{face_id, person_id, name}` |
 | `DELETE /faces/{face_id}` | – | `{face_id, deleted}` |
+| `GET /` / `GET /ping` | – | Immich ML identity (`{"message": "Immich ML"}`) / plain `pong` |
+| `POST /predict` | Immich multipart form: `entries` JSON + `image` file | Immich facial-recognition response (see below) |
 
 Examples with `curl`:
 
@@ -143,6 +145,40 @@ curl -X POST http://127.0.0.1:8000/index/images \
 curl -F file=@portrait.jpg -F limit=5 http://127.0.0.1:8000/search/image
 curl http://127.0.0.1:8000/faces/groups
 curl http://127.0.0.1:8000/persons
+```
+
+### Immich machine-learning compatibility
+
+The same HTTP service speaks the Immich machine-learning contract, so an
+Immich server can use this project as its ML backend for face detection and
+face embeddings (people grouping stays in Immich):
+
+- `GET /` returns `{"message": "Immich ML"}` and `GET /ping` returns `pong`.
+- `POST /predict` accepts Immich's multipart form (`entries` JSON field plus
+  an `image` file) for `facial-recognition` detection and recognition slots.
+  It answers with `{"facial-recognition": [{"boundingBox": {"x1", "y1",
+  "x2", "y2"}, "embedding": "[0.1, ...]", "score": 1.0}],
+  "imageHeight": h, "imageWidth": w}` where `embedding` is a JSON array
+  serialized as a string, matching the upstream Immich ML format.
+- Only facial recognition is implemented. Immich's CLIP smart-search and OCR
+  tasks return HTTP 422 with a clear message; do not enable those tasks in
+  Immich when this service is the only ML URL.
+- Point Immich at the service, for example
+  `IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:8000`. Immich stores the
+  returned embeddings in its own database; this service's index is not used
+  by that workflow.
+- **Token:** when `FACE_SERVICE_TOKEN` is set, `/predict` requires
+  `Authorization: Bearer <token>`. Immich does not send that header, so keep
+  the token unset and bind the service to loopback when you connect Immich
+  directly.
+- The detector already applies its own confidence filter, so the returned
+  `score` is `1.0` and Immich's `minScore` cannot be applied per face.
+- Embeddings are returned by `/predict` because Immich performs its own
+  matching. All other endpoints of this project never return embeddings.
+
+```bash
+curl -F 'entries={"facial-recognition":{"detection":{"modelName":"buffalo_l"},"recognition":{"modelName":"buffalo_l"}}}' \
+  -F image=@portrait.jpg http://127.0.0.1:8000/predict
 ```
 
 ### Service security

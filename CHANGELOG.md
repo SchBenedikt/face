@@ -4,6 +4,59 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] – 2026-12-19
+
+### Changed
+
+- **PyPI distribution renamed** from `face-search-local` to
+  **`smart-face-recognition`** before the first upload (the old name was
+  never published). `face-search` and `face-recognition` are already taken
+  on PyPI; `smart-face-recognition` is free. Update the pending publisher
+  on PyPI to the new name (see `docs/RELEASING.md`). The CLI command
+  `face-search` and the service entry point `face-search-service` are
+  unchanged.
+
+### Added
+
+- **Immich machine-learning compatibility:** the HTTP service now implements
+  Immich's ML contract (`GET /`, `GET /ping`, `POST /predict` for
+  `facial-recognition` detection and recognition). An Immich server can use
+  it as its ML backend via `IMMICH_MACHINE_LEARNING_URL`; returned embeddings
+  use Immich's JSON-array-string format. CLIP and OCR tasks return HTTP 422.
+- **Single-face groups:** every unassigned face is now a review group, even
+  when no similar face exists (size 1). Applies to the Review groups page,
+  `FaceService.suggest_face_groups` and `GET /faces/groups` (pass
+  `min_size=2` for repeated faces only).
+- **Delete wrong faces:** the face details dialog and every Face library card
+  now offer a confirmed per-face delete. Search results offer a "Remove"
+  button to drop a result from the current list.
+- **Remove name from one face:** the Assign name tab can now remove the name
+  from the selected face directly.
+- **Documentation and tests:** `docs/SERVICE.md` documents the Immich
+  endpoints and the single-face group default, `docs/FEATURES.md` and
+  `docs/RELEASING.md` describe the new behavior and the renamed package, and
+  `tests/test_face_service.py` covers the Immich `/predict` contract and the
+  new group default.
+
+### Fixed
+
+- **Assign name in the face details dialog:** the dialog no longer runs the
+  slow facial-attribute analysis on every rerun. That blocking analysis made
+  "Assign name" appear unresponsive. Analysis now runs only on the explicit
+  **Run face analysis** button and is cached per face for the session; failed
+  runs can be retried.
+- Face information dialog uses face-specific widget keys so the assignment
+  form resets correctly between faces and shows a confirmation after saving.
+- Face analysis results are converted to plain Python values before caching so
+  reruns and session state handle them reliably.
+
+### Maintenance
+
+- Dependency bumps for GitHub Actions (`actions/checkout` → 7,
+  `actions/setup-python` → 7, `docker/setup-buildx-action` → 4,
+  `docker/setup-qemu-action` → 4, `docker/metadata-action` → 6,
+  `softprops/action-gh-release` → 3).
+
 ## [1.1.1] – 2026-12-16
 
 ### Fixed
@@ -149,6 +202,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.2.0]: https://github.com/SchBenedikt/face/releases/tag/v1.2.0
 [1.1.1]: https://github.com/SchBenedikt/face/releases/tag/v1.1.1
 [1.1.0]: https://github.com/SchBenedikt/face/releases/tag/v1.1.0
 [1.0.0]: https://github.com/SchBenedikt/face/releases/tag/v1.0.0

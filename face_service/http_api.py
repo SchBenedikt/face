@@ -3,7 +3,7 @@
 Other applications in any language can use this service instead of bundling
 their own face model: index images, search by a query photo, manage names.
 
-Install the extra with ``pip install "face-search-local[service]"`` (or
+Install the extra with ``pip install "smart-face-recognition[service]"`` (or
 ``pip install fastapi uvicorn python-multipart``), then run::
 
     face-search-service --host 127.0.0.1 --port 8000
@@ -31,6 +31,8 @@ Endpoints (JSON; OpenAPI docs at ``/docs`` when enabled by FastAPI defaults):
 ``GET  /faces/{face_id}``  one face (404 if unknown)
 ``PUT  /faces/{face_id}/name``  ``{"name": ..., "actor": ...}``
 ``DELETE /faces/{face_id}``     delete one indexed face
+``GET  /ping``             Immich health check (plain ``pong``)
+``POST /predict``          Immich facial-recognition ML contract (embeddings)
 =========================  =====================================================
 
 Security: the service has **no accounts**. By default bind it to loopback
@@ -48,7 +50,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-try:  # Optional extra ("face-search-local[service]"); resolved at module level so
+try:  # Optional extra ("smart-face-recognition[service]"); resolved at module level so
     # FastAPI can evaluate the endpoint annotations defined in create_app().
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
     from fastapi.responses import JSONResponse
@@ -58,6 +60,7 @@ except ImportError:  # pragma: no cover - exercised only without the extra
 
 from .config import FaceServiceConfig
 from .errors import FaceNotFoundError, FaceServiceError, InvalidImageError, NoFaceDetectedError
+from .immich_api import register_immich_routes
 from .service import FaceService
 
 __all__ = ["create_app"]
@@ -73,7 +76,7 @@ def create_app(
     if FastAPI is None:  # pragma: no cover - exercised only without the extra
         raise RuntimeError(
             "The HTTP service needs FastAPI. Install it with: "
-            'pip install "face-search-local[service]"  (or: pip install fastapi uvicorn python-multipart)'
+            'pip install "smart-face-recognition[service]"  (or: pip install fastapi uvicorn python-multipart)'
         )
 
     faces = service or FaceService(config or FaceServiceConfig.from_env())
@@ -223,7 +226,7 @@ def create_app(
 
     @app.get("/faces/groups", dependencies=[Depends(require_token)])
     def face_groups(
-        threshold: float | None = None, min_size: int = 2, limit: int | None = None
+        threshold: float | None = None, min_size: int = 1, limit: int | None = None
     ) -> dict[str, Any]:
         try:
             clusters = faces.suggest_face_groups(
@@ -292,5 +295,8 @@ def create_app(
         if faces.get_face(face_id) is None:
             raise HTTPException(status_code=404, detail=f"unknown face_id: {face_id}")
         return JSONResponse({"face_id": face_id, "deleted": faces.delete_face(face_id)})
+
+    # Immich-compatible machine-learning endpoints (/ping, /predict).
+    register_immich_routes(app, faces, dependencies=[Depends(require_token)])
 
     return app

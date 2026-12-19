@@ -34,7 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         import uvicorn
     except ImportError:
         print(
-            "ERROR: uvicorn is missing. Please install: pip install \"face-search-local[service]\"",
+            "ERROR: uvicorn is missing. Please install: pip install \"smart-face-recognition[service]\"",
             file=sys.stderr,
         )
         return 2

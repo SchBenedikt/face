@@ -382,11 +382,26 @@ def display_search_results(results: List[Dict[str, Any]]):
                 _display_image_source(metadata)
 
                 face_id = face_data.get('face_id', face_data.get('id', f"face_{i}"))
-                if st.button("Details", key=f"search_result_details_{face_id}", help="Open full image, analyze face, or assign a name.", width='stretch', icon=":material/info:"):
-                    st.session_state.info_face_id = face_id
-                    st.session_state.info_image_path = image_path
-                    st.session_state.info_face_location = location
-                    st.rerun()
+                detail_col, remove_col = st.columns(2)
+                with detail_col:
+                    if st.button("Details", key=f"search_result_details_{face_id}", help="Open full image, analyze face, or assign a name.", width='stretch', icon=":material/info:"):
+                        st.session_state.info_face_id = face_id
+                        st.session_state.info_image_path = image_path
+                        st.session_state.info_face_location = location
+                        st.rerun()
+                with remove_col:
+                    if st.button(
+                        "Remove",
+                        key=f"search_result_remove_{face_id}",
+                        help="Remove this result from the current search list. Use Details → Delete face to remove it from the library.",
+                        width='stretch',
+                        icon=":material/hide_source:",
+                    ):
+                        st.session_state.search_results = [
+                            item for item in st.session_state.get("search_results", [])
+                            if item.get("face_id", item.get("id")) != face_id
+                        ]
+                        st.rerun()
 
             except Exception as e:
                 st.error(f"Error displaying result: {e}")
