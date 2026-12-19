@@ -674,3 +674,64 @@ def test_http_persons_groups_and_clustering(client):
     assert sorted_faces.status_code == 200
     paths = [f["image_path"] for f in sorted_faces.json()["faces"]]
     assert paths == sorted(paths, reverse=True)
+
+
+def test_immich_predict_returns_detector_confidence_when_available(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from face_service.http_api import create_app
+
+    class ScoredEngine(FakeEngine):
+        def detect_faces_with_scores(self, image):
+            return [((10, 110, 110, 10), 0.87)]
+
+    faces = FaceService(
+        FaceServiceConfig(data_dir=tmp_path),
+        engine=ScoredEngine(),
+        store=FakeStore(),
+    )
+    http = TestClient(create_app(faces))
+    entries = [{
+        "facial-recognition": {
+            "detection": {"modelName": "buffalo_l"},
+            "recognition": {"modelName": "buffalo_l"},
+        }
+    }]
+    response = http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(entries)},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["facial-recognition"][0]["score"] == pytest.approx(0.87)
+
+
+def test_immich_predict_rejects_unsupported_or_inactive_models(client):
+    http, _, _, _ = client
+    unsupported_entries = [{
+        "facial-recognition": {
+            "detection": {"modelName": "antelopev2"},
+            "recognition": {"modelName": "antelopev2"},
+        }
+    }]
+    response = http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(unsupported_entries)},
+    )
+    assert response.status_code == 422
+    assert "Unsupported facial recognition model" in response.text
+
+    inactive_entries = [{
+        "facial-recognition": {
+            "detection": {"modelName": "buffalo_l"},
+            "recognition": {"modelName": "arcface"},
+        }
+    }]
+    response = http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(inactive_entries)},
+    )
+    assert response.status_code == 422
+    assert "not active" in response.text

@@ -13,6 +13,53 @@ guarantee for another photo collection and no proof of identity.
 - **AUC** summarizes discrimination across all thresholds; **EER** is the
   point where false-accept and false-reject rates are equal.
 
+## Expanded evaluation framework
+
+`face_core/evaluation_metrics.py` provides reusable metrics used by the
+evaluation scripts and tests:
+
+- **Verification:** ROC AUC, EER, TAR/FAR at an operating threshold, TAR at
+  fixed FAR targets (0.10, 0.01, 0.001), Wilson confidence intervals for
+  TAR/FAR, and threshold sweeps. Verification scores use the full cosine
+  range [-1, 1]; clipping negative values to zero would lose ROC ordering.
+- **Retrieval:** Top-1/Top-5/Top-10, MRR and Mean Average Precision.
+- **Clustering:** pairwise precision/recall/F1, B-Cubed precision/recall/F1,
+  Adjusted Rand Index, Adjusted Mutual Information (when scikit-learn is
+  installed), identity fragmentation, average clusters per identity,
+  singleton rate, unassigned rate and false-merge cluster count.
+
+The historical LFW and CFP values below were recorded with clipped 0..1 pair
+scores. Re-running with the new raw-cosine evaluators can change AUC/EER
+values without changing the app's similarity ranking or threshold decisions.
+The external LFW/CFP datasets were not re-downloaded for this change, so no
+new external dataset numbers are claimed here.
+
+## Demo collection baseline (measured locally)
+
+Buffalo_L on the bundled 32 synthetic demo portraits (8 identities):
+
+| Quantity | Measured result |
+| --- | --- |
+| Images embedded / identities | 32 / 8 |
+| Retrieval Top-1 / Top-5 | 100% / 100% |
+| Same-person recall at 0.30, 0.40 | 100%, 100% |
+| Same-person recall at 0.50, 0.60 | 95.8%, 85.4% |
+| Different-person false accepts (0.30-0.70) | 0 / 448 |
+| Grouping at thresholds 0.35 and 0.55 | 8 clusters, pairwise F1 1.000, B-Cubed F1 1.000, ARI 1.000, 0 false merges |
+
+Repeat with `.venv/bin/python scripts/evaluate_face_search.py data/demo_images
+--model Buffalo_L`. These are synthetic demo portraits and do not predict
+performance on real photo collections.
+
+SFace on the same synthetic demo set (128-dimensional model, engine/API only):
+retrieval Top-1/Top-5 100% / 100%, verification AUC 0.991 and EER 6.3%
+(EER threshold 0.509), grouping at 0.60: 8 clusters, pairwise F1 1.000,
+B-Cubed F1 1.000, ARI 1.000, 0 false merges. At 0.50 the demo grouping F1 was
+0.600 with 2 false-merge clusters, so 0.60 is the measured starting point
+for this model on the demo set only. Reproduce with
+`--model SFace --max-images 32 --thresholds 0.3,0.4,0.5,0.6,0.7`
+`--grouping-thresholds 0.3,0.4,0.5,0.6,0.7`.
+
 ## Face-search quality on diagnostic datasets
 
 | Dataset and task | Model / operating point | Measured result |
@@ -50,6 +97,10 @@ and run `.venv/bin/python scripts/evaluate_face_search.py --lfw-people --max-ima
 points. LFW downloads are cached outside the repository.
 
 ## Vector-search runtime (benchmark)
+
+See [PERFORMANCE.md](PERFORMANCE.md) for the latest local measurements and
+[CLUSTERING.md](CLUSTERING.md) for the grouping comparison including B-Cubed,
+ARI and fragmentation. The table below keeps the earlier reference run.
 
 Isolated ChromaDB retrieval with synthetic 512-dimensional vectors, per
 size 100 queries requesting up to 50 neighbors. It does not include image
@@ -99,11 +150,14 @@ shows relative behavior and runtime, not real-world accuracy:
 | legacy centroid (300 merge cap) | 0.04 s | 608 | 1.000 | 1.000 | 0.621 | 0.766 |
 | hybrid (`core_min_size=3`, default) | 0.06 s | 503 | 1.000 | 1.000 | 0.752 | 0.859 |
 | hybrid (`core_min_size=1`, refinement off) | 0.05 s | 609 | 1.000 | 1.000 | 0.621 | 0.766 |
-| Immich-style sequential kNN (`min_faces=3`) | 0.53 s | 814 | 1.000 | 1.000 | 0.420 | 0.592 |
+| Immich-style sequential kNN (`min_faces=3`) | 0.48 s | 814 | 1.000 | 1.000 | 0.420 | 0.592 |
+| agglomerative average (scikit-learn, optional) | 0.62 s | 862 | 1.000 | 1.000 | 0.366 | 0.536 |
 
 The hybrid algorithm keeps 100% pairwise precision on this set (no identity
 mixing), recovers more same-person faces than the legacy version (F1 0.859 vs
-0.766) and is about 9x faster than the sequential kNN variant on this data.
+0.766) and is faster than the sequential kNN and agglomerative baselines on
+this data. HDBSCAN is included in the script when the optional `hdbscan`
+package is installed; it was not installed for this run.
 An O(K²) full matrix was not used: it scales poorly with thousands of
 clusters, while the bounded-memory merge is linear in blocks.
 
@@ -112,15 +166,24 @@ Scaling of the hybrid algorithm on harsher synthetic sets (same generator,
 
 | Faces | Identities | Time | Groups |
 | ---: | ---: | ---: | ---: |
-| 4,800 | 600 | 0.29 s | 1,210 |
-| 12,000 | 1,500 | 1.05 s | 3,017 |
-| 24,000 | 3,000 | 2.80 s | 6,063 |
+| 4,800 | 600 | 0.25 s | 1,210 |
+| 12,000 | 1,500 | 1.14 s | 3,017 |
+| 24,000 | 3,000 | 3.41 s | 6,063 |
 
 Times are one local run (Linux aarch64, CPU only) and include grouping only,
 not face detection or image loading. The UI renders groups in pages (10–100
 groups per page) so thousands of groups do not load thousands of thumbnails.
 Real accuracy still depends on the face model, thresholds and image quality;
 see the LFW/CFP diagnostics above and review groups manually.
+
+## Local dataset and comparison tools
+
+No external datasets are bundled. These scripts evaluate local files you
+provide and keep the dataset paths out of the repository:
+
+- `scripts/evaluate_pair_datasets.py --dataset agedb|calfw|cplfw|ijb|manifest`: AgeDB three-column pair lists, LFW-style CALFW/CPLFW protocols, IJB template CSV pairs, or a generic JSON/CSV manifest. Uses the same raw-cosine verification metrics (AUC, EER, TAR@FAR, confidence intervals).
+- `scripts/evaluate_wider_detection.py`: parses WIDER FACE annotation text and reports detection precision/recall at IoU 0.5, with a script-defined size breakdown (not the official easy/medium/hard subsets).
+- `scripts/compare_clustering_results.py --truth truth.json --result name=path.json`: scores exported cluster assignments from this app or another tool (for example Immich or Nextcloud Recognize) with identical clustering metrics. A reproducible comparison requires the same face IDs, truth labels and protocol; no live external-app comparison is claimed here.
 
 ## Further diagnostics
 

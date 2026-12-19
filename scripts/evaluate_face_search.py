@@ -25,6 +25,12 @@ from typing import Any
 import numpy as np
 
 from face_core.config import FACE_GROUPING_MARGIN
+from face_core.evaluation_metrics import (
+    clustering_metrics,
+    retrieval_metrics,
+    verification_metrics,
+    wilson_interval,
+)
 from face_core.face_recognition_engine import FaceRecognitionEngine
 from face_core.settings_store import active_embedding_model
 from face_core.utils import load_and_preprocess_image
@@ -57,17 +63,24 @@ def _evaluate_grouping(
         groups = group_embeddings(face_ids, vectors, threshold=threshold, margin=margin)
         predicted_same_pairs = 0
         true_positive_pairs = 0
-        for group in groups:
+        predicted_by_face: dict[str, str] = {}
+        for group_index, group in enumerate(groups):
             members = group["face_ids"]
             predicted_same_pairs += comb(len(members), 2)
             grouped_identity_counts: dict[str, int] = defaultdict(int)
             for face_id in members:
+                predicted_by_face[face_id] = f"cluster_{group_index}"
                 grouped_identity_counts[label_by_face_id[face_id]] += 1
             true_positive_pairs += sum(
                 comb(count, 2) for count in grouped_identity_counts.values()
             )
 
         false_accept_pairs = predicted_same_pairs - true_positive_pairs
+        predicted_labels = [
+            predicted_by_face.get(face_id, f"unassigned_{face_id}")
+            for face_id in face_ids
+        ]
+        cluster_quality = clustering_metrics(labels, predicted_labels)
         metrics.append({
             "cosine_threshold": threshold,
             "margin": margin,
@@ -78,6 +91,8 @@ def _evaluate_grouping(
             "pairwise_precision": (
                 true_positive_pairs / predicted_same_pairs if predicted_same_pairs else None
             ),
+            "pairwise_recall": cluster_quality["pairwise_recall"],
+            "pairwise_f1": cluster_quality["pairwise_f1"],
             "same_identity_pair_recall": (
                 true_positive_pairs / same_identity_pairs if same_identity_pairs else None
             ),
@@ -85,6 +100,17 @@ def _evaluate_grouping(
                 false_accept_pairs / different_identity_pairs
                 if different_identity_pairs else None
             ),
+            "bcubed_precision": cluster_quality["bcubed_precision"],
+            "bcubed_recall": cluster_quality["bcubed_recall"],
+            "bcubed_f1": cluster_quality["bcubed_f1"],
+            "ari": cluster_quality["ari"],
+            "ami": cluster_quality["ami"],
+            "identity_fragmentation": cluster_quality["identity_fragmentation"],
+            "average_clusters_per_identity": cluster_quality[
+                "average_clusters_per_identity"
+            ],
+            "singleton_rate": cluster_quality["singleton_rate"],
+            "false_merge_clusters": cluster_quality["false_merge_clusters"],
         })
     return metrics
 
@@ -197,8 +223,9 @@ def evaluate(
     scores = np.clip(matrix @ matrix.T, -1.0, 1.0)
     upper_rows, upper_cols = np.triu_indices(len(labels), k=1)
     same = label_array[upper_rows] == label_array[upper_cols]
-    # Search scores clip negative cosine values to zero, matching vector_store.
-    pair_scores = np.clip(scores[upper_rows, upper_cols], 0.0, 1.0)
+    # Verification diagnostics keep the full cosine range: clipping negative
+    # similarities to zero would destroy ROC/AUC ordering information.
+    pair_scores = np.clip(scores[upper_rows, upper_cols], -1.0, 1.0)
     same_scores = pair_scores[same]
     different_scores = pair_scores[~same]
     grouping_metrics = _evaluate_grouping(
@@ -290,6 +317,8 @@ def evaluate(
 
     pair_metrics = []
     for threshold in thresholds:
+        same_accepted = int(np.count_nonzero(same_scores >= threshold))
+        different_accepted = int(np.count_nonzero(different_scores >= threshold))
         pair_metrics.append({
             "cosine_threshold": threshold,
             "same_identity_recall": (
@@ -299,7 +328,22 @@ def evaluate(
                 float(np.mean(different_scores >= threshold))
                 if len(different_scores) else None
             ),
+            "same_identity_recall_ci": wilson_interval(
+                same_accepted, int(same_scores.size)
+            ),
+            "different_identity_false_accept_rate_ci": wilson_interval(
+                different_accepted, int(different_scores.size)
+            ),
         })
+    verification_summary = verification_metrics(
+        same,
+        pair_scores,
+        threshold=thresholds[0] if thresholds else 0.40,
+        thresholds=thresholds,
+    )
+    retrieval = retrieval_metrics(
+        labels, labels, scores, exclude_self=True, ks=(1, 5, 10)
+    )
 
     return {
         **counts,
@@ -307,6 +351,8 @@ def evaluate(
         "queries": queries,
         "top1": top1_hits / queries if queries else None,
         "top5": top5_hits / queries if queries else None,
+        "retrieval_metrics": retrieval,
+        "verification_summary": verification_summary,
         "top1_error_count": top1_error_count,
         "top1_errors": top1_errors,
         "ann_queries": ann_queries,

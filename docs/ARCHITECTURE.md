@@ -3,8 +3,11 @@
 ## Runtime flow
 
 ```
-Streamlit UI → image loader & face detector → aligned face crop
-             → Buffalo_L embedding → ChromaDB (cosine-ranked search)
+Streamlit UI -> image loader & face detector -> aligned face crop
+             -> face quality profile -> model-registry normalization
+             -> embedding -> ChromaDB (cosine-ranked search)
+             -> multi-prototype identity matching / hybrid clustering
+             -> learned same/different feedback constraints
 ```
 
 This is the conceptual view of the data flow, not executable code. The
@@ -30,8 +33,24 @@ local ChromaDB collection and indexed image paths.
 - **`face_core/`** – library package with configuration, engine, vector
   store, grouping, privacy, duplicate and scraper modules.
 - **`face_core/face_recognition_engine.py`** – face detection, aligned crops,
-  Buffalo_L embeddings.
+  detector confidence, quality profiles and model embeddings.
+- **`face_core/model_registry.py`** – model metadata, preprocessing contract
+  and model-specific thresholds.
+- **`face_core/face_quality.py`** – per-face reliability profile (size,
+  sharpness, exposure, contrast, detector confidence).
+- **`face_core/identity_matching.py`** – quality-weighted prototype selection
+  and multi-prototype matching.
+- **`face_core/identity_feedback.py`** – persistent same-person and
+  different-people constraints.
+- **`face_core/evaluation_metrics.py`** – reusable verification, retrieval
+  and clustering metrics.
+- **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
+  resumable quality-metadata backfill and its background job manager with
+  progress, speed/ETA, cancellation and persisted status.
 - **`face_core/vector_store.py`** – ChromaDB management and similarity search.
+  - Multi-prototype person suggestions and quality-aware prototypes.
+  - Learned feedback applied to grouping and person suggestions.
+  - Merge/split review proposals computed from near-threshold groups.
 - **`face_core/image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
 - **`scripts/fast_process.py`** – batch processing as a command-line tool.
@@ -58,7 +77,12 @@ local ChromaDB collection and indexed image paths.
 - The active pipeline produces one embedding per detected face with the
   model selected in **Settings** (contract: 512 dimensions, L2-normalized).
   Buffalo_L is the default; ArcFace is available for pose-heavy collections.
-  Vectors from different model spaces are never mixed.
+  Model-specific normalization and thresholds come from
+  `face_core/model_registry.py` (see [MODELS.md](MODELS.md)). Vectors from
+  different model spaces are never mixed.
+- Each detected face gets a quality profile; named people are represented by
+  multiple diverse, quality-weighted prototype faces for matching (see
+  [CLUSTERING.md](CLUSTERING.md)).
 - Embeddings live in the local ChromaDB collection; search converts
   ChromaDB distances to cosine similarity and ranks indexed images. Scores
   are ranking signals (shown as percentages), not probabilities.
@@ -96,6 +120,8 @@ data/
   scraped/       images loaded via web import
   embeddings/    derived files
   face_vectors.db  ChromaDB directory
+  identity_feedback.json  learned same/different face feedback
+  refinement_job.json  last background quality-refinement status
   settings.json  app settings
   pipeline_backups/  embedding backups before pipeline changes
   duplicate_backups/ recovery archives of duplicate cleanup

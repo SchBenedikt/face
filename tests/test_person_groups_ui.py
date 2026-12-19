@@ -269,3 +269,95 @@ print("FEEDBACK_UI_OK")
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output[-7000:]
     assert "FEEDBACK_UI_OK" in output, output[-7000:]
+
+
+def test_person_groups_merge_proposal_is_confirmed_by_user(tmp_path):
+    data_dir = tmp_path / "proposal-ui-data"
+
+    script = f"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {str(PROJECT_ROOT)!r})
+sys.path.insert(0, {str(STUBS_DIR)!r})
+
+import numpy as np
+from PIL import Image
+from streamlit.testing.v1 import AppTest
+
+from face_core.config import IMAGES_DIR
+from face_core.vector_store import FaceVectorStore
+
+IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+rng = np.random.default_rng(20261121)
+basis, _ = np.linalg.qr(rng.normal(size=(512, 12)))
+basis = basis.T.astype(np.float32)
+
+
+def variation(base, cosine, orthogonal):
+    return (
+        np.float32(cosine) * base
+        + np.sqrt(1.0 - cosine * cosine) * orthogonal
+    ).astype(np.float32)
+
+
+a0 = basis[0]
+embeddings = {{
+    "A0": a0,
+    "A1": variation(a0, 0.70, basis[2]),
+    "N0": variation(a0, 0.33, basis[3]),
+}}
+store = FaceVectorStore()
+for index, (face_id, embedding) in enumerate(embeddings.items()):
+    image_path = IMAGES_DIR / f"{{face_id}}.jpg"
+    Image.new("RGB", (400, 400), (40 + index * 20, 80, 160)).save(
+        image_path, format="JPEG"
+    )
+    store.add_face_embedding(face_id, embedding, {{
+        "face_id": face_id,
+        "image_path": str(image_path),
+        "location": "10,210,210,10",
+    }})
+
+at = AppTest.from_file({str(APP_FILE)!r}, default_timeout=180)
+at.run()
+at.sidebar.selectbox[0].set_value("person_groups").run()
+assert not at.exception, [str(element.value) for element in at.exception]
+labels = [getattr(element, "label", "") for element in at.expander]
+assert any("1 possible merge(s)" in label for label in labels), labels
+
+button = next(
+    button for button in at.button
+    if button.label == "These groups are the same person"
+)
+button.click().run()
+assert not at.exception, [str(element.value) for element in at.exception]
+assert any(
+    "Learned: these groups show the same person" in str(message.value)
+    for message in at.success
+), [str(message.value) for message in at.success]
+cache = at.session_state["person_groups_cache"]
+assert len(cache["groups"]) == 1, [
+    group["face_ids"] for group in cache["groups"]
+]
+assert set(cache["groups"][0]["face_ids"]) == {{"A0", "A1", "N0"}}
+print("PROPOSAL_UI_OK")
+"""
+    env = {
+        "FACE_DATA_DIR": str(data_dir),
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "ANONYMIZED_TELEMETRY": "False",
+        "PYTHONPATH": f"{STUBS_DIR}:{PROJECT_ROOT}",
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output[-7000:]
+    assert "PROPOSAL_UI_OK" in output, output[-7000:]

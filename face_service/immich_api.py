@@ -43,6 +43,7 @@ except ImportError:  # pragma: no cover - only without the service extra
     PlainTextResponse = None  # type: ignore[assignment]
 
 from .errors import FaceServiceError, InvalidImageError
+from face_core.model_registry import is_supported_model, normalise_model_id
 
 
 def _parse_entries(raw: str) -> list[dict[str, Any]]:
@@ -77,6 +78,24 @@ def _face_task(entries: list[dict[str, Any]]) -> tuple[bool, bool]:
     return detection, recognition
 
 
+def _requested_face_models(entries: list[dict[str, Any]]) -> list[str]:
+    """Collect explicit model selections from facial-recognition requests."""
+    names: list[str] = []
+    for request in entries:
+        face_request = request.get("facial-recognition")
+        if face_request is None:
+            face_request = request.get("facial_recognition")
+        if not isinstance(face_request, dict):
+            continue
+        for task in ("detection", "recognition"):
+            slot = face_request.get(task)
+            if isinstance(slot, dict):
+                model_name = str(slot.get("modelName") or "").strip()
+                if model_name:
+                    names.append(model_name)
+    return names
+
+
 def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | None = None) -> None:
     """Add the Immich ML endpoints (``/``, ``/ping``, ``/predict``) to ``app``.
 
@@ -108,6 +127,27 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
                     "Immich facial-recognition tasks only."
                 ),
             )
+        active_model = getattr(faces, "model_name", None)
+        for requested_model in _requested_face_models(parsed):
+            if not is_supported_model(requested_model):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Unsupported facial recognition model: {requested_model}. "
+                        "Configure Immich to use a model supported by this service."
+                    ),
+                )
+            if active_model and (
+                normalise_model_id(requested_model)
+                != normalise_model_id(active_model)
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Requested model {requested_model} is not active; "
+                        f"this service is configured with {active_model}."
+                    ),
+                )
         if image is None:
             if text is not None:
                 raise HTTPException(
@@ -123,6 +163,22 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except FaceServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # The engine may be created lazily during the first request; check the
+        # active model again so a mismatched request is never silently served.
+        active_model = getattr(faces, "model_name", None)
+        if active_model:
+            for requested_model in _requested_face_models(parsed):
+                if normalise_model_id(requested_model) != normalise_model_id(
+                    active_model
+                ):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            f"Requested model {requested_model} is not active; "
+                            f"this service is configured with {active_model}."
+                        ),
+                    )
 
         faces_out = []
         for face in result["faces"]:

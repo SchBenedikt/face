@@ -143,6 +143,91 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
     col2.metric("Groups", len(groups))
     col3.metric("Faces in groups", grouped_faces)
 
+    merge_proposals = data.get("merge_proposals") or []
+    split_proposals = data.get("split_proposals") or []
+    if merge_proposals or split_proposals:
+        with st.expander(
+            f"Review proposals: {len(merge_proposals)} possible merge(s), "
+            f"{len(split_proposals)} possible split(s)",
+            expanded=False,
+        ):
+            st.caption(
+                "These are ranking hints from near-threshold similarities. "
+                "Nothing changes until you confirm a proposal."
+            )
+            for proposal_index, proposal in enumerate(merge_proposals):
+                left_face = proposal.get("left_thumbnail") or {}
+                right_face = proposal.get("right_thumbnail") or {}
+                st.markdown(
+                    f"**Possible same person:** {len(proposal['left_face_ids'])} face(s) "
+                    f"and {len(proposal['right_face_ids'])} face(s), "
+                    f"group-center similarity {proposal['similarity']:.0%}."
+                )
+                preview_cols = st.columns(2)
+                for column, face in zip(preview_cols, (left_face, right_face)):
+                    metadata = face.get("metadata", {}) if face else {}
+                    image_path = metadata.get("image_path", "")
+                    with column:
+                        thumbnail = face_thumbnail(
+                            image_path, metadata.get("location", ""), (100, 100)
+                        ) if image_path else None
+                        if thumbnail is not None:
+                            st.image(
+                                thumbnail,
+                                caption=Path(image_path).name,
+                                width=100,
+                                alt="Proposal preview face",
+                            )
+                        else:
+                            st.caption(face.get("face_id", "Face") if face else "Face")
+                if st.button(
+                    "These groups are the same person",
+                    key=f"merge_proposal_{proposal_index}_{proposal['left_face_ids'][0]}_{proposal['right_face_ids'][0]}",
+                    help="Keep these two groups together in future grouping. No name is assigned.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "same",
+                        [proposal["left_face_ids"][0], proposal["right_face_ids"][0]],
+                        source="merge_proposal",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        "Learned: these groups show the same person. Groups updated."
+                    )
+                    st.rerun()
+                st.markdown("---")
+            for proposal_index, proposal in enumerate(split_proposals):
+                face_meta = {}
+                for group in groups:
+                    for face in group.get("faces", []):
+                        if face.get("face_id") == proposal["face_id"]:
+                            face_meta = face.get("metadata", {})
+                            break
+                image_path = face_meta.get("image_path", "")
+                st.markdown(
+                    f"**Possible different person:** face from {Path(image_path).name or proposal['face_id']} "
+                    f"is at {proposal['similarity']:.0%} to its group center "
+                    f"(group average {proposal['mean_similarity']:.0%})."
+                )
+                if st.button(
+                    "Separate this face from the group",
+                    key=f"split_proposal_{proposal_index}_{proposal['face_id']}",
+                    help="Keep this face out of this group in future grouping. No name is assigned.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "different",
+                        [proposal["face_id"]],
+                        other_face_ids=proposal["other_face_ids"],
+                        source="split_proposal",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        "Learned: this face is not the same person as the group. Groups updated."
+                    )
+                    st.rerun()
+
     if not groups:
         st.info("No face groups were found. Recalculate the groups or lower the threshold.")
         return
@@ -247,9 +332,13 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                             )
                         else:
                             st.warning(f"Image unavailable: {source_name}")
+                        quality_score = metadata.get("quality_score")
+                        quality_note = ""
+                        if isinstance(quality_score, (int, float)):
+                            quality_note = f" · quality {float(quality_score):.0%}"
                         st.caption(
                             f"{face.get('face_id', '')} · group-center similarity "
-                            f"{face.get('group_similarity', 0):.0%}"
+                            f"{face.get('group_similarity', 0):.0%}{quality_note}"
                         )
                         current_face_id = face.get("face_id", "")
                         if group_size > 1:
@@ -552,6 +641,14 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                 st.markdown("---")
                 selected_person_name = next((p['full_name'] for p in persons if p['person_id'] == person_id), "Unknown")
                 st.subheader(f"Faces assigned to **{selected_person_name}**")
+                profile = st.session_state.vector_store.get_person_profile(person_id)
+                prototype_ids = set(profile.get("prototype_face_ids") or [])
+                if prototype_ids:
+                    st.caption(
+                        f"Reference faces used for matching: {len(prototype_ids)} of "
+                        f"{profile.get('face_count', 0)}. Matching uses up to five diverse, "
+                        "quality-weighted prototypes; scores are ranking hints."
+                    )
 
                 # Display faces in grid with enhanced functionality
                 cols = st.columns(3)  # Use 3 columns for better layout with more buttons
@@ -576,6 +673,11 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                         # Face info
                         st.caption(f"**ID:** {face_id[:12]}...")
                         st.caption(f"**Image:** {Path(image_path).name}")
+                        quality_score = metadata.get('quality_score')
+                        if isinstance(quality_score, (int, float)):
+                            st.caption(f"**Face quality:** {float(quality_score):.0%} (reliability hint)")
+                        if face_id in prototype_ids:
+                            st.caption("**Reference prototype** for multi-prototype matching")
 
                         # Buttons in columns for better layout
                         btn_col1, btn_col2 = st.columns(2)
