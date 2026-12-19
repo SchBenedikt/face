@@ -8,8 +8,8 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "face-search-local"
-version = "1.1.1"
+name = "smart-face-recognition"
+version = "1.2.0"
 description = "Local face search over your own photos (Streamlit, DeepFace/Buffalo_L, ChromaDB) – everything stays on your device."
 readme = "README.md"
 requires-python = ">=3.11,<3.13"

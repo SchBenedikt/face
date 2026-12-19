@@ -1,18 +1,21 @@
 # Releasing – publishing the Docker image and the Python package
 
 Releases are published automatically by GitHub Actions
-(`.github/workflows/publish.yml`) when a `v*` tag is pushed – e.g. `v1.1.1`.
+(`.github/workflows/publish.yml`) when a `v*` tag is pushed – e.g. `v1.2.0`.
 The workflow also verifies that the tag matches the package version and
 runs `twine check` on the built distributions before uploading.
 
-> **Why `face-search-local`?** The plain name `face-search` on PyPI already
-> belongs to an unrelated project (`emingenc/face-search`), so this
-> distribution could never be published under it (that was the v1.1.0
-> PyPI failure). `face-search-local` was verified free on PyPI.
+> **Why `smart-face-recognition`?** The plain names `face-search` and
+> `face-recognition` on PyPI already belong to other projects
+> (`emingenc/face-search` and `ageitgey/face-recognition`), so this
+> distribution cannot be published under them. The earlier name
+> `face-search-local` was also never published to PyPI (the owner had no
+> PyPI account at the time), so it was renamed before the first upload.
+> `smart-face-recognition` was verified free on PyPI.
 
 1. **Docker → GHCR:** builds the image (linux/amd64 + linux/arm64) and
    pushes it to `ghcr.io/schbenedikt/face` with tags `latest`, the semver
-   (`1.1.1`) and the commit SHA. Users can then run:
+   (`1.2.0`) and the commit SHA. Users can then run:
    ```bash
    docker pull ghcr.io/schbenedikt/face:latest
    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest
@@ -33,11 +36,11 @@ Trusted publishing must be configured once on PyPI, otherwise step 2 fails
 
 1. On <https://pypi.org>, register a **pending publisher** for the new
    project name (PyPI: *Your projects → Add a pending publisher*) – the
-   first successful upload then creates the project `face-search-local`
+   first successful upload then creates the project `smart-face-recognition`
    automatically. (These are exactly the OIDC claim values the workflow
    presents: `repo:SchBenedikt/face:environment:pypi`.)
 2. Under *Publishing* → *Add a trusted publisher*, enter:
-   - PyPI project name: `face-search-local`
+   - PyPI project name: `smart-face-recognition`
    - Owner: `SchBenedikt`
    - Repository name: `face`
    - Workflow name: `publish.yml`
@@ -46,7 +49,7 @@ Trusted publishing must be configured once on PyPI, otherwise step 2 fails
      project wants protection rules)
 3. Until this is configured, users can install the exact same code from the
    GitHub release assets or directly from Git:
-   `pip install "face-search-local @ git+https://github.com/SchBenedikt/face@v1.1.1"`.
+   `pip install "smart-face-recognition @ git+https://github.com/SchBenedikt/face@v1.2.0"`.
 
 ## Cutting a release (checklist)
 

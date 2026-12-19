@@ -102,18 +102,79 @@ def show_analysis_modal():
     """, unsafe_allow_html=True)
 
 
+FACE_ANALYSIS_CACHE_KEY = "face_analysis_cache"
+
+
+def _to_builtin(value):
+    """Convert numpy scalars to plain Python values for session-state caching."""
+    if isinstance(value, dict):
+        return {str(key): _to_builtin(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_builtin(item) for item in value]
+    item = getattr(value, "item", None)
+    if callable(item):
+        try:
+            return item()
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
 def show_analysis_tab(image_path, face_location, face_id):
-    """Display facial analysis in tab"""
+    """Run facial attribute analysis on request and show cached results.
 
-    with st.spinner("Analyzing facial attributes..."):
-        analysis = analyze_facial_attributes(image_path, face_location)
+    The models are slow to load and run, so the analysis is never started
+    automatically during a rerun. It runs only when the user selects the
+    button, and its result is cached per face for the session.
+    """
 
+    cache_key = f"{image_path}|{face_location}"
+    cache = st.session_state.get(FACE_ANALYSIS_CACHE_KEY)
+    if not isinstance(cache, dict):
+        cache = {}
+        st.session_state[FACE_ANALYSIS_CACHE_KEY] = cache
+
+    st.caption(
+        "Age, gender, emotion, and ethnicity are optional model estimates. "
+        "They can be wrong and are not verified personal attributes."
+    )
+
+    if cache_key not in cache:
+        if st.button(
+            "Run face analysis",
+            key=f"run_face_analysis_{face_id}",
+            type="primary",
+            icon=":material/psychology:",
+        ):
+            with st.spinner(
+                "Analyzing facial attributes... The first run can take a minute "
+                "while the models load."
+            ):
+                analysis = analyze_facial_attributes(image_path, face_location)
+            cache[cache_key] = _to_builtin(analysis)
+            while len(cache) > 25:
+                cache.pop(next(iter(cache)))
+            st.rerun()
+        else:
+            st.info(
+                "Face analysis does not start automatically. Select "
+                "**Run face analysis** to compute model estimates for this face."
+            )
+            return
+
+    analysis = cache.get(cache_key)
     if analysis is None:
         st.error("❌ Could not analyze facial attributes.")
+        if st.button("Try face analysis again", key=f"retry_face_analysis_{face_id}"):
+            cache.pop(cache_key, None)
+            st.rerun()
         return
 
-    if "error" in analysis:
+    if isinstance(analysis, dict) and "error" in analysis:
         st.error(f"❌ {analysis['error']}")
+        if st.button("Try face analysis again", key=f"retry_face_analysis_{face_id}"):
+            cache.pop(cache_key, None)
+            st.rerun()
         return
 
     # Show face preview
@@ -206,6 +267,13 @@ def show_analysis_tab(image_path, face_location, face_id):
     **⚠️ Important:** This analysis is based on AI models and is intended for **demonstration and research purposes only**.
     Results are estimates and should not be used for identification, discrimination, or decision-making.
     """)
+    if st.button(
+        "Run face analysis again",
+        key=f"rerun_face_analysis_{face_id}",
+        icon=":material/refresh:",
+    ):
+        cache.pop(cache_key, None)
+        st.rerun()
 
 
 @st.dialog("🖼️ Full image view", width="large")

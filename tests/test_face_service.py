@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import sys
 from pathlib import Path
 
@@ -578,6 +579,40 @@ def test_http_index_images_and_name_flow(client):
     assert http.get("/faces/face_photo_0").status_code == 404
 
 
+def test_immich_predict_contract(client):
+    http, _, _, _ = client
+    assert http.get("/ping").text == "pong"
+    assert http.get("/").json() == {"message": "Immich ML"}
+
+    entries = [{
+        "facial-recognition": {
+            "detection": {"modelName": "buffalo_l", "options": {"minScore": 0.7}},
+            "recognition": {"modelName": "buffalo_l"},
+        }
+    }]
+    response = http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(entries)},
+    )
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["imageHeight"] == 32 and payload["imageWidth"] == 32
+    faces = payload["facial-recognition"]
+    assert faces[0]["boundingBox"] == {"x1": 10, "y1": 10, "x2": 110, "y2": 110}
+    assert json.loads(faces[0]["embedding"]) == pytest.approx([0.1, 0.2])
+    assert faces[0]["score"] == 1.0
+
+    # Unsupported tasks get a clear error instead of a silent empty answer.
+    clip_entries = [{"clip": {"visual": {"modelName": "ViT-B-32"}}}]
+    unsupported = http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(clip_entries)},
+    )
+    assert unsupported.status_code == 422
+
+
 def test_http_token_guard(tmp_path):
     from fastapi.testclient import TestClient
 
@@ -618,12 +653,13 @@ def test_http_persons_groups_and_clustering(client):
     assert candidates.status_code == 200
     assert [h["face_id"] for h in candidates.json()["hits"]] == ["face_a_0", "face_b_0"]
 
-    # Unnamed faces: only face_other_0 remains -> below min_size=2, no cluster.
+    # Unnamed faces: only face_other_0 remains. A single face is its own group
+    # by default, while min_size=2 returns only repeated faces.
     groups = http.get("/faces/groups")
     assert groups.status_code == 200
-    assert groups.json()["clusters"] == []
-    singletons = http.get("/faces/groups", params={"min_size": 1})
-    assert singletons.json()["clusters"][0]["face_ids"] == ["face_other_0"]
+    assert groups.json()["clusters"][0]["face_ids"] == ["face_other_0"]
+    repeated = http.get("/faces/groups", params={"min_size": 2})
+    assert repeated.json()["clusters"] == []
 
     clustered = http.post(
         "/cluster/embeddings",

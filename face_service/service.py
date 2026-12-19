@@ -254,6 +254,37 @@ class FaceService:
         parsed = (FaceBox.parse(box) for box in boxes)
         return [box for box in parsed if box is not None]
 
+    def detect_faces_with_embeddings(self, source: ImageSource) -> dict[str, Any]:
+        """Detect faces and return boxes plus raw embeddings.
+
+        This method exists for machine-learning service adapters (for example
+        the Immich-compatible ``/predict`` endpoint) where the calling server
+        does its own matching and therefore needs the vectors. The regular
+        search and listing APIs never return embeddings.
+        """
+        import numpy as np
+
+        array = self._load_array(source)
+        height, width = (int(array.shape[0]), int(array.shape[1])) if hasattr(array, "shape") else (0, 0)
+        engine = self._ensure_engine()
+        faces = []
+        for location in engine.detect_faces(array) or []:
+            box = FaceBox.parse(location)
+            if box is None:
+                continue
+            embedding = engine.extract_face_embedding(array, box.to_tuple())
+            if embedding is None:
+                continue
+            vector = np.asarray(embedding, dtype=np.float32).ravel()
+            faces.append({
+                "box": box,
+                "embedding": [float(value) for value in vector],
+                # The detector already applies its own confidence threshold;
+                # no per-face confidence is exposed to the service layer.
+                "score": 1.0,
+            })
+        return {"width": width, "height": height, "faces": faces}
+
     def search_by_image(
         self,
         source: ImageSource,
@@ -425,16 +456,18 @@ class FaceService:
         self,
         *,
         threshold: float | None = None,
-        min_size: int = 2,
+        min_size: int = 1,
         limit: int | None = None,
     ) -> list[FaceCluster]:
         """Group unnamed faces into reviewed same-person suggestions.
 
         Delegates to the store's tuned grouping (cosine threshold, margin,
-        centroid person suggestions). Clusters carry a stable ``cluster_id``
-        (hash of member face ids) and are sorted largest-first, then by
-        mean similarity — the order timeline UIs (Immich-style) usually want.
-        Nothing is assigned automatically.
+        centroid person suggestions). A face without a similar unnamed face
+        becomes a cluster of size one, so every unassigned face can be
+        reviewed. Pass ``min_size=2`` to return only repeated faces. Clusters
+        carry a stable ``cluster_id`` (hash of member face ids) and are sorted
+        largest-first, then by mean similarity — the order timeline UIs
+        (Immich-style) usually want. Nothing is assigned automatically.
         """
         result = self._ensure_store().get_face_groups(
             threshold=threshold, min_size=int(min_size)

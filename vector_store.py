@@ -1989,13 +1989,15 @@ class FaceVectorStore:
         self,
         threshold: float | None = None,
         margin: float = FACE_GROUPING_MARGIN,
-        min_size: int = 2,
+        min_size: int = 1,
     ) -> Dict[str, Any]:
         """Group unnamed faces into reviewed identity suggestions.
 
         Named faces are never changed here; they are only used to suggest a
         matching existing person for a group. The review page asks the user
-        before assigning anything.
+        before assigning anything. A face with no similar unnamed face forms
+        a group of size one, so every unassigned face can be reviewed and
+        named. Pass ``min_size=2`` to return only repeated faces.
         """
         if threshold is None:
             threshold = active_grouping_threshold()

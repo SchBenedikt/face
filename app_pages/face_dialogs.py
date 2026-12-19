@@ -358,6 +358,10 @@ def render_face_info_modal(display_image_provenance, show_assignment_history, ge
     if isinstance(image_path, str):
         image_path = Path(image_path)
 
+    notice = st.session_state.pop("face_info_notice", None)
+    if notice:
+        st.success(notice)
+
     # Header info
     st.markdown(f"**🆔 Face ID:** `{face_id[:20]}...`")
     st.markdown(f"**File:** `{image_path.name}`")
@@ -376,20 +380,60 @@ def render_face_info_modal(display_image_provenance, show_assignment_history, ge
     with tab3:
         show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_persons, invalidate_persons_cache, invalidate_gallery_cache, authenticated_actor)
 
-    # Close button
+    # Close and delete actions
     st.markdown("---")
-    if st.button("Close", key="close_face_info_modal", type="primary", width='stretch'):
-        # Clear face info data
-        for key in required_keys:
-            if key in st.session_state:
-                del st.session_state[key]
+    action_col1, action_col2 = st.columns(2)
+    with action_col1:
+        if st.button("Close", key="close_face_info_modal", type="primary", width='stretch'):
+            # Clear face info data
+            for key in required_keys:
+                if key in st.session_state:
+                    del st.session_state[key]
+            st.session_state.pop("face_info_notice", None)
 
-        # Restore Name Gallery state if it was preserved
-        if 'name_gallery_selected_person' in st.session_state:
-            st.session_state.selected_person = st.session_state.name_gallery_selected_person
-            del st.session_state.name_gallery_selected_person
+            # Restore Name Gallery state if it was preserved
+            if 'name_gallery_selected_person' in st.session_state:
+                st.session_state.selected_person = st.session_state.name_gallery_selected_person
+                del st.session_state.name_gallery_selected_person
 
-        st.rerun()
+            st.rerun()
+
+    with action_col2:
+        confirm_delete_key = f"confirm_delete_info_face_{face_id}"
+        if st.session_state.get(confirm_delete_key):
+            st.warning("Delete this face from the library? The original image stays on disk.")
+            confirm_col, cancel_col = st.columns(2)
+            with confirm_col:
+                if st.button(
+                    "Delete face",
+                    key="confirm_delete_info_face_button",
+                    type="primary",
+                    width='stretch',
+                ):
+                    if st.session_state.vector_store.delete_face(face_id):
+                        st.session_state.pop(confirm_delete_key, None)
+                        invalidate_persons_cache()
+                        invalidate_gallery_cache()
+                        for key in required_keys:
+                            if key in st.session_state:
+                                del st.session_state[key]
+                        st.rerun()
+                    else:
+                        st.error("❌ Could not delete the face.")
+            with cancel_col:
+                if st.button("Keep face", key="cancel_delete_info_face_button", width='stretch'):
+                    st.session_state.pop(confirm_delete_key, None)
+                    st.rerun()
+        else:
+            if st.button(
+                "Delete face",
+                key="delete_info_face_button",
+                width='stretch',
+                icon=":material/delete:",
+                help="Remove this face from the library. Use this for wrong detections or wrong matches.",
+            ):
+                st.session_state[confirm_delete_key] = True
+                st.rerun()
 
 
 def show_full_image_tab(image_path, face_location):
@@ -500,7 +544,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
     assignment_type = st.radio(
         "How would you like to assign the name?",
         ["Create a new person", "Select an existing person"],
-        key="tab_assignment_type",
+        key=f"tab_assignment_type_{face_id}",
         horizontal=True
     )
 
@@ -514,7 +558,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
         selected_person_display = st.selectbox(
             "Select a person:",
             options=list(person_options.keys()),
-            key="tab_selected_person"
+            key=f"tab_selected_person_{face_id}"
         )
 
         if selected_person_display and person_options[selected_person_display] is not None:
@@ -530,7 +574,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
             st.write(f"**Faces:** {selected_person['face_count']}")
 
             # Assign button
-            if st.button("✅ Assign this person", type="primary", width='stretch', key="tab_assign_existing"):
+            if st.button("✅ Assign this person", type="primary", width='stretch', key=f"tab_assign_existing_{face_id}"):
                 person_data = {
                     'first_name': selected_person['first_name'],
                     'middle_names': selected_person.get('middle_names', ''),
@@ -549,11 +593,12 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                 )
 
                 if result:
-                    st.success(f"Name assigned to {selected_person['full_name']}.")
-
                     invalidate_persons_cache()
                     invalidate_gallery_cache()
-                    st.balloons()
+                    st.session_state.face_info_notice = (
+                        f"Name assigned to {selected_person['full_name']}."
+                    )
+                    st.rerun()
                 else:
                     st.error("❌ Could not assign the name.")
 
@@ -564,14 +609,14 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
         col1, col2 = st.columns(2)
 
         with col1:
-            first_name = st.text_input("First name *", value=existing_data.get('first_name', ''), key="tab_first_name")
-            last_name = st.text_input("Last name *", value=existing_data.get('last_name', ''), key="tab_last_name")
+            first_name = st.text_input("First name *", value=existing_data.get('first_name', ''), key=f"tab_first_name_{face_id}")
+            last_name = st.text_input("Last name *", value=existing_data.get('last_name', ''), key=f"tab_last_name_{face_id}")
 
         with col2:
-            birth_date = st.text_input("Date of birth", value=existing_data.get('birth_date', ''), key="tab_birth_date")
-            birth_place = st.text_input("Place of birth", value=existing_data.get('birth_place', ''), key="tab_birth_place")
+            birth_date = st.text_input("Date of birth", value=existing_data.get('birth_date', ''), key=f"tab_birth_date_{face_id}")
+            birth_place = st.text_input("Place of birth", value=existing_data.get('birth_place', ''), key=f"tab_birth_place_{face_id}")
 
-        notes = st.text_area("Notes", value=existing_data.get('notes', ''), key="tab_notes", height=60)
+        notes = st.text_area("Notes", value=existing_data.get('notes', ''), key=f"tab_notes_{face_id}", height=60)
 
         # Preview full name
         if first_name or last_name:
@@ -580,7 +625,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
             st.success(f"**Full name:** {full_name}")
 
         # Save button
-        if st.button("💾 Save person", type="primary", width='stretch', key="tab_save_person"):
+        if st.button("💾 Save person", type="primary", width='stretch', key=f"tab_save_person_{face_id}"):
             if (first_name and first_name.strip()) or (last_name and last_name.strip()):
                 person_data = {
                     'first_name': (first_name or '').strip(),
@@ -603,11 +648,12 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                 )
 
                 if result:
-                    st.success(f"Person '{full_name}' created and assigned.")
-
                     invalidate_persons_cache()
                     invalidate_gallery_cache()
-                    st.balloons()
+                    st.session_state.face_info_notice = (
+                        f"Person '{full_name}' created and assigned."
+                    )
+                    st.rerun()
                 else:
                     st.error(
                         "Could not create the person. A record with the same name "
@@ -615,3 +661,20 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                     )
             else:
                     st.error("❌ Enter at least a first or last name.")
+
+    if existing_data.get('full_name'):
+        st.markdown("---")
+        if st.button(
+            "Remove name from this face",
+            key=f"tab_remove_name_{face_id}",
+            width='stretch',
+        ):
+            if st.session_state.vector_store.remove_person_name(
+                face_id, actor=authenticated_actor()
+            ):
+                invalidate_persons_cache()
+                invalidate_gallery_cache()
+                st.session_state.face_info_notice = "Name removed from this face."
+                st.rerun()
+            else:
+                st.error("❌ Could not remove the name.")

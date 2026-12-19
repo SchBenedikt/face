@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/face-search-local
+      url: https://pypi.org/p/smart-face-recognition
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -39,6 +39,45 @@ def display_face_from_metadata(metadata, show_metadata=True, compact=False):
             st.session_state.info_face_location = location_str
             st.rerun()
 
+        # Per-face removal for wrong detections or wrong matches.
+        confirm_key = f"gallery_delete_confirm_{face_id}"
+        if st.session_state.get(confirm_key):
+            st.warning("Delete this face from the library?")
+            confirm_col, cancel_col = st.columns(2)
+            with confirm_col:
+                if st.button(
+                    "Delete",
+                    key=f"gallery_delete_yes_{face_id}",
+                    type="primary",
+                    width='stretch',
+                ):
+                    if st.session_state.vector_store.delete_face(face_id):
+                        st.session_state.pop(confirm_key, None)
+                        st.session_state.persons_cache_dirty = True
+                        st.session_state.person_groups_cache = None
+                        if "gallery_page" in st.session_state:
+                            st.session_state.gallery_page = 0
+                        st.rerun()
+                    else:
+                        st.error("Could not delete the face.")
+            with cancel_col:
+                if st.button(
+                    "Cancel",
+                    key=f"gallery_delete_no_{face_id}",
+                    width='stretch',
+                ):
+                    st.session_state.pop(confirm_key, None)
+                    st.rerun()
+        else:
+            if st.button(
+                "🗑️ Delete",
+                key=f"gallery_delete_{face_id}",
+                width='stretch',
+                help="Remove this face from the library. Use this for wrong detections.",
+            ):
+                st.session_state[confirm_key] = True
+                st.rerun()
+
         if not show_metadata:
             return
 

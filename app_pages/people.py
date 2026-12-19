@@ -31,6 +31,8 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
     st.header("Review face groups", icon=":material/groups:")
     st.markdown(
         "Unlabeled faces are grouped based on their embeddings. "
+        "A face that matches no other unlabeled face is its own group of one, "
+        "so you can review and name it here too. "
         "Suggestions are assigned to a person only after you confirm them."
     )
 
@@ -116,13 +118,12 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
     col3.metric("Faces in groups", grouped_faces)
 
     if not groups:
-        st.info(
-            "No group with at least two faces was found. Lower the threshold or assign names from the gallery."
-        )
+        st.info("No face groups were found. Recalculate the groups or lower the threshold.")
         return
 
     st.caption(
-        f"{data.get('singletons', 0)} unassigned faces do not match a group and remain separate."
+        "Groups with one face contain a face that matches no other unassigned face. "
+        "You can assign a name to them like any other group."
     )
     st.markdown("---")
 
@@ -134,16 +135,27 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
 
     for index, group in enumerate(groups):
         group_key = group["face_ids"][0]
-        with st.expander(
-            f"Group {index + 1}: {group['size']} faces · "
-            f"mean similarity {group['mean_similarity']:.0%}",
-            expanded=index < 3,
-        ):
-            st.caption(
-                f"Similarity to group center: {group['min_similarity']:.0%}–"
-                f"{group['mean_similarity']:.0%} average. These are ranking scores, "
-                "not identity probabilities."
+        group_size = group["size"]
+        size_label = "1 face" if group_size == 1 else f"{group_size} faces"
+        if group_size == 1:
+            header = f"Group {index + 1}: {size_label} · single face"
+        else:
+            header = (
+                f"Group {index + 1}: {size_label} · "
+                f"mean similarity {group['mean_similarity']:.0%}"
             )
+        with st.expander(header, expanded=index < 3):
+            if group_size == 1:
+                st.caption(
+                    "Single face: no other unassigned face is similar enough to join "
+                    "this group. You can still assign a name."
+                )
+            else:
+                st.caption(
+                    f"Similarity to group center: {group['min_similarity']:.0%}–"
+                    f"{group['mean_similarity']:.0%} average. These are ranking scores, "
+                    "not identity probabilities."
+                )
             for row_start in range(0, len(group["faces"]), 6):
                 preview_columns = st.columns(min(6, len(group["faces"]) - row_start))
                 for face_index, face in enumerate(
@@ -202,11 +214,18 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                     "Last name", key=f"group_last_{group_key}"
                 )
 
-            st.warning(
-                f"Review all {group['size']} face crops and their source filenames. "
-                "Confirming assigns this person to every face in the group. "
-                "Similarity scores are not proof of identity."
-            )
+            if group_size == 1:
+                st.warning(
+                    "Review this face crop and its source filename. "
+                    "Confirming assigns this person to this face. "
+                    "Similarity scores are not proof of identity."
+                )
+            else:
+                st.warning(
+                    f"Review all {group_size} face crops and their source filenames. "
+                    "Confirming assigns this person to every face in the group. "
+                    "Similarity scores are not proof of identity."
+                )
             if st.button(
                 "Assign group",
                 key=f"assign_group_{group_key}",
