@@ -67,9 +67,22 @@ found, so small background faces are not hidden by foreground detections.
 
 Built-in profiles use conservative starting points: **Fast** keeps 0.65
 confidence and 30 px, **Balanced** uses 0.55 / 20 px, **Maximum Accuracy**
-uses 0.45 / 14 px. The experimental 0.20-0.35 confidence and 8-12 px range is
+uses 0.45 / 12 px. The experimental 0.20-0.35 confidence and 8-11 px range is
 available through **Custom** or the API but is **not** enabled by default:
 its false-positive rate has not been measured on real collections yet.
+
+For RetinaFace, the engine calls the local RetinaFace model directly with the
+policy confidence as threshold. DeepFace itself hard-codes a 0.9 threshold,
+which dropped smaller or blurrier faces before our policy was applied.
+
+### Adaptive passes and deduplication
+
+1. Original full-resolution pass (plus any configured scale factors).
+2. Overlapping tiled pass on large images, with boxes and landmarks mapped
+   back to original image coordinates.
+3. Selective upscale for small images (also when larger faces were already
+   found), including tiling of the upscaled view. `auto` uses 2x.
+4. Optional secondary detector (`on_miss` or `always`).
 
 ### Adaptive passes and deduplication
 

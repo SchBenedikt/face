@@ -113,6 +113,10 @@ class DetectionPolicy:
 
     @property
     def upscale_factor(self) -> float:
+        if self.upscale == "auto":
+            # Small images/group thumbnails need a real upscale pass so tiny
+            # faces become large enough for the detector.
+            return 2.0
         if self.upscale == "1.5":
             return 1.5
         if self.upscale == "2.0":
@@ -208,7 +212,7 @@ BALANCED_DETECTION_POLICY = DetectionPolicy(
 MAXIMUM_ACCURACY_DETECTION_POLICY = DetectionPolicy(
     profile="maximum_accuracy",
     min_confidence=0.45,
-    min_face_size=14,
+    min_face_size=12,
     detector_input_size=0,
     tile_size=768,
     tile_overlap=0.25,

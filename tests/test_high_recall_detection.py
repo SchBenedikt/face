@@ -120,6 +120,46 @@ def test_min_confidence_and_min_face_size_are_configurable_with_diagnostics(monk
     assert diagnostics["accepted"] == 1
 
 
+def test_upscale_also_runs_when_a_larger_face_was_already_found(monkeypatch):
+    engine = FaceRecognitionEngine()
+    engine.set_detection_policy(
+        DetectionPolicy.from_dict(
+            {
+                "profile": "custom",
+                "min_confidence": 0.40,
+                "min_face_size": 8,
+                "tiling": "off",
+                "min_tiled_image": 500,
+                "upscale": "auto",
+                "secondary_mode": "off",
+            }
+        )
+    )
+    image = np.zeros((100, 120, 3), dtype=np.uint8)
+
+    class FakeDeepFace:
+        @staticmethod
+        def extract_faces(**kwargs):
+            view = np.asarray(kwargs["img_path"])
+            if view.shape[:2] == (200, 240):
+                return [{
+                    "facial_area": {"x": 20, "y": 40, "w": 20, "h": 20},
+                    "confidence": 0.85,
+                    "face": _crop(),
+                }]
+            return [{
+                "facial_area": {"x": 80, "y": 40, "w": 10, "h": 10},
+                "confidence": 0.90,
+                "face": _crop(),
+            }]
+
+    monkeypatch.setattr(engine_module, "DeepFace", FakeDeepFace)
+    monkeypatch.setattr(engine_module, "face_recognition", None)
+    detections, diagnostics = engine.detect_faces_detailed(image)
+    assert len(detections) == 2
+    assert any(record["name"] == "upscaled" for record in diagnostics["passes"])
+
+
 def test_selective_upscale_recovers_small_image_faces_and_maps_coordinates(monkeypatch):
     engine = FaceRecognitionEngine()
     engine.set_detection_policy(

@@ -20,6 +20,7 @@ except Exception as _face_recognition_error:  # ImportError, OSError (missing dl
 else:
     _FACE_RECOGNITION_IMPORT_ERROR = None
 from deepface import DeepFace
+_DEEPFACE_CLASS = DeepFace
 from pathlib import Path
 from typing import List, Tuple, Dict, Optional, Any
 import logging
@@ -239,6 +240,7 @@ class FaceRecognitionEngine:
             tiling=self.tiled_detection
         )
         self.scrfd_model_path = getattr(config, "SCRFD_MODEL_PATH", None) or None
+        self._retinaface_model = None
         self.last_detection_diagnostics: Dict[str, Any] = {}
         self.model_cache = {}  # Cache for model loading
         self._aligned_face_crops = OrderedDict()
@@ -480,9 +482,22 @@ class FaceRecognitionEngine:
                             if item.source_pass == "tiled"
                         )
 
-            # 3) Selective upscale for small images that still have no face.
-            if (
+            # 3) Selective upscale for small images. This also runs for small
+            # group photos that already have a large face, when at least one
+            # accepted face is still small relative to the image.
+            smallest_face = min(
+                (
+                    min(item.location[1] - item.location[3], item.location[2] - item.location[0])
+                    for item in candidates
+                ),
+                default=0,
+            )
+            needs_upscale = (
                 not candidates
+                or smallest_face <= max(12, int(0.15 * min(height, width)))
+            )
+            if (
+                needs_upscale
                 and budget_left()
                 and active.upscale != "off"
                 and active.upscale_factor > 0
@@ -503,6 +518,45 @@ class FaceRecognitionEngine:
                             pass_record=record,
                         )
                     )
+                    # Tile the upscaled view too, so tiny faces get the
+                    # detector's full resolution.
+                    if (
+                        active.tiling != "off"
+                        and budget_left()
+                        and max(new_h, new_w) > int(active.tile_size)
+                    ):
+                        tile_size = min(
+                            int(active.tile_size),
+                            max(TILED_DETECTION_MIN_TILE, max(new_h, new_w) // 2),
+                        )
+                        overlap = max(32, int(tile_size * float(active.tile_overlap)))
+                        up_x_ranges = _tile_ranges(new_w, tile_size, overlap)
+                        up_y_ranges = _tile_ranges(new_h, tile_size, overlap)
+                        up_tiles_run = 0
+                        for top, bottom in up_y_ranges:
+                            for left, right in up_x_ranges:
+                                if not budget_left():
+                                    break
+                                tile = upscaled[top:bottom, left:right]
+                                if tile.size == 0:
+                                    continue
+                                up_tiles_run += 1
+                                candidates.extend(
+                                    run_view(
+                                        tile,
+                                        offset=(
+                                            int(round(top / factor)),
+                                            int(round(left / factor)),
+                                        ),
+                                        scale=factor,
+                                        pass_name="upscaled_tiles",
+                                        pass_record=None,
+                                    )
+                                )
+                            if diagnostics["budget_exhausted"]:
+                                break
+                        diagnostics["tiles"] += up_tiles_run
+                        record["upscaled_tiles_run"] = up_tiles_run
 
             # 4) Optional selective second detector (for example SCRFD when
             # RetinaFace found nothing, or always for an explicit ensemble).
@@ -781,18 +835,27 @@ class FaceRecognitionEngine:
         for backend in backends:
             if backend not in attempted:
                 attempted.append(backend)
-            try:
-                detections = extract_faces(
-                    img_path=detector_image,
-                    detector_backend=backend,
-                    enforce_detection=False,
-                    align=True,
-                    color_face="rgb",
-                    normalize_face=False,
+            detections = None
+            # DeepFace hard-codes the RetinaFace threshold at 0.9. Call the
+            # local RetinaFace model directly so the policy's lower confidence
+            # threshold can find small or blurry faces as well.
+            if backend == "retinaface" and DeepFace is _DEEPFACE_CLASS:
+                detections = self._run_direct_retinaface(
+                    detector_image, policy.min_confidence, view_rgb=view_rgb
                 )
-            except Exception as exc:  # noqa: BLE001 - try the next available backend
-                logger.debug("DeepFace/%s face detection failed: %s", backend, exc)
-                continue
+            if detections is None:
+                try:
+                    detections = extract_faces(
+                        img_path=detector_image,
+                        detector_backend=backend,
+                        enforce_detection=False,
+                        align=True,
+                        color_face="rgb",
+                        normalize_face=False,
+                    )
+                except Exception as exc:  # noqa: BLE001 - try the next available backend
+                    logger.debug("DeepFace/%s face detection failed: %s", backend, exc)
+                    continue
             diagnostics["candidates_raw"] += len(detections or [])
             accepted: List[FaceDetection] = []
             height, width = image_shape
@@ -853,6 +916,62 @@ class FaceRecognitionEngine:
                 if not treat_all:
                     return collected
         return collected
+
+    def _run_direct_retinaface(
+        self,
+        detector_image: np.ndarray,
+        threshold: float,
+        view_rgb: Optional[np.ndarray] = None,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Run RetinaFace with a configurable threshold (DeepFace uses 0.9)."""
+        try:
+            from retinaface import RetinaFace as retinaface_api
+        except Exception:  # noqa: BLE001 - fall back to DeepFace wrapper
+            return None
+        try:
+            if self._retinaface_model is None:
+                self._retinaface_model = retinaface_api.build_model()
+            raw = retinaface_api.detect_faces(
+                detector_image,
+                model=self._retinaface_model,
+                threshold=float(threshold),
+                allow_upscaling=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to DeepFace wrapper
+            logger.debug("Direct RetinaFace detection failed: %s", exc)
+            return None
+        results: List[Dict[str, Any]] = []
+        for item in (raw or {}).values():
+            try:
+                area = item.get("facial_area") or []
+                x1, y1, x2, y2 = (int(value) for value in area[:4])
+                score = float(item.get("score") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if x2 <= x1 or y2 <= y1:
+                continue
+            landmarks_raw = item.get("landmarks") or {}
+            landmarks: Dict[str, Tuple[float, float]] = {}
+            points: List[Tuple[float, float]] = []
+            for key, value in landmarks_raw.items():
+                try:
+                    px, py = float(value[0]), float(value[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                landmarks[key] = (px, py)
+                points.append((px, py))
+            face_crop = None
+            if view_rgb is not None and len(points) >= 5:
+                face_crop = align_crop_with_landmarks(view_rgb, points, 112)
+            results.append(
+                {
+                    "facial_area": {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1},
+                    "confidence": score,
+                    "landmarks": landmarks or None,
+                    "face": face_crop,
+                }
+            )
+        return results
 
     def _map_deepface_landmarks(
         self,
