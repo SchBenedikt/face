@@ -65,6 +65,13 @@ required); afterwards everything runs locally.
 3. Under **People** you manage names; duplicate names with identical
    further details are prevented, namesakes with different details stay
    separate.
+4. **Teach the grouping**: in **Review groups**, mark groups as
+   **Same person** or **Not the same people** (or a single face as
+   **Not this person**). The app learns locally from this feedback: faces
+   you confirmed as the same person stay together, faces you marked as
+   different people never share a group or a person suggestion again. The
+   latest decision for a pair wins. **Reset learned feedback** removes the
+   learned rules (`data/identity_feedback.json`).
 
 ## 5. Library, duplicates, backups
 

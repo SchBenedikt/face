@@ -8,6 +8,7 @@ import streamlit as st
 
 from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
 from face_core.duplicate_detector import duplicate_detector
+from face_core.identity_feedback import FEEDBACK_FILENAME
 from face_core.privacy_data import delete_local_biometric_data
 from face_core.settings_store import (
     active_embedding_model,
@@ -373,6 +374,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     metadata_stores=(duplicate_detector,),
                     auxiliary_files=(
                         Path(__file__).resolve().parent / "duplicates.db",
+                        DATA_DIR / FEEDBACK_FILENAME,
                     ),
                 )
                 invalidate_persons_cache()

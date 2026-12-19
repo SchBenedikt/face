@@ -36,6 +36,32 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         "Suggestions are assigned to a person only after you confirm them."
     )
 
+    feedback = st.session_state.vector_store.get_identity_feedback()
+    same_count = len(feedback.get("same", []))
+    different_count = len(feedback.get("different", []))
+    feedback_col, reset_col = st.columns([4, 1])
+    with feedback_col:
+        if same_count or different_count:
+            st.caption(
+                f"Learned identity feedback: {same_count} same-person pair(s), "
+                f"{different_count} different-people pair(s). Grouping follows your feedback."
+            )
+        else:
+            st.caption(
+                "Teach the system: mark a group as 'Same person' or mark faces as "
+                "'Not the same person'. Grouping remembers your feedback."
+            )
+    with reset_col:
+        if (same_count or different_count) and st.button(
+            "Reset learned feedback", key="reset_identity_feedback"
+        ):
+            st.session_state.vector_store.clear_identity_feedback()
+            st.session_state.person_groups_cache = None
+            st.session_state.person_groups_notice = (
+                "Cleared all learned identity feedback."
+            )
+            st.rerun()
+
     notice = st.session_state.pop("person_groups_notice", None)
     if notice:
         st.success(notice)
@@ -225,6 +251,33 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                             f"{face.get('face_id', '')} · group-center similarity "
                             f"{face.get('group_similarity', 0):.0%}"
                         )
+                        current_face_id = face.get("face_id", "")
+                        if group_size > 1:
+                            other_face_ids = [
+                                member_id for member_id in group["face_ids"]
+                                if member_id != current_face_id
+                            ]
+                            if st.button(
+                                "Not this person",
+                                key=f"group_face_different_{group_key}_{current_face_id}",
+                                help=(
+                                    "This face shows a different person than the other "
+                                    "faces in this group."
+                                ),
+                            ):
+                                st.session_state.vector_store.record_identity_feedback(
+                                    "different",
+                                    [current_face_id],
+                                    other_face_ids=other_face_ids,
+                                    source="review_groups",
+                                    actor=authenticated_actor(),
+                                )
+                                st.session_state.person_groups_cache = None
+                                st.session_state.person_groups_notice = (
+                                    "Learned: this face is not the same person as "
+                                    "the other faces in the group. Groups updated."
+                                )
+                                st.rerun()
 
             suggestion = group.get("suggested_person")
             if suggestion:
@@ -232,6 +285,43 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                     f"Closest existing person: **{suggestion['full_name']}** "
                     f"({suggestion['similarity']:.0%}). Not assigned yet."
                 )
+
+            if group_size > 1:
+                same_col, different_col = st.columns(2)
+                if same_col.button(
+                    "Same person",
+                    key=f"group_same_person_{group_key}",
+                    help="Keep these faces together in future grouping.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "same",
+                        group["face_ids"],
+                        source="review_groups",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        f"Learned: these {group_size} faces belong to the same person. "
+                        "Groups updated."
+                    )
+                    st.rerun()
+                if different_col.button(
+                    "Not the same people",
+                    key=f"group_not_same_{group_key}",
+                    help="None of these faces belong to the same person.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "different",
+                        group["face_ids"],
+                        source="review_groups",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        f"Learned: these {group_size} faces are not the same person. "
+                        "Groups updated."
+                    )
+                    st.rerun()
 
             default_choice = 0
             if suggestion:

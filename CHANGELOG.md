@@ -4,6 +4,17 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Learn from identity feedback:** in **Review groups**, mark groups as
+  "Same person" or "Not the same people" (or a face as "Not this person").
+  Feedback is stored locally in `data/identity_feedback.json` and applied to
+  later grouping: confirmed same-person faces stay together even below the
+  threshold, confirmed different people never share a group or person
+  suggestion. The latest decision for a pair wins; feedback can be reset.
+
 ## [1.4.0] – 2026-12-19
 
 ### Added
