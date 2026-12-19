@@ -67,27 +67,27 @@ overwritten or deleted.
 ### Linux / macOS
 
 ```bash
-./setup.sh            # setup
-./start.sh            # start (sets everything up automatically on first run)
-./doctor.sh           # optional: system check with plain-language messages
+./scripts/setup.sh            # setup
+./scripts/start.sh            # start (sets everything up automatically on first run)
+./scripts/doctor.sh           # optional: system check with plain-language messages
 ```
 
-Variants: `./setup.sh --dev` (additionally pytest for developers),
-`./setup.sh --no-browser` (do not install Chromium for the web import –
+Variants: `./scripts/setup.sh --dev` (additionally pytest for developers),
+`./scripts/setup.sh --no-browser` (do not install Chromium for the web import –
 faster/smaller; some websites then cannot use the browser).
 
 ### Windows
 
-Double-click `setup.bat`, then double-click `start.bat` – or in PowerShell:
+Double-click `scripts\setup.bat`, then double-click `scripts\start.bat` – or in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\setup.ps1
-powershell -ExecutionPolicy Bypass -File .\start.ps1
-.\doctor.ps1          # optional: system check
+powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1
+.\scripts\doctor.ps1          # optional: system check
 ```
 
 Tick “Add python.exe to PATH” during the Python installation.
-PowerShell alternative without the execution-policy workaround: `setup.bat`.
+PowerShell alternative without the execution-policy workaround: `scripts\setup.bat`.
 
 ### What the setup does (and does not do)
 
@@ -125,12 +125,12 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md): `python3.12 -m venv .venv`,
 | --- | --- |
 | “No supported Python found” | Install Python **3.11 or 3.12** from python.org (3.13/3.14 are not supported yet) and run setup again. |
 | “Existing .venv uses Python X” | Rename or delete `.venv` and run setup again. `data/` (your images/index) is untouched. |
-| Port 8501 already in use | Is the app already running? Then open http://127.0.0.1:8501 in the browser. Otherwise: `./start.sh --port 8502` (Windows: `start.bat --port 8502`). |
-| `doctor.sh` shows FAIL / missing packages | Run setup again (`./setup.sh`); afterwards check with `./doctor.sh --imports`. |
-| Web import does not work / Chromium error | Run `./setup.sh` without `--no-browser`, or manually: `.venv/bin/python -m playwright install chromium` (Windows: `.venv\Scripts\python -m playwright install chromium`). The app runs without Chromium too; some websites need it. |
+| Port 8501 already in use | Is the app already running? Then open http://127.0.0.1:8501 in the browser. Otherwise: `./scripts/start.sh --port 8502` (Windows: `scripts\start.bat --port 8502`). |
+| `doctor.sh` shows FAIL / missing packages | Run setup again (`./scripts/setup.sh`); afterwards check with `./scripts/doctor.sh --imports`. |
+| Web import does not work / Chromium error | Run `./scripts/setup.sh` without `--no-browser`, or manually: `.venv/bin/python -m playwright install chromium` (Windows: `.venv\Scripts\python -m playwright install chromium`). The app runs without Chromium too; some websites need it. |
 | Docker does not build / no network | Start Docker Desktop or check the internet connection; run `docker compose up --build` again. |
-| “Database unavailable” / index errors | Run `./doctor.sh`, check write permissions of the data folder; rebuild the index if needed via **Batch processing** in the app (see user guide). |
+| “Database unavailable” / index errors | Run `./scripts/doctor.sh`, check write permissions of the data folder; rebuild the index if needed via **Batch processing** in the app (see user guide). |
 | App starts, search is empty | No images indexed yet: **Import images** → processing → **Face search**. Or seed demo data: `python scripts/demo_data.py`. |
 
 Still stuck? [Open an issue](https://github.com/SchBenedikt/face/issues) –
-please attach the output of `./doctor.sh` (without private data).
+please attach the output of `./scripts/doctor.sh` (without private data).

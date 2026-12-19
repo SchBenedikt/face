@@ -4,7 +4,7 @@ This module no longer selects a different detector or embedding model. Batch
 indexing must use the same configured embedding pipeline as interactive search
 so vectors remain comparable across both paths.
 """
-from config import (
+from face_core.config import (
     DATA_DIR,
     EMBEDDINGS_DIR,
     IMAGES_DIR,
@@ -13,7 +13,7 @@ from config import (
     COLLECTION_NAME,
     FACE_EMBEDDING_MODEL,
 )
-from utils import IMAGE_EXTENSIONS
+from face_core.utils import IMAGE_EXTENSIONS
 
 # A modest batch size limits memory use without changing recognition quality.
 BATCH_SIZE = 10

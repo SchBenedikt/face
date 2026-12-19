@@ -25,7 +25,7 @@ def _run_config_with_dotenv_shim(tmp_path: Path, shim_source: str) -> subprocess
     ).rstrip(os.pathsep)
     env["PYTHONNOUSERSITE"] = "1"
 
-    script = "import config; print(config.DATA_DIR); print(config.VECTOR_DB_PATH)"
+    script = "import face_core.config as config; print(config.DATA_DIR); print(config.VECTOR_DB_PATH)"
     return subprocess.run(
         [sys.executable, "-c", script],
         cwd=PROJECT_ROOT,

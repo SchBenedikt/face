@@ -4,8 +4,8 @@ import numpy as np
 from PIL import Image
 from pathlib import Path
 
-from duplicate_backup import create_duplicate_backup, restore_duplicate_backup
-from vector_store import FaceVectorStore
+from face_core.duplicate_backup import create_duplicate_backup, restore_duplicate_backup
+from face_core.vector_store import FaceVectorStore
 
 
 def test_duplicate_cleanup_backup_restores_faces_and_image(tmp_path):

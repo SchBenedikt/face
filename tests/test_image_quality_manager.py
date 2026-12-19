@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from image_quality_manager import ImageQualityManager
+from face_core.image_quality_manager import ImageQualityManager
 
 
 def test_quality_manager_ignores_filename_similarity_without_equal_bytes(tmp_path):

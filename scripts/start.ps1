@@ -1,8 +1,8 @@
 # Face Search – start on Windows (PowerShell, sets up automatically on first run).
-# Usage:  powershell -ExecutionPolicy Bypass -File .\start.ps1 [--port 8501]
-#         or from an existing PowerShell session:  .\start.ps1   – stop with Ctrl+C
+# Usage:  powershell -ExecutionPolicy Bypass -File .\scripts\start.ps1 [--port 8501]
+#         or from an existing PowerShell session:  .\scripts\start.ps1   – stop with Ctrl+C
 $ErrorActionPreference = "Continue"
-Set-Location -LiteralPath $PSScriptRoot
+Set-Location -LiteralPath (Join-Path $PSScriptRoot "..")
 
 $python = Get-Command py -ErrorAction SilentlyContinue
 $pythonArgs = @("-3")
@@ -15,5 +15,5 @@ if (-not $python) {
     exit 1
 }
 
-& $python.Source @pythonArgs (Join-Path $PSScriptRoot "scripts\bootstrap.py") start @args
+& $python.Source @pythonArgs (Join-Path $PSScriptRoot "bootstrap.py") start @args
 exit $LASTEXITCODE

@@ -52,8 +52,8 @@ docker compose up --build
 **Option B – setup script (automatic, no Docker):**
 
 ```bash
-# Linux / macOS – on Windows use setup.bat/start.bat or setup.ps1/start.ps1
-./setup.sh && ./start.sh
+# Linux / macOS – on Windows use scripts\setup.bat/start.bat or scripts\setup.ps1/start.ps1
+./scripts/setup.sh && ./scripts/start.sh
 ```
 
 Then open **http://127.0.0.1:8501** in your browser.
@@ -65,7 +65,7 @@ photos via **Import images**, wait for processing, then search them under
 [User guide](docs/USER-GUIDE.md) ·
 All installation options & troubleshooting: [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
-> System check at any time: `./doctor.sh` (Windows: `doctor.bat`) – verifies
+> System check at any time: `./scripts/doctor.sh` (Windows: `scripts\doctor.bat`) – verifies
 > the Python version, environment and data folders and explains problems in
 > plain language.
 
@@ -75,7 +75,7 @@ No photos at hand? Seed clearly synthetic demo portraits and explore the UI:
 
 ```bash
 python scripts/demo_data.py     # Windows: .venv\Scripts\python scripts\demo_data.py
-./start.sh
+./scripts/start.sh
 ```
 
 This writes demo images into `data/images/demo-portraits/` and indexes them
@@ -172,17 +172,17 @@ Works without any configuration. The most important switches live in `.env`
 | `FACE_FORCE_CPU` | off | `1` = CPU only instead of a GPU backend |
 | `FACE_ALLOWED_EMAILS` / `FACE_AUTH_REQUIRED` | off/empty | Login requirement for servers (see above) |
 
-All variables, thresholds and port changes (`./start.sh --port 8502`):
+All variables, thresholds and port changes (`./scripts/start.sh --port 8502`):
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## 🧑‍💻 For developers
 
 ```bash
-./setup.sh --dev      # .venv + runtime and test dependencies
+./scripts/setup.sh --dev      # .venv + runtime and test dependencies
 make test             # regression suite (tests/)
 make check            # artifact guard (no private/generated files in Git)
 make demo             # seed synthetic demo data (see above)
-make run              # start the app (or ./start.sh)
+make run              # start the app (or ./scripts/start.sh)
 ```
 
 Or `pip install -e ".[dev]"` (see `pyproject.toml`). CI runs on Python 3.11

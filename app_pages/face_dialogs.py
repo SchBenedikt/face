@@ -6,7 +6,7 @@ import cv2
 import streamlit as st
 
 from app_pages.facial_analysis import show_analysis_tab
-from utils import create_thumbnail, load_and_preprocess_image
+from face_core.utils import create_thumbnail, load_and_preprocess_image
 
 
 @st.dialog("Assign a name", width="large")

@@ -4,6 +4,47 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] – 2026-12-19
+
+### Added
+
+- **Nextcloud and developer integration:** `docs/SERVICE.md` now describes how
+  Nextcloud apps and other products can use the REST service or the Python
+  library, with a ready-to-adapt PHP client in
+  `examples/nextcloud_face_client.php` (health, indexing, search, face groups,
+  persons, name assignment). The Immich-compatible `/predict` and `/ping`
+  endpoints remain available for apps that speak the Immich ML contract.
+- **Regression tests for the UI and installation:** new tests click through
+  every page in the app, run the web-import action with a fake crawler, check
+  the setup launchers, `scripts/bootstrap.py` CLI and `face_core` imports.
+
+### Changed
+
+- **Repository layout:** library modules moved from the repository root into
+  the `face_core/` package; the platform launchers (`setup.*`, `start.*`,
+  `doctor.*`) moved into `scripts/`. The root keeps only the `app.py` entry
+  point plus project files. Imports, packaging metadata, docs and tests were
+  updated; documented launcher commands are now `./scripts/setup.sh`,
+  `./scripts/start.sh` and `./scripts/doctor.sh` (Windows: `scripts\setup.bat`,
+  `scripts\start.ps1`, ...).
+- Documentation updated for the new layout and integration paths
+  (`docs/PROJECT-STRUCTURE.md`, `docs/ARCHITECTURE.md`, `docs/SERVICE.md`,
+  `docs/repository-hygiene.md`).
+
+### Fixed
+
+- **Web import "Start Scraping" crashed** with
+  `TypeError: scrape_websites() missing 2 required positional arguments:
+  'run_coroutine' and 'process_existing_images'`. The page now passes both
+  helpers to the action.
+
+### Maintenance
+
+- Closed the long-standing open issues: scoring is cosine-only with ranking
+  disclaimers and LFW/CFP evaluation (#19), and the current tree is free of
+  generated artifacts with a CI guard plus documented history-rewrite steps
+  (#31).
+
 ## [1.2.1] – 2026-12-19
 
 ### Fixed
@@ -212,6 +253,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.3.0]: https://github.com/SchBenedikt/face/releases/tag/v1.3.0
 [1.2.1]: https://github.com/SchBenedikt/face/releases/tag/v1.2.1
 [1.2.0]: https://github.com/SchBenedikt/face/releases/tag/v1.2.0
 [1.1.1]: https://github.com/SchBenedikt/face/releases/tag/v1.1.1

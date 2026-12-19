@@ -18,9 +18,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from face_recognition_engine import FaceRecognitionEngine, build_face_id
-from vector_store import FaceVectorStore
-from settings_store import active_embedding_pipeline_version
+from face_core.face_recognition_engine import FaceRecognitionEngine, build_face_id
+from face_core.vector_store import FaceVectorStore
+from face_core.settings_store import active_embedding_pipeline_version
 
 EMBEDDING_PIPELINE_VERSION = active_embedding_pipeline_version()
 

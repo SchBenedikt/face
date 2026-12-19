@@ -9,7 +9,7 @@ from typing import Tuple, Optional, Dict, Any
 import logging
 from pathlib import Path
 
-from similarity import normalise_embedding
+from face_core.similarity import normalise_embedding
 
 logger = logging.getLogger(__name__)
 

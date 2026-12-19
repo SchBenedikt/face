@@ -9,7 +9,7 @@ import urllib.robotparser
 
 import pytest
 
-from scraper_safety import HostRequestBudget, approved_public_url
+from face_core.scraper_safety import HostRequestBudget, approved_public_url
 
 
 def _resolver(addresses):
@@ -68,15 +68,15 @@ def test_credentials_nonstandard_ports_and_mixed_dns_answers_are_rejected():
 
 
 def test_crawler_applies_robots_disallow_rules(monkeypatch):
-    from old_image_scraper import AdvancedImageScraper
+    from face_core.old_image_scraper import AdvancedImageScraper
 
     def allow_public(url, hosts):
         assert hosts == {"example.test"}
         return True, ""
 
-    monkeypatch.setattr("old_image_scraper.approved_public_url", allow_public)
+    monkeypatch.setattr("face_core.old_image_scraper.approved_public_url", allow_public)
     monkeypatch.setattr(
-        "old_image_scraper.public_addresses_for_host",
+        "face_core.old_image_scraper.public_addresses_for_host",
         lambda host, port: ["93.184.216.34"],
     )
     scraper = AdvancedImageScraper()
@@ -94,7 +94,7 @@ def test_crawler_applies_robots_disallow_rules(monkeypatch):
 
 
 def test_http_connector_resolves_only_the_pinned_approved_address():
-    from old_image_scraper import _PinnedHostResolver
+    from face_core.old_image_scraper import _PinnedHostResolver
 
     resolver = _PinnedHostResolver("example.test", "93.184.216.34")
     result = asyncio.run(resolver.resolve("example.test", 443))
@@ -154,7 +154,7 @@ def test_cancelled_budget_wait_does_not_consume_another_request():
 
 
 def test_directory_discovery_is_disabled():
-    from old_image_scraper import AdvancedImageScraper
+    from face_core.old_image_scraper import AdvancedImageScraper
 
     scraper = AdvancedImageScraper()
     assert asyncio.run(scraper.find_images_from_directories("https://example.test")) == []
@@ -162,7 +162,7 @@ def test_directory_discovery_is_disabled():
 
 
 def test_multiple_urls_share_one_host_image_budget(monkeypatch):
-    import old_image_scraper as module
+    import face_core.old_image_scraper as module
 
     async def no_wait(_duration):
         return None
@@ -191,7 +191,7 @@ def test_multiple_urls_share_one_host_image_budget(monkeypatch):
 
 
 def test_scraper_entry_points_require_authorization_confirmation():
-    from old_image_scraper import AdvancedImageScraper
+    from face_core.old_image_scraper import AdvancedImageScraper
 
     scraper = AdvancedImageScraper()
     results = asyncio.run(scraper.scrape_multiple_websites(
@@ -211,8 +211,8 @@ def test_scraper_entry_points_require_authorization_confirmation():
 
 
 def test_image_download_retries_with_backoff_and_disables_redirects(tmp_path, monkeypatch):
-    import old_image_scraper as module
-    from image_provenance import read_image_provenance
+    import face_core.old_image_scraper as module
+    from face_core.image_provenance import read_image_provenance
 
     async def allowed(_url, *, check_robots=True):
         return True, ""
@@ -269,7 +269,7 @@ def test_image_download_retries_with_backoff_and_disables_redirects(tmp_path, mo
 
 
 def test_cancelling_crawler_closes_browser(monkeypatch, tmp_path):
-    from old_image_scraper import AdvancedImageScraper
+    from face_core.old_image_scraper import AdvancedImageScraper
 
     class Browser:
         closed = False
@@ -292,7 +292,7 @@ def test_cancelling_crawler_closes_browser(monkeypatch, tmp_path):
             started.set()
             await asyncio.Event().wait()
 
-        monkeypatch.setattr("old_image_scraper.SCRAPED_DIR", tmp_path / "scraped")
+        monkeypatch.setattr("face_core.old_image_scraper.SCRAPED_DIR", tmp_path / "scraped")
         monkeypatch.setattr(scraper, "_set_approved_host_and_robots", approved)
         monkeypatch.setattr(scraper, "setup_browser", setup)
         monkeypatch.setattr(scraper, "discover_all_pages", discover)

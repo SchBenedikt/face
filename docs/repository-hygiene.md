@@ -30,9 +30,9 @@ new directory before launching the app:
 python -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python setup_env.py
+python face_core/setup_env.py
 export FACE_DATA_DIR="$(mktemp -d)"
-python -c 'from config import VECTOR_DB_PATH, COLLECTION_NAME; from vector_store import FaceVectorStore; store = FaceVectorStore(); stats = store.get_collection_stats(); print("Initialized {} at {}; faces={}".format(COLLECTION_NAME, VECTOR_DB_PATH, stats["total_faces"]))'
+python -c 'from face_core.config import VECTOR_DB_PATH, COLLECTION_NAME; from face_core.vector_store import FaceVectorStore; store = FaceVectorStore(); stats = store.get_collection_stats(); print("Initialized {} at {}; faces={}".format(COLLECTION_NAME, VECTOR_DB_PATH, stats["total_faces"]))'
 streamlit run app.py
 ```
 

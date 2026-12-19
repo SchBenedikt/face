@@ -324,10 +324,10 @@ class ImageQualityManager:
             if dry_run:
                 continue
             try:
-                from config import DATA_DIR
-                from duplicate_backup import create_duplicate_backup
-                from duplicate_detector import delete_duplicate_files
-                from vector_store import FaceVectorStore
+                from face_core.config import DATA_DIR
+                from face_core.duplicate_backup import create_duplicate_backup
+                from face_core.duplicate_detector import delete_duplicate_files
+                from face_core.vector_store import FaceVectorStore
 
                 if vector_store is None:
                     vector_store = FaceVectorStore()
@@ -532,7 +532,7 @@ if __name__ == "__main__":
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
 
-    from config import IMAGES_DIR
+    from face_core.config import IMAGES_DIR
 
     parser = argparse.ArgumentParser(
         description="Report or safely remove byte-identical image files."

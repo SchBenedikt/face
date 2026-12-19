@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from duplicate_detector import delete_duplicate_files
+from face_core.duplicate_detector import delete_duplicate_files
 
 
 def test_deletes_every_file_except_the_kept_one(tmp_path):
@@ -85,7 +85,7 @@ def test_partial_unlink_failure_restores_files_already_removed(tmp_path, monkeyp
 
 
 def test_failed_rollback_reports_only_files_still_missing(tmp_path, monkeypatch):
-    import duplicate_detector as module
+    import face_core.duplicate_detector as module
 
     keep, first, second = [tmp_path / name for name in ("a.jpg", "b.jpg", "c.jpg")]
     for path in (keep, first, second):

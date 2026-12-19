@@ -2,7 +2,7 @@
 Face Recognition Search Application - Streamlit Frontend
 """
 # Set up environment before importing other modules to prevent threading issues
-from setup_env import setup_environment
+from face_core.setup_env import setup_environment
 setup_environment()
 
 import warnings
@@ -20,7 +20,7 @@ from typing import List, Dict, Any
 import logging
 import tempfile
 from datetime import datetime
-from access_control import (
+from face_core.access_control import (
     access_decision,
     allowed_email_addresses,
     shared_auth_required,
@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 import_errors = {}
 
 try:
-    from face_recognition_engine import FaceRecognitionEngine
+    from face_core.face_recognition_engine import FaceRecognitionEngine
 except Exception as exc:  # noqa: BLE001 - surface any import-time failure to the UI
     FaceRecognitionEngine = None
     import_errors["Face recognition (face-recognition, deepface)"] = (
@@ -41,14 +41,14 @@ except Exception as exc:  # noqa: BLE001 - surface any import-time failure to th
     )
 
 try:
-    from vector_store import FaceVectorStore, get_shared_vector_store
+    from face_core.vector_store import FaceVectorStore, get_shared_vector_store
 except Exception as exc:  # noqa: BLE001
     FaceVectorStore = None
     get_shared_vector_store = None
     import_errors["Vector database (chromadb)"] = ("pip install chromadb", exc)
 
 try:
-    from old_image_scraper import AdvancedImageScraper, advanced_scraper
+    from face_core.old_image_scraper import AdvancedImageScraper, advanced_scraper
 except Exception as exc:  # noqa: BLE001
     AdvancedImageScraper = None
     advanced_scraper = None
@@ -56,13 +56,13 @@ except Exception as exc:  # noqa: BLE001
         "pip install aiohttp playwright beautifulsoup4", exc
     )
 
-from portable_export import create_face_export
-from image_provenance import read_image_provenance
-from utils import (
+from face_core.portable_export import create_face_export
+from face_core.image_provenance import read_image_provenance
+from face_core.utils import (
     IMAGE_EXTENSIONS
 )
-from async_utils import run_coroutine
-from config import (
+from face_core.async_utils import run_coroutine
+from face_core.config import (
     PAGE_TITLE, PAGE_ICON, LAYOUT,
     DATA_DIR, IMAGES_DIR, SCRAPED_DIR
 )

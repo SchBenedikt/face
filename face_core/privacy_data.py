@@ -157,7 +157,7 @@ def delete_local_biometric_data(
     finally:
         # Clear in-memory copies even when one filesystem removal fails.
         try:
-            from ui_cache import clear_thumbnail_cache
+            from face_core.ui_cache import clear_thumbnail_cache
 
             clear_thumbnail_cache()
         except Exception as exc:  # noqa: BLE001

@@ -170,7 +170,7 @@ def test_search_results_render(seeded_data):
     """Feed real search results (real ChromaDB query) into the render path."""
     import numpy as np
 
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     source = np.asarray(seeded_data["embeddings"][0], dtype=np.float32)
@@ -244,7 +244,7 @@ def test_run_coroutine_cancels_pending_tasks():
     """Closing the loop while Playwright's transport task is pending must not happen."""
     import asyncio
 
-    from async_utils import run_coroutine
+    from face_core.async_utils import run_coroutine
 
     state = {}
 
@@ -292,7 +292,7 @@ def test_web_import_requires_explicit_authorization(seeded_data):
 def test_uploaded_image_uses_safe_data_path_without_shared_tmp_file(seeded_data):
     from io import BytesIO
 
-    from config import IMAGES_DIR
+    from face_core.config import IMAGES_DIR
 
     buffer = BytesIO()
     Image.new("RGB", (640, 480), (120, 80, 40)).save(buffer, format="JPEG")
@@ -306,7 +306,7 @@ def test_uploaded_image_uses_safe_data_path_without_shared_tmp_file(seeded_data)
     imported_path = IMAGES_DIR / "portrait.jpg"
     assert imported_path.is_file()
     assert not Path("/tmp/uploaded_0_../portrait.jpg").exists()
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
     FaceVectorStore().delete_faces_by_image_path(str(imported_path))
     imported_path.unlink(missing_ok=True)
 
@@ -318,8 +318,8 @@ def duplicate_pair(seeded_data):
 
     import numpy as np
 
-    from config import DATA_DIR, IMAGES_DIR
-    from vector_store import FaceVectorStore
+    from face_core.config import DATA_DIR, IMAGES_DIR
+    from face_core.vector_store import FaceVectorStore
 
     source = sorted(IMAGES_DIR.glob("person_*.jpg"))[0]
     copy = IMAGES_DIR / "person_0_kopie.jpg"
@@ -351,7 +351,7 @@ def duplicate_pair(seeded_data):
 
 def test_duplicate_manager_deletes_copy_and_reconciles_database_rows(duplicate_pair, monkeypatch):
     source, copy, store = duplicate_pair
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     # Simulate a failed direct deletion; the reconciliation pass must remove
     # stale vectors for files that were actually deleted from disk.
@@ -382,7 +382,7 @@ def test_duplicate_manager_deletes_copy_and_reconciles_database_rows(duplicate_p
 
 @pytest.fixture
 def isolated_settings_file():
-    from settings_store import settings_path
+    from face_core.settings_store import settings_path
 
     path = settings_path()
     backup = path.read_bytes() if path.exists() else None
@@ -406,7 +406,7 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
     _assert_no_exception(at)
 
     assert any("Settings saved" in str(message.value) for message in at.success)
-    from settings_store import load_settings
+    from face_core.settings_store import load_settings
 
     assert load_settings() == {
         "embedding_model": "buffalo_l",
@@ -473,7 +473,7 @@ def test_settings_can_change_the_detection_model(seeded_data, isolated_settings_
     next(button for button in at.button if "Save settings" in button.label).click().run()
     _assert_no_exception(at)
 
-    from settings_store import load_settings
+    from face_core.settings_store import load_settings
 
     if load_settings()["detection_model"] != "hog":
         confirm = next(
@@ -501,7 +501,7 @@ def test_model_change_requires_downloadable_searchable_backup(seeded_data, isola
     next(button for button in at.button if "Save settings" in button.label).click().run()
     _assert_no_exception(at)
 
-    from settings_store import load_settings
+    from face_core.settings_store import load_settings
 
     assert load_settings()["embedding_model"] == "buffalo_l"
     assert any("A searchable backup was created" in str(item.value) for item in at.success)

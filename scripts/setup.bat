@@ -2,7 +2,7 @@
 rem Face Search - automatic setup for Windows.
 rem Usage: setup.bat [--dev] [--no-browser]   (safe to re-run)
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 where py >nul 2>nul
 if errorlevel 1 goto :try_python

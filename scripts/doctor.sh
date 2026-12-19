@@ -2,7 +2,7 @@
 # Face Search – system check for Linux and macOS (usable before/after setup).
 # Usage: ./doctor.sh [--imports] [--check-port 8501]
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 PYTHON=""
 for candidate in python3.12 python3.11 python3 python; do

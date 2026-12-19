@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from face_recognition_engine import FaceRecognitionEngine
-from settings_store import active_embedding_model, active_embedding_pipeline_version
+from face_core.face_recognition_engine import FaceRecognitionEngine
+from face_core.settings_store import active_embedding_model, active_embedding_pipeline_version
 
 
 def _to_uint8(image: np.ndarray) -> np.ndarray:

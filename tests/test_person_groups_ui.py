@@ -33,8 +33,8 @@ import numpy as np
 from PIL import Image
 from streamlit.testing.v1 import AppTest
 
-from config import IMAGES_DIR
-from vector_store import FaceVectorStore
+from face_core.config import IMAGES_DIR
+from face_core.vector_store import FaceVectorStore
 
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 rng = np.random.default_rng(20261121)

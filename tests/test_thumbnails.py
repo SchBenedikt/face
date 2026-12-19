@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from utils import (
+from face_core.utils import (
     clamp_face_box,
     encode_face_thumbnail,
     encode_image_thumbnail,

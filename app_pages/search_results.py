@@ -8,10 +8,10 @@ from urllib.parse import urlsplit
 import pandas as pd
 import streamlit as st
 
-from config import RESULTS_PER_PAGE, THUMBNAIL_SIZE
-from search_scoring import format_similarity, top_score_gap
-from ui_cache import face_thumbnail
-from utils import create_thumbnail, load_and_preprocess_image, parse_face_location
+from face_core.config import RESULTS_PER_PAGE, THUMBNAIL_SIZE
+from face_core.search_scoring import format_similarity, top_score_gap
+from face_core.ui_cache import face_thumbnail
+from face_core.utils import create_thumbnail, load_and_preprocess_image, parse_face_location
 
 
 def search_results_to_csv(results: List[Dict[str, Any]]) -> str:

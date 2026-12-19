@@ -24,10 +24,10 @@ from typing import Any
 
 import numpy as np
 
-from config import FACE_GROUPING_MARGIN
-from face_recognition_engine import FaceRecognitionEngine
-from settings_store import active_embedding_model
-from utils import load_and_preprocess_image
+from face_core.config import FACE_GROUPING_MARGIN
+from face_core.face_recognition_engine import FaceRecognitionEngine
+from face_core.settings_store import active_embedding_model
+from face_core.utils import load_and_preprocess_image
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
@@ -42,7 +42,7 @@ def _evaluate_grouping(
     """Measure pairwise precision and recall for the app's identity grouper."""
     from math import comb
 
-    from face_grouping import group_embeddings
+    from face_core.face_grouping import group_embeddings
 
     identity_counts: dict[str, int] = defaultdict(int)
     for identity in labels:
@@ -250,7 +250,7 @@ def evaluate(
     # Check the application's actual ChromaDB/HNSW retrieval path as well as
     # exhaustive cosine ranking. Exclude each query's own indexed vector and
     # compare the next five returned neighbors with its identity label.
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     ann_started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="face-search-index-") as temporary_index:

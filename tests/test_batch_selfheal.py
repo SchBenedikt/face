@@ -34,8 +34,8 @@ sys.path.insert(0, {str(STUBS_DIR)!r})
 
 from pathlib import Path
 from streamlit.testing.v1 import AppTest
-from config import IMAGES_DIR, VECTOR_DB_PATH
-from vector_store import FaceVectorStore
+from face_core.config import IMAGES_DIR, VECTOR_DB_PATH
+from face_core.vector_store import FaceVectorStore
 
 APP = {str(APP_FILE)!r}
 SOURCE_A = Path({str(sources[0])!r})

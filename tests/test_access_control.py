@@ -1,4 +1,4 @@
-from access_control import (
+from face_core.access_control import (
     access_decision,
     allowed_email_addresses,
     is_authorized_email,

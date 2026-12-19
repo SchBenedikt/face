@@ -88,7 +88,7 @@ def test_gallery_minimum_size_filters_out_small_faces(seeded_data):
 
 
 def test_gallery_metadata_scan_returns_every_seeded_row(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     faces = store.get_all_faces_metadata()
@@ -99,7 +99,7 @@ def test_gallery_metadata_scan_returns_every_seeded_row(seeded_data):
 
 
 def test_gallery_page_searches_people_and_returns_only_requested_page(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     first = store.get_face_gallery_page(
@@ -117,7 +117,7 @@ def test_gallery_page_searches_people_and_returns_only_requested_page(seeded_dat
 
 
 def test_gallery_page_clamps_out_of_range_page_and_sorts_by_image_name(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     result = FaceVectorStore().get_face_gallery_page(
         sort_by="Image name", page=999, page_size=3

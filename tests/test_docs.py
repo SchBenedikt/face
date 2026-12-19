@@ -39,11 +39,13 @@ def test_all_relative_markdown_links_resolve():
 
 
 def test_user_facing_text_is_english_without_umlauts():
-    wrappers = [ROOT / name for name in (
-        "setup.sh", "start.sh", "doctor.sh", "setup.bat", "start.bat",
-        "doctor.bat", "setup.ps1", "start.ps1", "doctor.ps1",
-        "scripts/bootstrap.py", "scripts/demo_data.py",
-    )]
+    wrappers = [
+        ROOT / "scripts" / name for name in (
+            "setup.sh", "start.sh", "doctor.sh", "setup.bat", "start.bat",
+            "doctor.bat", "setup.ps1", "start.ps1", "doctor.ps1",
+            "bootstrap.py", "demo_data.py",
+        )
+    ]
     offenders = []
     for path in DOC_FILES + wrappers:
         text = path.read_text(encoding="utf-8")

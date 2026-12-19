@@ -3,8 +3,9 @@
 
 This module uses only the Python standard library so it can run with any
 reasonably recent Python before the project virtual environment exists.
-The thin wrappers ``setup.sh`` / ``setup.bat`` / ``setup.ps1`` (and the
-matching ``start.*`` scripts) all delegate to the commands defined here:
+The thin wrappers in ``scripts/`` (``setup.sh`` / ``setup.bat`` /
+``setup.ps1`` and the matching ``start.*`` / ``doctor.*`` scripts) all delegate
+to the commands defined here:
 
     python scripts/bootstrap.py setup           # venv + deps + data dirs
     python scripts/bootstrap.py setup --dev     # additionally pytest
@@ -28,7 +29,7 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-APP_VERSION = "1.2.1"  # Keep in sync with [project] version in pyproject.toml.
+APP_VERSION = "1.3.0"  # Keep in sync with [project] version in pyproject.toml.
 SUPPORTED_PYTHONS: tuple[tuple[int, int], ...] = ((3, 11), (3, 12))
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
@@ -347,8 +348,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(".env was created from .env.example (defaults; adjust if needed).")
     print()
     print("Done! Start the app with one of the following commands:")
-    print("  Linux/macOS:  ./start.sh")
-    print("  Windows:      start.bat  or  .\\start.ps1")
+    print("  Linux/macOS:  ./scripts/start.sh")
+    print("  Windows:      scripts\\start.bat  or  .\\scripts\\start.ps1")
     print("  or:           python scripts/bootstrap.py start")
     print(f"Then open the app in your browser: http://{DEFAULT_HOST}:{DEFAULT_PORT}")
     return 0 if failures == 0 else 1

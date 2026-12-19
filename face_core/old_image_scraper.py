@@ -19,11 +19,11 @@ import socket
 import xml.etree.ElementTree as ET
 import urllib.robotparser
 
-from config import SCRAPED_DIR, MAX_IMAGES_PER_SITE, SUPPORTED_IMAGE_FORMATS
-from utils import is_valid_image_file, calculate_image_hash
-from duplicate_detector import duplicate_detector
-from image_provenance import provenance_path, write_image_provenance
-from scraper_safety import (
+from face_core.config import SCRAPED_DIR, MAX_IMAGES_PER_SITE, SUPPORTED_IMAGE_FORMATS
+from face_core.utils import is_valid_image_file, calculate_image_hash
+from face_core.duplicate_detector import duplicate_detector
+from face_core.image_provenance import provenance_path, write_image_provenance
+from face_core.scraper_safety import (
     HostRequestBudget,
     approved_public_url,
     public_addresses_for_host,

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from settings_store import active_embedding_pipeline_metadata
-from image_provenance import write_image_provenance
-from vector_store import FaceVectorStore
+from face_core.settings_store import active_embedding_pipeline_metadata
+from face_core.image_provenance import write_image_provenance
+from face_core.vector_store import FaceVectorStore
 
 
 def test_pipeline_identity_fields_persist_in_collection_and_face_rows(tmp_path):

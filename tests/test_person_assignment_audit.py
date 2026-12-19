@@ -8,7 +8,7 @@ def _clear_person_assignment(store, face_id):
 
 
 def test_person_assignment_and_removal_keep_review_history(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     face_id = "face_3_0"
@@ -40,7 +40,7 @@ def test_person_assignment_and_removal_keep_review_history(seeded_data):
 
 
 def test_undo_assignment_restores_previous_person_fields(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     face_id = "face_3_0"
@@ -81,7 +81,7 @@ def test_undo_assignment_restores_previous_person_fields(seeded_data):
 
 
 def test_old_undo_cannot_overwrite_a_later_assignment(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     face_id = "face_3_0"
@@ -114,7 +114,7 @@ def test_old_undo_cannot_overwrite_a_later_assignment(seeded_data):
 
 
 def test_person_reassignment_requires_explicit_confirmation(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     face_id = "face_3_0"
@@ -144,7 +144,7 @@ def test_person_reassignment_requires_explicit_confirmation(seeded_data):
 
 
 def test_one_person_id_cannot_silently_split_person_details(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     person_data = {"first_name": "Alex", "last_name": "Example"}
@@ -166,7 +166,7 @@ def test_one_person_id_cannot_silently_split_person_details(seeded_data):
 
 
 def test_duplicate_name_and_birth_details_require_existing_person_selection(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     _clear_person_assignment(store, "face_3_0")

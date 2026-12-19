@@ -5,7 +5,7 @@ import logging
 import cv2
 import streamlit as st
 
-from utils import create_thumbnail, load_and_preprocess_image
+from face_core.utils import create_thumbnail, load_and_preprocess_image
 
 logger = logging.getLogger(__name__)
 

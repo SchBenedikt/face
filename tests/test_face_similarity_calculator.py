@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from face_utils import FaceSimilarityCalculator
+from face_core.face_utils import FaceSimilarityCalculator
 
 
 @pytest.mark.parametrize("algorithm", ["basic", "enhanced", "premium"])

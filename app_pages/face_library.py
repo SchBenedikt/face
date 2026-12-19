@@ -4,10 +4,10 @@ import logging
 
 import streamlit as st
 
-from config import IMAGES_DIR
-from portable_export import create_face_export, restore_face_export
+from face_core.config import IMAGES_DIR
+from face_core.portable_export import create_face_export, restore_face_export
 from app_pages.components import display_face_from_metadata
-from ui_cache import face_thumbnail
+from face_core.ui_cache import face_thumbnail
 
 logger = logging.getLogger(__name__)
 

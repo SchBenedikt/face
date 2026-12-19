@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-from portable_export import MAX_ARCHIVE_BYTES, create_face_export, restore_face_export
+from face_core.portable_export import MAX_ARCHIVE_BYTES, create_face_export, restore_face_export
 
 
 def _face_ids_for_paths(collection: Any, paths: list[str]) -> list[str]:

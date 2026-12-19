@@ -118,9 +118,9 @@ def main(argv: list[str] | None = None) -> int:
 
     import numpy as np
 
-    import config
-    from face_recognition_engine import build_face_id
-    from vector_store import FaceVectorStore
+    import face_core.config as config
+    from face_core.face_recognition_engine import build_face_id
+    from face_core.vector_store import FaceVectorStore
 
     demo_dir = config.IMAGES_DIR / "demo-portraits"
     demo_dir.mkdir(parents=True, exist_ok=True)

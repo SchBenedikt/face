@@ -22,9 +22,8 @@ APP_FILE = PROJECT_ROOT / "app.py"
 
 def test_fast_config_uses_the_configured_data_directory():
     """fast_config must not grow a second hardcoded data tree."""
-    import config
-    import fast_config
-
+    import face_core.config as config
+    import face_core.fast_config as fast_config
     assert Path(fast_config.DATA_DIR) == Path(config.DATA_DIR)
     assert Path(fast_config.IMAGES_DIR) == Path(config.IMAGES_DIR)
     assert Path(fast_config.EMBEDDINGS_DIR) == Path(config.EMBEDDINGS_DIR)
@@ -47,8 +46,8 @@ sys.path.insert(0, {str(STUBS_DIR)!r})
 
 from pathlib import Path
 from streamlit.testing.v1 import AppTest
-from config import IMAGES_DIR, VECTOR_DB_PATH
-from vector_store import FaceVectorStore
+from face_core.config import IMAGES_DIR, VECTOR_DB_PATH
+from face_core.vector_store import FaceVectorStore
 
 APP = {str(APP_FILE)!r}
 FIRST = Path({str(first_image)!r})

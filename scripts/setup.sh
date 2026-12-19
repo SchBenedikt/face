@@ -2,7 +2,7 @@
 # Face Search – automatic setup for Linux and macOS.
 # Usage: ./setup.sh [--dev] [--no-browser]   (idempotent, safe to re-run)
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 PYTHON=""
 for candidate in python3.12 python3.11 python3 python; do

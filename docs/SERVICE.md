@@ -191,6 +191,33 @@ put TLS + an identity proxy in front for internet operation). Index,
 uploads and backups are biometric data: restrict access, encrypt `data/`
 backups, delete when no longer needed (details: [SECURITY.md](../SECURITY.md)).
 
+## Embedding in Nextcloud apps and other products
+
+A Nextcloud app (PHP, Python or JavaScript backend) can use either the HTTP
+service or the Python library. The service is not tied to one product:
+
+- **HTTP service from a Nextcloud app:** run `face-search-service` next to the
+  Nextcloud instance (same container network or loopback), then call the REST
+  endpoints from a controller or background job. Ready-to-adapt PHP class:
+  [`examples/nextcloud_face_client.php`](../examples/nextcloud_face_client.php).
+- **Typical mapping:** Nextcloud files or shared folders are passed to
+  `POST /index/images` (paths must be readable by the service process) or
+  uploaded with `POST /index/image`; a photo picker sends its file to
+  `POST /search/image`; the review view lists unnamed clusters with
+  `GET /faces/groups?min_size=1` (single faces included) and saves confirmed
+  names with `PUT /faces/{face_id}/name`. The directory `/persons` and
+  `/search/name?q=` fit contact and tag pickers.
+- **Immich-style ML backend:** if the surrounding app speaks the Immich ML
+  contract instead of REST, point `IMMICH_MACHINE_LEARNING_URL` at the same
+  service; face detection and embeddings are returned through `/predict`
+  (see the Immich section above).
+- **Embedding in Python apps:** subclass or wrap `FaceService`; see
+  [`examples/embed_in_your_app.py`](../examples/embed_in_your_app.py).
+
+Keep the service on loopback or a private network. Scores are cosine ranking
+values, never identity certainty; let your app show them as ranking hints and
+require user confirmation for name assignments.
+
 ## Which option when?
 
 | Goal | Recommendation |
