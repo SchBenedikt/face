@@ -420,6 +420,18 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
         "cluster_optimization": "off",
         "cluster_optimization_interval_hours": 24,
         "recognition_profile": "maximum_accuracy",
+        "detection_min_confidence": 0.5,
+        "detection_min_face_size": 20,
+        "detection_input_size": 0,
+        "detection_tile_size": 768,
+        "detection_tile_overlap": 0.25,
+        "detection_min_tiled_image": 768,
+        "detection_scales": "1.0",
+        "detection_upscale": "auto",
+        "detection_max_passes": 4,
+        "detection_time_budget_ms": 20000,
+        "detection_secondary_mode": "on_miss",
+        "detection_enhance": "off",
     }
 
     # A fresh AppTest is a new session: the values must come from disk.

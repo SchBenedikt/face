@@ -310,6 +310,7 @@ Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 | [docs/SERVICE.md](docs/SERVICE.md) | Library (`face_service`) & HTTP service for other applications, incl. examples |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables, port, OIDC login, hardware |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
+| [docs/DETECTION.md](docs/DETECTION.md) | High-recall detection policies, SCRFD, detected-only faces and missed-face rescan |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Evaluation dashboard: headline statistics, baselines, runtimes, memory, safety and limits |
 | [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
 | [docs/FEATURES.md](docs/FEATURES.md) | Feature status & limits in detail |

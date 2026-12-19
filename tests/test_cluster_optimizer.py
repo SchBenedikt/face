@@ -325,3 +325,31 @@ def test_store_reevaluates_unassigned_faces_and_can_apply_reversibly(tmp_path):
     rollback = store.rollback_cluster_optimization(applied["applied_actions"])
     assert rollback["success"] is True
     assert not (store.get_face_by_id("new")["metadata"].get("person_id") or "").strip()
+
+
+def test_low_trust_profiles_never_auto_merge():
+    vector = np.zeros(8, dtype=np.float32)
+    vector[0] = 1.0
+    embeddings = {"x0": vector, "x1": vector, "y0": vector, "y1": vector}
+    metadata = {
+        "x0": {"quality_score": 0.9, "embedding_trust": "low"},
+        "x1": {"quality_score": 0.85, "embedding_trust": "low"},
+        "y0": {"quality_score": 0.9, "embedding_trust": "low"},
+        "y1": {"quality_score": 0.85, "embedding_trust": "low"},
+    }
+    left = build_cluster_profile("left", ["x0", "x1"], embeddings, metadata)
+    right = build_cluster_profile("right", ["y0", "y1"], embeddings, metadata)
+    assert left["low_trust_only"] is True
+    assert right["low_trust_only"] is True
+    policy = OptimizationPolicy(
+        proposal_threshold=0.5,
+        auto_merge_threshold=0.5,
+        auto_merge_centroid_threshold=0.5,
+        consistency_threshold=0.5,
+        auto_merge_min_prototypes=2,
+        support_offset=0.05,
+    )
+    scored = score_duplicate_clusters(left, right, policy=policy)
+    assert scored is not None
+    assert scored["auto_merge"] is False
+    assert scored["reason"] != "high_confidence_duplicate_profile"

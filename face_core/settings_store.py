@@ -24,6 +24,11 @@ from face_core.recognition_policy import (
     get_policy,
     profile_choices,
 )
+from face_core.detection_policy import (
+    detection_policy_from_settings,
+    format_scales,
+    parse_scales,
+)
 SETTINGS_FILENAME = "settings.json"
 
 # name: (default, type, minimum, maximum)
@@ -41,6 +46,18 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
     "cluster_optimization": ("off", str, 0, 0),
     "cluster_optimization_interval_hours": (24, int, 1, 168),
     "recognition_profile": (DEFAULT_PROFILE, str, 0, 0),
+    "detection_min_confidence": (0.50, float, 0.05, 0.95),
+    "detection_min_face_size": (20, int, 4, 256),
+    "detection_input_size": (0, int, 0, 2048),
+    "detection_tile_size": (768, int, 256, 2048),
+    "detection_tile_overlap": (0.25, float, 0.0, 0.5),
+    "detection_min_tiled_image": (768, int, 0, 8192),
+    "detection_scales": ("1.0", str, 0, 0),
+    "detection_upscale": ("auto", str, 0, 0),
+    "detection_max_passes": (4, int, 1, 16),
+    "detection_time_budget_ms": (20000, int, 500, 120000),
+    "detection_secondary_mode": ("on_miss", str, 0, 0),
+    "detection_enhance": ("off", str, 0, 0),
 }
 
 CHOICES: Dict[str, Tuple[str, ...]] = {
@@ -55,10 +72,14 @@ CHOICES: Dict[str, Tuple[str, ...]] = {
         "yunet",
         "centerface",
         "ssd",
+        "scrfd",
     ),
     "tiled_detection": ("auto", "off", "always"),
     "incremental_assignment": ("off", "auto"),
     "cluster_optimization": ("off", "review", "auto"),
+    "detection_upscale": ("off", "auto", "1.5", "2.0"),
+    "detection_secondary_mode": ("off", "on_miss", "always"),
+    "detection_enhance": ("off", "auto", "always"),
 }
 
 # Backwards-compatible per-model threshold views derived from the registry.
@@ -93,6 +114,10 @@ def _coerce(name: str, raw: Any) -> Any:
         allowed = CHOICES.get(name)
         if allowed and value not in allowed:
             raise ValueError(f"must be one of {', '.join(allowed)}")
+        if name == "detection_scales":
+            def _format(scale: float) -> str:
+                return f"{scale:.1f}" if float(scale).is_integer() else f"{scale:g}"
+            value = ",".join(_format(scale) for scale in parse_scales(value))
         return value
     if kind is float:
         value = float(str(raw).strip().replace(",", "."))
@@ -171,6 +196,11 @@ def active_tiled_detection() -> str:
     """Return the tiled small-face detection mode (``auto``, ``off`` or ``always``)."""
     selected = str(load_settings().get("tiled_detection", "auto")).lower()
     return selected if selected in CHOICES["tiled_detection"] else "auto"
+
+
+def active_detection_policy():
+    """Return the validated detection policy for the active profile/settings."""
+    return detection_policy_from_settings(load_settings())
 
 
 def active_embedding_pipeline_version(
@@ -295,6 +325,9 @@ def active_embedding_pipeline_metadata(
         "face_detector_pipeline": "DeepFace:RetinaFace/MTCNN/OpenCV",
         "face_detector_fallback": f"face_recognition:{dlib_detector};OpenCV:Haar",
         "face_detector_tiling": tiling,
+        "face_detector_profile": str(
+            load_settings().get("recognition_profile", DEFAULT_PROFILE)
+        ),
         "index_schema_version": "face-index-v1",
     }
 

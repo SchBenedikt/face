@@ -14,6 +14,13 @@ Endpoints (JSON; OpenAPI docs at ``/docs`` when enabled by FastAPI defaults):
 =========================  =====================================================
 ``GET  /health``           readiness + index/model status (never authenticated)
 ``GET  /stats``            raw collection statistics
+``GET  /detection/capabilities`` detection profiles, detectors, models/states
+``POST /detection/configure`` set per-service detection profile/options
+``POST /detect``           multipart upload -> boxes, landmarks, quality/states
+``POST /detection/refine`` start missed-face rescan (preview/apply/limit)
+``GET  /detection/refine/status`` rescan progress and summary
+``POST /detection/refine/cancel`` cancel a running rescan
+``POST /images/reprocess`` selective reprocessing job for listed paths
 ``POST /index/images``     ``{"paths": [...]}`` -> per-image results
 ``POST /index/image``      multipart upload (``file``) -> index result
 ``POST /search/image``     multipart upload + ``face_index``/``limit``/
@@ -119,6 +126,91 @@ def create_app(
     @app.get("/stats", dependencies=[Depends(require_token)])
     def stats() -> dict[str, Any]:
         return faces.stats()
+
+    @app.get("/detection/capabilities", dependencies=[Depends(require_token)])
+    def detection_capabilities() -> dict[str, Any]:
+        return faces.detection_capabilities()
+
+    @app.post("/detection/configure", dependencies=[Depends(require_token)])
+    def configure_detection(payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="expected a JSON object")
+        options = dict(payload)
+        profile = options.pop("profile", None)
+        detector_backend = options.pop("detector_backend", None)
+        try:
+            policy = faces.configure_detection(
+                profile=profile,
+                detector_backend=detector_backend,
+                **options,
+            )
+        except (ValueError, FaceServiceError) as exc:
+            guard_http_error(exc)
+        return {"policy": policy}
+
+    @app.post("/detect", dependencies=[Depends(require_token)])
+    async def detect(
+        file: UploadFile = File(...),  # noqa: B008 - FastAPI upload idiom
+        include_embeddings: bool = Form(default=False),
+    ) -> dict[str, Any]:
+        data = await file.read()
+        try:
+            return faces.detect_faces_detailed(
+                data, include_embeddings=include_embeddings
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    def _start_rescan(payload: dict[str, Any], *, require_paths: bool = False) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=422, detail="expected a JSON object")
+        paths = payload.get("paths")
+        if require_paths and (
+            not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+        ):
+            raise HTTPException(status_code=422, detail='expected {"paths": ["..."]}')
+        if paths is not None and (
+            not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+        ):
+            raise HTTPException(status_code=422, detail='paths must be a list of strings')
+        preview = bool(payload.get("preview", True))
+        apply = bool(payload.get("apply", False))
+        limit = payload.get("limit")
+        if limit is not None:
+            try:
+                limit = int(limit)
+            except (TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="limit must be an integer") from exc
+            if limit < 0:
+                raise HTTPException(status_code=422, detail="limit must be >= 0")
+        try:
+            return faces.start_detection_rescan(
+                paths=paths,
+                preview=preview,
+                apply=apply,
+                limit=limit,
+                resume=bool(payload.get("resume", False)),
+            )
+        except FaceServiceError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/detection/refine", dependencies=[Depends(require_token)])
+    def detection_refine(payload: dict[str, Any]) -> dict[str, Any]:
+        return _start_rescan(payload)
+
+    @app.get("/detection/refine/status", dependencies=[Depends(require_token)])
+    def detection_refine_status() -> dict[str, Any]:
+        return faces.detection_rescan_status()
+
+    @app.post("/detection/refine/cancel", dependencies=[Depends(require_token)])
+    def detection_refine_cancel() -> dict[str, Any]:
+        return {"cancelled": faces.cancel_detection_rescan()}
+
+    @app.post("/images/reprocess", dependencies=[Depends(require_token)])
+    def images_reprocess(payload: dict[str, Any]) -> dict[str, Any]:
+        return _start_rescan(payload, require_paths=True)
 
     @app.post("/index/images", dependencies=[Depends(require_token)])
     def index_images(payload: dict[str, Any]) -> dict[str, Any]:

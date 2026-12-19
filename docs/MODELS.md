@@ -11,24 +11,28 @@ preprocessing, calibrated starting thresholds and licensing notes.
 | `facenet512` | `Facenet512` | 512 | 160 x 160 | `base` | 0.60 | 0.60 | no (engine/API only) |
 | `sface` | `SFace` | 128 | 112 x 112 | `base` | 0.60 | 0.60 | no (engine/API only) |
 
-All models use DeepFace aligned crops. The default detector profile `auto`
+All models use aligned crops. The default detector profile `auto`
 tries RetinaFace, MTCNN and OpenCV in order. Settings can choose a fixed
 DeepFace detector backend (`retinaface`, `mtcnn`, `opencv`, `yunet`,
-`centerface`, `ssd`); a fixed backend changes the pipeline identity and
-requires reindexing. SCRFD is not part of the installed DeepFace runtime and
-is not claimed as supported. The engine looks up the normalization per model
-from the registry; it never hard-codes one normalization for every model.
+`centerface`, `ssd`) or the optional `scrfd` ONNX backend (requires
+`FACE_SCRFD_MODEL_PATH`; weights are not bundled). A fixed backend changes
+the pipeline identity and requires reindexing. The engine looks up the
+normalization per model from the registry; it never hard-codes one
+normalization for every model. See [DETECTION.md](DETECTION.md) for detection
+policies, profiles, diagnostics and SCRFD setup.
 
 Small-face tiled detection is enabled with the setting `tiled_detection`:
-- `auto` (default) retries large images (longest side at least 1024 px) with
-  overlapping tiles only when the full-frame pass finds no face;
-- `always` adds tiled detections to normal detections;
-- `off` disables the retry.
+- `auto` (default) adds overlapping tiles on large images (default trigger
+  768 px, configurable), even when a large foreground face was already found;
+- `always` adds tiled detections on smaller images too;
+- `off` disables tiling.
 
-Detections from overlapping tiles are merged by box overlap (IoU >= 0.5). The
-mode is part of the pipeline identity, so switching it requires reprocessing.
-Tiled detection can recover small faces in group photos, but it is a recall
-fallback, not a replacement for a dedicated detector benchmark.
+Detections from overlapping tiles are merged by validated box overlap while
+preserving nearby distinct faces. The mode is part of the pipeline identity,
+so switching it requires reprocessing. Detection confidence, minimum size,
+tile geometry, multi-scale factors, upscaling, pass/time budgets and
+selective secondary detection are configurable through profiles and the
+Custom detection settings.
 
 ## Local weight checksums
 
@@ -79,6 +83,15 @@ farthest-point sampling. Matching blends the best individual similarity
 (0.25). A single unusual reference therefore cannot absorb unrelated faces,
 while a new pose can still match one reference view. Scores remain ranking
 signals, not calibrated probabilities.
+
+## Embedding dimensions
+
+Supported encoders use 128-D (SFace) or 512-D vectors (Buffalo_L, ArcFace,
+Facenet512). Higher-dimensional pretrained models (256/768/1024-D) are not
+registered because they are not installed and evaluated here; dimensions are
+never padded, duplicated or projected to claim accuracy gains. A secondary
+model, if added later, must use a separate vector space and model-specific
+thresholds rather than mixing incompatible vectors into the primary index.
 
 ## Licensing
 

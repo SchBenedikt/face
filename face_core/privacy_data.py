@@ -63,6 +63,19 @@ def delete_local_biometric_data(
                 if raw_path:
                     source_paths.add(Path(raw_path).expanduser())
 
+        # Metadata-only detections also count as biometric metadata; include
+        # their source paths in optional source-image deletion and clear them
+        # together with the vector index.
+        try:
+            sidecar = getattr(store, "detected_face_store", None)
+            if sidecar is not None:
+                for row in sidecar.get_all_faces_metadata():
+                    raw_path = str((row.get("metadata") or {}).get("image_path") or "").strip()
+                    if raw_path:
+                        source_paths.add(Path(raw_path).expanduser())
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Could not inspect metadata-only detections: {exc}")
+
         index_cleared = bool(store.clear_collection())
         index_cleared = index_cleared and int(store.collection.count()) == 0
         if not index_cleared:

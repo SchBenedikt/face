@@ -63,3 +63,26 @@ def test_wider_detection_evaluation_with_fake_engine(tmp_path):
     assert result["recall"] == 1.0
     assert result["precision"] == 1.0
     assert result["size_buckets"]["large"]["recall"] == 1.0
+    assert result["size_buckets_detailed"]["32_64"]["recall"] == 1.0
+    assert result["average_precision"] is None
+    assert result["attribute_buckets"]["blur_0_clear"]["ground_truth"] == 1
+
+
+def test_wider_detailed_buckets_cover_tiny_faces_and_attributes(tmp_path):
+    module = _load_script()
+    annotations = tmp_path / "wider.txt"
+    annotations.write_text(
+        "0--Parade/small.jpg\n"
+        "4\n"
+        "0 0 8 8 2 0 0 0 1 0\n"
+        "20 20 15 15 1 0 0 0 0 1\n"
+        "40 40 25 25 0 0 0 0 0 0\n"
+        "80 80 70 70 0 0 0 0 0 0\n",
+        encoding="utf-8",
+    )
+    entries = module.parse_wider_annotations_detailed(annotations)
+    records = entries["0--Parade/small.jpg"]["records"]
+    assert [module._detailed_size_bucket(record["box"]) for record in records] == [
+        "lt10", "10_20", "20_32", "ge64"
+    ]
+    assert records[0]["blur"] == 2 and records[0]["occlusion"] == 1

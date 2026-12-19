@@ -32,6 +32,12 @@ def display_face_from_metadata(metadata, show_metadata=True, compact=False):
 
         st.image(thumbnail, width='stretch', alt=f"Face from {Path(image_path).name}")
 
+        embedding_status = str(metadata.get('embedding_status') or '')
+        if embedding_status == 'unavailable' or metadata.get('detected_but_unrecognized'):
+            st.caption("⚠️ Detected only: no reliable embedding. You can assign a name manually.")
+        elif embedding_status == 'low_quality':
+            st.caption("⚠️ Low-quality embedding: excluded from automatic merges/prototypes.")
+
         # Single unified info button
         if st.button("ℹ️ Details", key=f"gallery_info_{face_id}", help="Open full image, analyze face, or assign a name.", width='stretch'):
             st.session_state.info_face_id = face_id

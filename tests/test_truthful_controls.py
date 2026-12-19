@@ -156,7 +156,7 @@ def test_deepface_edge_face_keeps_its_aligned_crop(monkeypatch):
     np.testing.assert_array_equal(captured["face_image"], aligned_crop)
 
 
-def test_embedding_failure_marks_image_as_incomplete(monkeypatch, tmp_path):
+def test_embedding_failure_keeps_detected_face_as_unrecognized(monkeypatch, tmp_path):
     engine = FaceRecognitionEngine()
     image = np.zeros((120, 120, 3), dtype=np.uint8)
     monkeypatch.setattr(
@@ -169,9 +169,16 @@ def test_embedding_failure_marks_image_as_incomplete(monkeypatch, tmp_path):
 
     result = engine.process_image(tmp_path / "existing.jpg")
 
-    assert "error" in result
-    assert result["preserve_existing"] is True
-    assert result.get("face_count") is None
+    assert "error" not in result
+    assert result["face_count"] == 1
+    face = result["faces"][0]
+    assert face["embedding"] is None
+    assert face["detection_state"] == "detected"
+    assert face["embedding_status"] == "unavailable"
+    assert face["recognition_state"] == "recognition_unavailable"
+    assert face["detected_but_unrecognized"] is True
+    assert result["faces_unembedded"] == 1
+    assert result["detection_diagnostics"]["faces_unrecognized"] == 1
 
 
 def test_engine_exposes_detection_confidence_and_face_quality(monkeypatch):

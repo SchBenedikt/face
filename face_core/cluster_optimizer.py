@@ -126,18 +126,29 @@ def build_cluster_profile(
             "manual_face_ids": [],
             "protected": False,
             "quality_excluded_face_ids": [],
+            "low_trust_only": True,
             "metadata": {},
         }
+
+    def is_low_trust(face_id: str) -> bool:
+        meta = metadata.get(face_id) or {}
+        return str(meta.get("embedding_trust") or "").lower() == "low"
+
+    def has_low_quality(face_id: str) -> bool:
+        raw = (metadata.get(face_id) or {}).get("quality_score")
+        return raw is not None and float(quality_weight(raw)) < float(min_profile_quality)
 
     eligible_indices = [
         index
         for index, face_id in enumerate(ids)
-        if (metadata.get(face_id) or {}).get("quality_score") is None
-        or float(quality_weight((metadata.get(face_id) or {}).get("quality_score")))
-        >= float(min_profile_quality)
+        if not is_low_trust(face_id) and not has_low_quality(face_id)
     ]
+    low_trust_only = False
     if not eligible_indices:
+        # Keep a profile for diagnostics/proposals, but mark it low-trust so
+        # it can never trigger an automatic merge.
         eligible_indices = list(range(len(ids)))
+        low_trust_only = True
     eligible_ids = [ids[index] for index in eligible_indices]
     eligible_vectors = [vectors[index] for index in eligible_indices]
     eligible_qualities = [qualities[index] for index in eligible_indices]
@@ -161,6 +172,7 @@ def build_cluster_profile(
         "manual_face_ids": sorted(set(manual_ids)),
         "protected": bool(manual_ids),
         "quality_excluded_face_ids": excluded,
+        "low_trust_only": low_trust_only,
         "metadata": dict(metadata.get(ids[0]) or {}),
     }
 
@@ -327,7 +339,12 @@ def score_duplicate_clusters(
         and consistency >= float(policy.consistency_threshold)
         and min_prototypes >= int(policy.auto_merge_min_prototypes)
     )
-    auto_allowed = confidence_ok and (not protected or bool(policy.allow_manual_auto_merge))
+    low_trust_only = bool(left.get("low_trust_only") or right.get("low_trust_only"))
+    auto_allowed = (
+        confidence_ok
+        and not low_trust_only
+        and (not protected or bool(policy.allow_manual_auto_merge))
+    )
     if must_link:
         reason = "user_same_link_between_groups"
     elif auto_allowed:

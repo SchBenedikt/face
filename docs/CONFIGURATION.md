@@ -19,9 +19,19 @@ the `.env`** – it is excluded via `.gitignore`.
 | `FACE_AUTH_REQUIRED` | off | `1` enables the login requirement for shared deployments (see below). |
 | `FACE_ALLOWED_EMAILS` | empty | Comma-separated exact email allowlist for login mode (wildcards are ignored; empty = everyone denied). |
 | `FACE_SERVICE_TOKEN` | empty | (HTTP service only) if set, all endpoints except `/health` require `Authorization: Bearer <token>` – see [SERVICE.md](SERVICE.md). |
+| `FACE_SCRFD_MODEL_PATH` | empty | Optional local SCRFD ONNX model file; weights are not bundled. Without it SCRFD is unavailable and normal RetinaFace fallback is used. |
+| `FACE_SCRFD_INPUT_SIZE` | `640` | Square input size of the configured SCRFD ONNX export. |
 
 Further settings (model, thresholds, detector order, tiled detection) live in
-`face_core/config.py` and can be changed in the app under **Settings**. The
+`face_core/config.py` and can be changed in the app under **Settings**.
+Detection settings (`detection_min_confidence`, `detection_min_face_size`,
+`detection_input_size`, `detection_tile_size`, `detection_tile_overlap`,
+`detection_min_tiled_image`, `detection_scales`, `detection_upscale`,
+`detection_max_passes`, `detection_time_budget_ms`,
+`detection_secondary_mode`, `detection_enhance`) are persisted in
+`settings.json` and used by the **Custom** recognition profile, while named
+profiles use conservative built-in detector defaults. See
+[DETECTION.md](DETECTION.md). The
 active search threshold defaults to `0.40` (Buffalo_L) and the default
 recognition profile is **Maximum Accuracy** (grouping threshold +0.02 and
 ambiguity margin 0.05). `incremental_assignment` defaults to `off`; setting

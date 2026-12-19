@@ -74,6 +74,11 @@ from face_core.similarity import (
     normalise_embedding,
     similarity_from_chroma_distance,
 )
+from face_core.detected_faces import (
+    SIDECAR_FILENAME,
+    DetectedFaceStore,
+    metadata_from_face,
+)
 
 # Additional telemetry suppression after imports
 try:
@@ -273,6 +278,7 @@ class FaceVectorStore:
         self._pipeline_status_cache = None
         self._embedding_pipeline_version = active_embedding_pipeline_version()
         self._embedding_pipeline_metadata = active_embedding_pipeline_metadata()
+        self._detected_face_sidecar: Optional[DetectedFaceStore] = None
         
         # Check for cache reset marker
         self._check_cache_reset_marker()
@@ -306,6 +312,56 @@ class FaceVectorStore:
                 }
             )
             logger.info(f"Created new collection: {collection_name}")
+
+    @property
+    def detected_face_store(self) -> DetectedFaceStore:
+        """Lazy sidecar store for detected faces without valid embeddings."""
+        if self._detected_face_sidecar is None:
+            base = Path(self.db_path).expanduser().resolve()
+            sidecar_dir = base.parent if base.suffix else base
+            self._detected_face_sidecar = DetectedFaceStore(sidecar_dir / SIDECAR_FILENAME)
+        return self._detected_face_sidecar
+
+    def store_detected_faces(self, image_path: str, faces: List[Dict[str, Any]]) -> int:
+        """Keep metadata for detected faces that could not be embedded."""
+        return self.detected_face_store.upsert_faces(str(image_path), faces)
+
+    def replace_detected_faces(self, image_path: str, faces: List[Dict[str, Any]]) -> int:
+        """Replace sidecar rows for one image while keeping manual labels."""
+        old_rows = {
+            str(row.get("face_id") or ""): dict(row.get("metadata") or {})
+            for row in self.detected_face_store.get_faces_for_image(str(image_path))
+        }
+        preserved = []
+        for face in faces:
+            copy_face = dict(face)
+            old = old_rows.get(str(copy_face.get("face_id") or ""))
+            if old:
+                for key in (
+                    "person_id", "first_name", "middle_names", "last_name",
+                    "full_name", "birth_date", "birth_place", "notes",
+                    "name_assigned_at", "assignment_history", "manual_confirmed",
+                ):
+                    if old.get(key) and not copy_face.get(key):
+                        copy_face[key] = old[key]
+            preserved.append(copy_face)
+        self.detected_face_store.delete_faces_by_image_path(str(image_path))
+        return self.detected_face_store.upsert_faces(str(image_path), preserved)
+
+    def get_unembedded_faces(self) -> List[Dict[str, Any]]:
+        """List metadata-only detected faces (no vector rows)."""
+        return self.detected_face_store.get_all_faces_metadata()
+
+    def store_detection_result(self, result: Dict[str, Any]) -> int:
+        """Convenience helper for processing results from an engine."""
+        image_path = str(result.get("image_path") or "")
+        if not image_path:
+            return 0
+        unembedded = [
+            face for face in (result.get("faces") or [])
+            if face.get("embedding") is None
+        ]
+        return self.store_detected_faces(image_path, unembedded)
 
     def refresh_embedding_pipeline_version(self) -> None:
         """Refresh the active pipeline id after runtime settings are saved."""
@@ -925,8 +981,12 @@ class FaceVectorStore:
                     'embedding': np.array(results['embeddings'][0]),
                     'metadata': results['metadatas'][0]
                 }
-            
-            return None
+
+            self._detected_face_sidecar = self._detected_face_sidecar or DetectedFaceStore(
+                (Path(self.db_path).expanduser().resolve().parent if Path(self.db_path).suffix else Path(self.db_path).expanduser().resolve()) / SIDECAR_FILENAME
+            )
+            sidecar_face = self._detected_face_sidecar.get_face(face_id)
+            return sidecar_face
             
         except Exception as e:
             logger.error(f"Error getting face {face_id}: {e}")
@@ -948,6 +1008,9 @@ class FaceVectorStore:
             existing_face = self.get_face_by_id(face_id)
             if not existing_face:
                 return False
+
+            if existing_face.get('embedding') is None:
+                return self.detected_face_store.update_face_metadata(face_id, metadata)
             
             # Update metadata
             updated_metadata = {
@@ -1011,22 +1074,17 @@ class FaceVectorStore:
             return updated
 
     def delete_face(self, face_id: str) -> bool:
-        """
-        Delete a face from the vector store
-        
-        Args:
-            face_id: Face identifier
-            
-        Returns:
-            True if successful, False otherwise
-        """
+        """Delete one face from the vector store or the detected-face sidecar."""
         try:
-            self.collection.delete(ids=[face_id])
+            removed_sidecar = self.detected_face_store.delete_face(face_id)
+            try:
+                self.collection.delete(ids=[face_id])
+            except Exception:  # noqa: BLE001 - sidecar-only faces have no vector row
+                pass
             self.invalidate_stats_cache()
             self._pipeline_status_cache = None
             logger.info(f"Deleted face {face_id}")
             return True
-            
         except Exception as e:
             logger.error(f"Error deleting face {face_id}: {e}")
             return False
@@ -1047,8 +1105,9 @@ class FaceVectorStore:
                 self.collection.delete(ids=ids)
                 self._pipeline_status_cache = None
                 logger.info(f"Deleted {len(ids)} face(s) for image {image_path}")
+            sidecar_removed = self.detected_face_store.delete_faces_by_image_path(str(image_path))
             self.invalidate_stats_cache()
-            return len(ids)
+            return len(ids) + sidecar_removed
         except Exception as e:
             logger.error(f"Error deleting faces for {image_path}: {e}")
             return 0
@@ -1115,8 +1174,15 @@ class FaceVectorStore:
             if cache_valid:
                 return self._stats_cache
 
+            sidecar_count = 0
+            try:
+                sidecar_count = int(self.detected_face_store.count())
+            except Exception:  # noqa: BLE001 - diagnostics only
+                sidecar_count = 0
             stats: Dict[str, Any] = {
-                "total_faces": collection_count,
+                "total_faces": collection_count + sidecar_count,
+                "embedded_faces": collection_count,
+                "unembedded_faces": sidecar_count,
                 "collection_name": self.collection_name,
                 "db_path": self.db_path,
             }
@@ -1125,6 +1191,19 @@ class FaceVectorStore:
                 stats.update({
                     "unique_images": 0, "named_faces": 0, "avg_embedding_dimension": 0,
                 })
+                if sidecar_count:
+                    sidecar_rows = self.detected_face_store.get_all_faces_metadata()
+                    sidecar_images = {
+                        (row.get("metadata") or {}).get("image_path")
+                        for row in sidecar_rows
+                        if (row.get("metadata") or {}).get("image_path")
+                    }
+                    stats["unique_images"] = len(sidecar_images)
+                    stats["named_faces"] = sum(
+                        1 for row in sidecar_rows
+                        if str((row.get("metadata") or {}).get("full_name") or "").strip()
+                        or str((row.get("metadata") or {}).get("person_id") or "").strip()
+                    )
             else:
                 cached = None if force_refresh else self._load_stats_disk_cache()
                 # Disk caches written before named_faces existed must not be
@@ -1286,6 +1365,10 @@ class FaceVectorStore:
                     "embedding_pipeline_complete": True,
                 }
             )
+            try:
+                self.detected_face_store.clear()
+            except Exception as sidecar_exc:  # noqa: BLE001
+                logger.warning("Could not clear detected-face sidecar: %s", sidecar_exc)
             self.invalidate_stats_cache()
             
             logger.info(f"Cleared collection {self.collection_name}")
@@ -1323,6 +1406,10 @@ class FaceVectorStore:
                         continue
                     faces.append({"face_id": str(face_id), "metadata": dict(metadata)})
                 offset += chunk_size
+            known_ids = {str(row.get("face_id")) for row in faces}
+            for row in self.detected_face_store.get_all_faces_metadata():
+                if str(row.get("face_id")) not in known_ids:
+                    faces.append(row)
             logger.info(f"Loaded metadata for {len(faces)} faces")
             return faces
         except Exception as e:
@@ -1411,6 +1498,39 @@ class FaceVectorStore:
                                 rows,
                             )
                         offset += max(1, len(ids))
+
+                    # Add metadata-only detections to the same gallery view.
+                    sidecar_rows = []
+                    for row in self.detected_face_store.get_all_faces_metadata():
+                        face_id = str(row.get("face_id") or "")
+                        metadata = dict(row.get("metadata") or {})
+                        if not face_id:
+                            continue
+                        image_path = str(metadata.get("image_path") or "")
+                        if search and search not in " ".join((
+                            face_id, image_path, Path(image_path).name,
+                            str(metadata.get("full_name") or ""),
+                        )).casefold():
+                            continue
+                        if min_face_size:
+                            box = _face_box(metadata.get("location"))
+                            if box is None:
+                                continue
+                            top, right, bottom, left = box
+                            if min(right - left, bottom - top) < min_face_size:
+                                continue
+                        if sort_key == "Newest":
+                            sort_value = str(metadata.get("added_at") or "")
+                        elif sort_key == "Image name":
+                            sort_value = Path(image_path).name.casefold()
+                        else:
+                            sort_value = face_id.casefold()
+                        sidecar_rows.append((face_id, sort_value, json.dumps(metadata)))
+                    if sidecar_rows:
+                        connection.executemany(
+                            "INSERT INTO matches(face_id, sort_value, metadata) VALUES (?, ?, ?)",
+                            sidecar_rows,
+                        )
 
                     connection.execute(
                         "CREATE INDEX matches_sort_idx ON matches(sort_value, face_id)"
@@ -2014,6 +2134,10 @@ class FaceVectorStore:
                         logger.warning(f"Skipping face at index {i}: {e}")
                         continue
                         
+            known_ids = {str(face.get("face_id")) for face in faces}
+            for row in self.detected_face_store.get_faces_by_person_id(target_person_id):
+                if str(row.get("face_id")) not in known_ids:
+                    faces.append(row)
             logger.info(f"Found {len(faces)} faces for person {person_id}")
             return faces
             
@@ -2116,7 +2240,34 @@ class FaceVectorStore:
                 
                 # Debug output
                 logger.info(f"Person IDs found: {person_ids_found}")
-            
+
+            # Include manually named metadata-only detections in person lists.
+            for row in self.detected_face_store.get_all_faces_metadata():
+                metadata = row.get("metadata") or {}
+                person_id = str(metadata.get("person_id") or "").strip()
+                if not person_id:
+                    continue
+                if person_id not in persons:
+                    first_name = metadata.get("first_name", "")
+                    middle_names = metadata.get("middle_names", "")
+                    last_name = metadata.get("last_name", "")
+                    name_parts = [p.strip() for p in [first_name, middle_names, last_name] if p and str(p).strip()]
+                    full_name = " ".join(name_parts) if name_parts else (metadata.get("full_name") or "Unknown person")
+                    persons[person_id] = {
+                        "person_id": person_id,
+                        "first_name": first_name,
+                        "middle_names": middle_names,
+                        "last_name": last_name,
+                        "full_name": full_name,
+                        "birth_date": metadata.get("birth_date", ""),
+                        "birth_place": metadata.get("birth_place", ""),
+                        "notes": metadata.get("notes", ""),
+                        "face_count": 0,
+                        "face_ids": [],
+                    }
+                persons[person_id]["face_count"] += 1
+                persons[person_id]["face_ids"].append(str(row.get("face_id") or ""))
+
             persons_list = list(persons.values())
             logger.info(f"Found {len(persons_list)} unique persons")
             
@@ -2175,7 +2326,7 @@ class FaceVectorStore:
                     quality_weight(metadata.get('quality_score'))
                 )
                 raw_qualities_by_person.setdefault(person_id, []).append(
-                    metadata.get('quality_score')
+                    0.0 if metadata.get('embedding_trust') == 'low' else metadata.get('quality_score')
                 )
                 metadata_by_person.setdefault(person_id, metadata)
             models: Dict[str, Dict[str, Any]] = {}
@@ -2247,7 +2398,9 @@ class FaceVectorStore:
                 face_ids.append(str(face_id))
                 vectors.append(vector)
                 qualities.append(quality_weight(metadata.get("quality_score")))
-                raw_qualities.append(metadata.get("quality_score"))
+                raw_qualities.append(
+                    0.0 if metadata.get("embedding_trust") == "low" else metadata.get("quality_score")
+                )
             eligible = profile_selection_indices(raw_qualities)
             eligible_ids = [face_ids[index] for index in eligible]
             eligible_vectors = [vectors[index] for index in eligible]
@@ -3470,6 +3623,10 @@ class FaceVectorStore:
                         logger.warning(f"Error processing search at index {i}: {search_error}")
                         continue
             
+            known_ids = {str(face.get("face_id")) for face in matching_faces}
+            for row in self.detected_face_store.search_faces_by_name(search_term):
+                if str(row.get("face_id")) not in known_ids:
+                    matching_faces.append(row)
             logger.info(f"Found {len(matching_faces)} faces matching '{search_term}'")
             return matching_faces
             

@@ -49,6 +49,18 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "cluster_optimization": "off",
         "cluster_optimization_interval_hours": 24,
         "recognition_profile": "maximum_accuracy",
+        "detection_min_confidence": 0.5,
+        "detection_min_face_size": 20,
+        "detection_input_size": 0,
+        "detection_tile_size": 768,
+        "detection_tile_overlap": 0.25,
+        "detection_min_tiled_image": 768,
+        "detection_scales": "1.0",
+        "detection_upscale": "auto",
+        "detection_max_passes": 4,
+        "detection_time_budget_ms": 20000,
+        "detection_secondary_mode": "on_miss",
+        "detection_enhance": "off",
     }
 
 
@@ -99,9 +111,11 @@ def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
     assert metadata["face_detector_tiling"] == "auto"
 
     saved, errors = settings_store.save_settings({"detector_backend": "scrfd"})
-    assert not saved
-    assert "detector_backend" in errors
-    assert settings_store.load_settings()["detector_backend"] == "yunet"
+    assert saved, errors
+    assert settings_store.load_settings()["detector_backend"] == "scrfd"
+    assert "-det-scrfd-" in settings_store.active_embedding_pipeline_version()
+    assert settings_store.active_detector_backends() == ["scrfd"]
+    assert not settings_store.save_settings({"detector_backend": "unknown"})[0]
 
     saved, errors = settings_store.save_settings({"detector_backend": "auto"})
     assert saved, errors

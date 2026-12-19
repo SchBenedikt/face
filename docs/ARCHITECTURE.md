@@ -88,6 +88,11 @@ local ChromaDB collection and indexed image paths.
   Model-specific normalization and thresholds come from
   `face_core/model_registry.py` (see [MODELS.md](MODELS.md)). Vectors from
   different model spaces are never mixed.
+  - Detection is configurable per profile and returns structured diagnostics
+  (candidates, rejected confidence/size/bounds, deduplicated, passes/tiles,
+  elapsed time). A detected face is kept even when embedding fails: invalid
+  vectors never enter ChromaDB and metadata-only detections live in the
+  `detected_faces.db` sidecar. See [DETECTION.md](DETECTION.md).
   - Each detected face gets a quality profile; named people are represented by
   multiple diverse, quality-weighted prototype faces for matching (see
   [CLUSTERING.md](CLUSTERING.md)). When the opt-in setting
@@ -137,6 +142,9 @@ data/
   cluster_optimization_job.json  last background optimization status
   cluster_optimization_report.json  last optimization report
   cluster_optimization_checkpoint.json  reversible automatic optimization actions
+  detected_faces.db  metadata-only detections without valid embeddings
+  detection_rescan_job.json  last missed-face rescan status
+  detection_rescan_checkpoint.json  resumable rescan progress
   model_weights_sha256.json  optional local model-weight checksum baseline
   settings.json  app settings
   pipeline_backups/  embedding backups before pipeline changes

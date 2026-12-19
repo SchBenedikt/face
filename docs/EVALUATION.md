@@ -314,6 +314,49 @@ These numbers are one reproducible synthetic demo run, not real-photo or
 Immich accuracy. Use `scripts/evaluate_demo_cluster_optimization.py --output report.json`
 to save the full JSON report, or pass smaller `--identities` for a quick run.
 
+## High-recall detection evaluation (no real-data numbers claimed yet)
+
+The detection changes add configurable confidence/size/tile/scale/upscale/
+pass-budget pseudo-policies, a selective secondary detector and an optional
+SCRFD ONNX backend. **This environment did not contain WIDER FACE, CFP-FP,
+AgeDB, CALFW, CPLFW or an authorized real photo collection, so no new
+real-data detection or recognition benchmark numbers are claimed here.**
+
+`scripts/evaluate_wider_detection.py` was extended for reproducible local
+evaluation:
+
+- Overall detection precision, recall and F1 at an IoU threshold.
+- Requested size buckets: `<10`, `10-20`, `20-32`, `32-64`, `>=64 px`, plus
+  legacy small/medium/large buckets.
+- Blur, occlusion, pose and crowded-image breakdowns using WIDER attributes.
+- Policy overrides `--profile`, `--min-confidence`, `--min-face-size` and
+  `--tiling` to compare previous and improved pipelines on identical images.
+- Average precision is reported as `null` with an explanation instead of a
+  fabricated value; confidence-based AP needs calibrated detection scores.
+
+Regression tests (`tests/test_high_recall_detection.py`) cover the critical
+failure modes: a large foreground face must not skip tiled search for a tiny
+background face, configurable confidence/size filters with rejection counts,
+selective upscaling coordinate mapping, secondary-detector recovery and
+detected-but-unrecognized/low-quality states. Unit tests
+(`tests/test_scrfd_detector.py`) validate SCRFD decoding, letterboxing, NMS
+and landmark alignment with an injected session; **no SCRFD accuracy claim
+is made without model weights and a real benchmark run**.
+
+Run on authorized local copies:
+
+```bash
+.venv/bin/python scripts/evaluate_wider_detection.py \\
+  --root /path/to/WIDER_val --annotations /path/to/wider_face_val_bbx_gt.txt \\
+  --profile maximum_accuracy --json-out wider.json
+.venv/bin/python scripts/evaluate_pair_datasets.py --help   # AgeDB/CALFW/CPLFW/IJB-C pairs
+.venv/bin/python scripts/evaluate_cfp_pairs.py --help
+```
+
+Live comparisons with Immich or Nextcloud Recognize are not claimed; use
+`scripts/compare_clustering_results.py` with exported assignments from the
+same images and protocol.
+
 ## Local dataset and comparison tools
 
 No external datasets are bundled. These scripts evaluate local files you

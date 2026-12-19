@@ -54,18 +54,24 @@ class IndexResult:
     faces_detected: int = 0
     faces_indexed: int = 0
     error: str | None = None
+    faces_unembedded: int = 0
+    detection_diagnostics: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
         return self.error is None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "image_path": self.image_path,
             "faces_detected": self.faces_detected,
             "faces_indexed": self.faces_indexed,
+            "faces_unembedded": self.faces_unembedded,
             "error": self.error,
         }
+        if self.detection_diagnostics:
+            data["detection_diagnostics"] = self.detection_diagnostics
+        return data
 
 
 @dataclass(frozen=True)
@@ -114,6 +120,14 @@ class FaceRecord:
     person_id: str | None = None
     box: FaceBox | None = None
     added_at: str | None = None
+    quality_score: float | None = None
+    detection_confidence: float | None = None
+    quality_flags: str | None = None
+    detection_state: str | None = None
+    embedding_status: str | None = None
+    recognition_state: str | None = None
+    manual_confirmed: bool = False
+    landmarks: list[list[float]] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -123,6 +137,14 @@ class FaceRecord:
             "person_id": self.person_id,
             "box": self.box.to_dict() if self.box else None,
             "added_at": self.added_at,
+            "quality_score": self.quality_score,
+            "detection_confidence": self.detection_confidence,
+            "quality_flags": self.quality_flags,
+            "detection_state": self.detection_state,
+            "embedding_status": self.embedding_status,
+            "recognition_state": self.recognition_state,
+            "manual_confirmed": self.manual_confirmed,
+            "landmarks": self.landmarks,
         }
 
     @classmethod
@@ -132,6 +154,29 @@ class FaceRecord:
         if "image_path" not in metadata and "image_path" in row:
             metadata = row
         name = metadata.get("full_name") or metadata.get("person_name") or None
+        landmarks = None
+        raw_landmarks = metadata.get("landmarks")
+        if raw_landmarks:
+            try:
+                import json
+
+                parsed = json.loads(raw_landmarks) if isinstance(raw_landmarks, str) else raw_landmarks
+                if isinstance(parsed, list):
+                    landmarks = [
+                        [float(point[0]), float(point[1])]
+                        for point in parsed
+                        if isinstance(point, (list, tuple)) and len(point) >= 2
+                    ] or None
+            except (TypeError, ValueError):
+                landmarks = None
+        try:
+            quality_score = float(metadata["quality_score"]) if metadata.get("quality_score") is not None else None
+        except (TypeError, ValueError):
+            quality_score = None
+        try:
+            confidence = float(metadata["detection_confidence"]) if metadata.get("detection_confidence") is not None else None
+        except (TypeError, ValueError):
+            confidence = None
         return cls(
             face_id=str(row.get("face_id") or metadata.get("face_id", "")),
             image_path=str(metadata.get("image_path", "")),
@@ -139,6 +184,14 @@ class FaceRecord:
             person_id=str(metadata["person_id"]) if metadata.get("person_id") else None,
             box=FaceBox.parse(metadata.get("location")),
             added_at=str(metadata["added_at"]) if metadata.get("added_at") else None,
+            quality_score=quality_score,
+            detection_confidence=confidence,
+            quality_flags=str(metadata["quality_flags"]) if metadata.get("quality_flags") else None,
+            detection_state=str(metadata["detection_state"]) if metadata.get("detection_state") else None,
+            embedding_status=str(metadata["embedding_status"]) if metadata.get("embedding_status") else None,
+            recognition_state=str(metadata["recognition_state"]) if metadata.get("recognition_state") else None,
+            manual_confirmed=bool(metadata.get("manual_confirmed", False)),
+            landmarks=landmarks,
         )
 
 

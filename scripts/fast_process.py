@@ -62,6 +62,30 @@ def filter_unprocessed_images(image_files: list[Path], processed_paths: set) -> 
     return [path for path in image_files if _normalised_path(path) not in processed_paths]
 
 
+def _face_metadata(face_data: dict, image_path: str) -> dict:
+    location = face_data["location"]
+    metadata = {
+        "image_path": image_path,
+        "location": f"{location[0]},{location[1]},{location[2]},{location[3]}",
+        "face_id": face_data["face_id"],
+    }
+    if face_data.get("quality_score") is not None:
+        metadata["quality_score"] = float(face_data["quality_score"])
+    detection_confidence = face_data.get("detection_confidence")
+    if detection_confidence is not None:
+        metadata["detection_confidence"] = float(detection_confidence)
+    if face_data.get("quality_flags"):
+        metadata["quality_flags"] = str(face_data["quality_flags"])
+    for field in (
+        "detection_backend", "detection_state", "alignment_state",
+        "embedding_status", "embedding_trust", "recognition_state",
+        "detected_but_unrecognized", "manual_confirmed", "landmarks",
+    ):
+        if face_data.get(field) is not None:
+            metadata[field] = face_data[field]
+    return metadata
+
+
 def _should_remove_existing_faces(result: dict) -> bool:
     """Only replace old rows after a successful no-face result or bad source."""
     if result.get("source_unreadable"):
@@ -196,27 +220,16 @@ def process_images_fast(update_existing=False):
                 
                 print(f"  ✅ {image_name} → {face_count} face(s)")
                 
+                unembedded = []
                 for face_data in result["faces"]:
+                    if face_data.get("embedding") is None:
+                        unembedded.append(face_data)
+                        continue
                     face_ids.append(face_data["face_id"])
                     embeddings.append(face_data["embedding"])
-                    
-                    location = face_data["location"]
-                    location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
-                    
-                    metadata = {
-                        "image_path": result["image_path"],
-                        "location": location_str,
-                        "face_id": face_data["face_id"]
-                    }
-                    if face_data.get("quality_score") is not None:
-                        metadata["quality_score"] = float(face_data["quality_score"])
-                    detection_confidence = face_data.get("detection_confidence")
-                    if detection_confidence is not None:
-                        metadata["detection_confidence"] = float(detection_confidence)
-                    if face_data.get("quality_flags"):
-                        metadata["quality_flags"] = str(face_data["quality_flags"])
-                    metadatas.append(metadata)
-                    
+                    metadatas.append(_face_metadata(face_data, result["image_path"]))
+                vector_store.replace_detected_faces(result["image_path"], unembedded)
+
             elif "error" in result:
                 batch_errors += 1
                 total_errors += 1
@@ -360,26 +373,15 @@ def process_images_streamlit(
                     face_count = result["face_count"]
                     batch_faces += face_count
                     
+                    unembedded = []
                     for face_data in result["faces"]:
+                        if face_data.get("embedding") is None:
+                            unembedded.append(face_data)
+                            continue
                         face_ids.append(face_data["face_id"])
                         embeddings.append(face_data["embedding"])
-                        
-                        location = face_data["location"]
-                        location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
-                        
-                        metadata = {
-                            "image_path": result["image_path"],
-                            "location": location_str,
-                            "face_id": face_data["face_id"]
-                        }
-                        if face_data.get("quality_score") is not None:
-                            metadata["quality_score"] = float(face_data["quality_score"])
-                        detection_confidence = face_data.get("detection_confidence")
-                        if detection_confidence is not None:
-                            metadata["detection_confidence"] = float(detection_confidence)
-                        if face_data.get("quality_flags"):
-                            metadata["quality_flags"] = str(face_data["quality_flags"])
-                        metadatas.append(metadata)
+                        metadatas.append(_face_metadata(face_data, result["image_path"]))
+                    vector_store.replace_detected_faces(result["image_path"], unembedded)
                         
                 elif "error" in result:
                     batch_errors += 1

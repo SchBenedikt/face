@@ -22,12 +22,14 @@ from face_core.recognition_policy import DEFAULT_PROFILE, get_policy, profile_ch
 from face_core.cluster_optimization_job import cluster_optimization_jobs, load_checkpoint
 from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
+    active_detection_policy,
     active_embedding_model,
     active_embedding_pipeline_version,
     load_settings,
     save_settings,
     settings_path,
 )
+from face_core.detection_rescan_job import detection_rescan_jobs
 from face_core.utils import get_image_files
 
 
@@ -514,14 +516,16 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 index=1 if current_settings["detection_model"] == "cnn" else 0,
                 help="HOG is faster; CNN may detect more faces. This applies only when face_recognition is installed.",
             )
+            backend_options = ["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd", "scrfd"]
             detector_backend = st.selectbox(
-                "Primary DeepFace face detector",
-                options=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"],
-                index=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"].index(current_settings.get("detector_backend", "auto")),
+                "Primary face detector",
+                options=backend_options,
+                index=backend_options.index(current_settings.get("detector_backend", "auto")),
                 help=(
-                    "Auto tries RetinaFace, MTCNN and OpenCV in order. A fixed detector "
-                    "changes the pipeline identity and requires reindexing. SCRFD is not "
-                    "part of the installed DeepFace runtime."
+                    "Auto tries RetinaFace, MTCNN and OpenCV in order. SCRFD requires "
+                    "a local model configured through FACE_SCRFD_MODEL_PATH; without "
+                    "weights it falls back to the normal DeepFace path. A fixed detector "
+                    "changes the pipeline identity and requires reindexing."
                 ),
             )
             tiled_options = ["auto", "off", "always"]
@@ -530,9 +534,9 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 options=tiled_options,
                 index=tiled_options.index(current_settings.get("tiled_detection", "auto")),
                 help=(
-                    "Auto retries large images with overlapping tiles when the full-frame "
-                    "pass finds no face. Always also adds tiled results to normal detections; "
-                    "off disables the retry. Tiling changes the pipeline identity."
+                    "Auto adds overlapping tiles on large images, even when a large "
+                    "foreground face was found, so small background faces are not lost. "
+                    "Always also tiles smaller images; off disables tiling."
                 ),
             )
             incremental_options = ["off", "auto"]
@@ -572,6 +576,71 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "hours have passed since the last finished optimization. "
                     "Off mode never starts automatically."
                 ),
+            )
+            st.markdown("**High-recall detection (used with Custom profile)**")
+            st.caption(
+                "Named profiles use built-in detector settings. Choose Custom to use "
+                "these values. Low confidence and tiny minimum sizes are experimental; "
+                "evaluate false positives on your own collection before enabling them."
+            )
+            detection_min_confidence = st.number_input(
+                "Minimum detection confidence", min_value=0.05, max_value=0.95,
+                value=float(current_settings.get("detection_min_confidence", 0.50)), step=0.05,
+            )
+            detection_min_face_size = st.number_input(
+                "Minimum face size in source pixels", min_value=4, max_value=256,
+                value=int(current_settings.get("detection_min_face_size", 20)), step=1,
+            )
+            detection_input_size = st.number_input(
+                "Detector input size (0 = original resolution)", min_value=0, max_value=2048,
+                value=int(current_settings.get("detection_input_size", 0)), step=32,
+            )
+            detection_tile_size = st.number_input(
+                "Tile size (pixels)", min_value=256, max_value=2048,
+                value=int(current_settings.get("detection_tile_size", 768)), step=64,
+            )
+            detection_tile_overlap = st.number_input(
+                "Tile overlap ratio", min_value=0.0, max_value=0.5,
+                value=float(current_settings.get("detection_tile_overlap", 0.25)), step=0.05,
+            )
+            detection_min_tiled_image = st.number_input(
+                "Minimum image size for tiling (pixels)", min_value=0, max_value=8192,
+                value=int(current_settings.get("detection_min_tiled_image", 768)), step=64,
+            )
+            scale_choices = ["1.0", "1.0,1.5", "1.0,2.0", "0.5,1.0", "1.0,1.5,2.0"]
+            current_scales = str(current_settings.get("detection_scales", "1.0"))
+            if current_scales not in scale_choices:
+                scale_choices.append(current_scales)
+            detection_scales = st.selectbox(
+                "Multi-scale factors",
+                options=scale_choices,
+                index=scale_choices.index(current_scales),
+                help="Custom API/SDK values may use any validated factors from 0.5 to 2.5.",
+            )
+            upscale_options = ["off", "auto", "1.5", "2.0"]
+            detection_upscale = st.selectbox(
+                "Selective upscaling", options=upscale_options,
+                index=upscale_options.index(current_settings.get("detection_upscale", "auto")),
+            )
+            detection_max_passes = st.number_input(
+                "Maximum detection passes", min_value=1, max_value=16,
+                value=int(current_settings.get("detection_max_passes", 4)), step=1,
+            )
+            detection_time_budget_ms = st.number_input(
+                "Detection time budget (ms per image)", min_value=500, max_value=120000,
+                value=int(current_settings.get("detection_time_budget_ms", 20000)), step=500,
+            )
+            secondary_options = ["off", "on_miss", "always"]
+            detection_secondary_mode = st.selectbox(
+                "Secondary detector mode", options=secondary_options,
+                index=secondary_options.index(current_settings.get("detection_secondary_mode", "on_miss")),
+                help="SCRFD is used when configured, otherwise the regular fallback order applies.",
+            )
+            enhance_options = ["off", "auto", "always"]
+            detection_enhance = st.selectbox(
+                "Difficult-face crop enhancement", options=enhance_options,
+                index=enhance_options.index(current_settings.get("detection_enhance", "off")),
+                help="Non-generative resize/CLAHE/mild unsharp only. Off by default until real-data evaluation.",
             )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
@@ -624,6 +693,18 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "cluster_optimization": cluster_optimization,
             "cluster_optimization_interval_hours": cluster_optimization_interval_hours,
             "recognition_profile": recognition_profile,
+            "detection_min_confidence": detection_min_confidence,
+            "detection_min_face_size": detection_min_face_size,
+            "detection_input_size": detection_input_size,
+            "detection_tile_size": detection_tile_size,
+            "detection_tile_overlap": detection_tile_overlap,
+            "detection_min_tiled_image": detection_min_tiled_image,
+            "detection_scales": detection_scales,
+            "detection_upscale": detection_upscale,
+            "detection_max_passes": detection_max_passes,
+            "detection_time_budget_ms": detection_time_budget_ms,
+            "detection_secondary_mode": detection_secondary_mode,
+            "detection_enhance": detection_enhance,
         })
         if saved:
             engine = st.session_state.get("face_engine")
@@ -632,6 +713,8 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 engine.set_detection_model(detection_model)
                 engine.set_detector_backend(detector_backend)
                 engine.set_tiled_detection(tiled_detection)
+                if hasattr(engine, "set_detection_policy"):
+                    engine.set_detection_policy(active_detection_policy())
             store = st.session_state.get("vector_store")
             if store is not None:
                 store.refresh_embedding_pipeline_version()
@@ -698,6 +781,12 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         st.write(f"**Incremental identity auto-assignment:** {current_settings.get('incremental_assignment', 'off')}")
         st.write(f"**Background cluster optimization:** {current_settings.get('cluster_optimization', 'off')}")
         st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', DEFAULT_PROFILE)).display_name}")
+        policy = active_detection_policy()
+        st.write(
+            f"**Detection policy:** confidence >= {policy.min_confidence:.2f}, "
+            f"min face {policy.min_face_size}px, tiling {policy.tiling}, "
+            f"max passes {policy.max_passes}"
+        )
         st.write("**Vector Database:** ChromaDB")
 
     with col2:
@@ -707,6 +796,49 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         )
         st.write(f"**Max Results:** {current_settings['max_results']}")
         st.write(f"**Batch Size:** {current_settings['batch_size']}")
+
+    st.markdown("---")
+
+    st.subheader("Recover missed faces")
+    st.caption(
+        "Rescan already indexed images with the improved detector. Existing face IDs, "
+        "names and feedback stay intact. Preview writes nothing; Apply only adds new "
+        "detections and keeps unrecognized detections as metadata-only rows."
+    )
+    engine = st.session_state.get("face_engine")
+    if store is not None and engine is not None:
+        rescan_status = detection_rescan_jobs.status(store)
+        st.write(
+            f"**Rescan status:** {rescan_status.get('state', 'idle')} "
+            f"({rescan_status.get('processed', 0)}/{rescan_status.get('total', 0)} images)"
+        )
+        if rescan_status.get("summary"):
+            st.caption(f"Last summary: {rescan_status['summary']}")
+        col_preview, col_apply, col_cancel = st.columns(3)
+        with col_preview:
+            if st.button("Preview missed-face rescan", key="settings_rescan_preview"):
+                job = detection_rescan_jobs.start(store, engine, preview=True)
+                st.session_state.settings_flash = (
+                    "Rescan preview started." if job else "A rescan job is already running."
+                )
+                st.rerun()
+        with col_apply:
+            if st.button("Apply missed-face rescan", key="settings_rescan_apply"):
+                job = detection_rescan_jobs.start(store, engine, preview=False, apply=True)
+                st.session_state.settings_flash = (
+                    "Rescan started (adds new detections only)."
+                    if job else "A rescan job is already running."
+                )
+                st.rerun()
+        with col_cancel:
+            if st.button("Cancel rescan", key="settings_rescan_cancel"):
+                st.session_state.settings_flash = (
+                    "Rescan cancellation requested."
+                    if detection_rescan_jobs.cancel(store) else "No running rescan job."
+                )
+                st.rerun()
+    else:
+        st.info("Start the face engine and vector store before running a rescan.")
 
     st.markdown("---")
 

@@ -62,6 +62,10 @@ Complete runnable example:
 | `search_by_embedding(embedding, ...)` | Search by a vector of the bundled pipeline |
 | `similar_to_face(face_id, ...)` | Faces similar to an already indexed face |
 | `detect_faces(source)` | Boxes only (no index/search) |
+| `detect_faces_detailed(source, include_embeddings=False)` | Boxes, landmarks, quality/states and structured detection diagnostics; vectors only on explicit opt-in |
+| `configure_detection(profile=..., detector_backend=..., ...)` | Per-service detection policy override (does not rewrite settings.json) |
+| `detection_capabilities()` | Supported profiles, detectors, models, vector spaces and states |
+| `start_detection_rescan(paths=None, preview=True, apply=False, limit=None, resume=False)` | Start missed-face recovery job; `detection_rescan_status()`, `cancel_detection_rescan()`, `wait_detection_rescan()`, `reprocess_images(paths, preview=..., apply=...)` |
 | `get_face(face_id)` / `list_faces(limit, offset, sort_by=None, descending=False)` | Read metadata (no embeddings!), optionally sorted (`added_at`/`image_path`/`person_name`/`face_id`) |
 | `list_persons()` / `get_person(person_id)` / `faces_of_person(person_id)` | Person directory and their faces |
 | `search_by_name(query)` | Faces by (partial) assigned person name |
@@ -118,6 +122,13 @@ only).
 | --- | --- | --- |
 | `GET /health` | – | `{ok, faces, images, model, pipeline_version, reindex_required}` |
 | `GET /stats` | – | collection statistics |
+| `GET /detection/capabilities` | – | detection profiles, detectors, SCRFD status, models/spaces and states |
+| `POST /detection/configure` | JSON `{"profile": "custom", "min_confidence": 0.3, ...}` | active policy (service-local override) |
+| `POST /detect` | multipart `file`, optional `include_embeddings=true` | boxes, landmarks, quality, detection/embedding states and diagnostics |
+| `POST /detection/refine` | JSON `{"paths": [...], "preview": true, "apply": false, "limit": N, "resume": false}` | starts missed-face rescan job |
+| `GET /detection/refine/status` | – | rescan progress/checkpoint summary |
+| `POST /detection/refine/cancel` | – | cancel running rescan |
+| `POST /images/reprocess` | JSON `{"paths": ["..."], "preview": true, "apply": false}` | selective reprocessing job for listed images |
 | `POST /index/images` | JSON `{"paths": ["…"]}` | `{"results": [IndexResult, …]}` |
 | `POST /index/image` | multipart `file` | `IndexResult` (per-image errors instead of aborting) |
 | `POST /search/image` | multipart `file`, fields `face_index`, `limit`, `min_similarity` | `{"hits": [SearchHit, …]}` (422 without a face) |
@@ -174,7 +185,10 @@ face embeddings (people grouping stays in Immich):
 - The detector already applies its own confidence filter, so the returned
   `score` is `1.0` and Immich's `minScore` cannot be applied per face.
 - Embeddings are returned by `/predict` because Immich performs its own
-  matching. All other endpoints of this project never return embeddings.
+  matching. All other endpoints never return embeddings by default;
+  `POST /detect` returns vectors only when the caller explicitly sets
+  `include_embeddings=true`, and Immich keeps the active supported model's
+  embedding space (no arbitrary higher-dimensional vectors are returned).
 
 ```bash
 curl -F 'entries={"facial-recognition":{"detection":{"modelName":"buffalo_l"},"recognition":{"modelName":"buffalo_l"}}}' \

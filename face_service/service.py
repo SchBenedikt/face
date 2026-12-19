@@ -46,6 +46,15 @@ from .errors import (
     InvalidImageError,
     NoFaceDetectedError,
 )
+from face_core.detection_policy import (
+    DetectionPolicy,
+    detection_profile_summaries,
+    get_detection_policy,
+)
+from face_core.detection_rescan_job import detection_rescan_jobs
+from face_core.model_registry import MODEL_REGISTRY
+from face_core.recognition_policy import normalise_profile
+from face_core.scrfd_detector import get_scrfd_detector
 from .models import (
     EmbeddingCluster,
     FaceBox,
@@ -76,6 +85,7 @@ class FaceService:
         self._store = store
         self._image_loader = image_loader
         self._env_applied = False
+        self._detection_policy: DetectionPolicy | None = None
         # The HTTP service shares one FaceService across request threads;
         # lazy engine/store creation must not race (ChromaDB client cache).
         self._init_lock = threading.Lock()
@@ -131,6 +141,285 @@ class FaceService:
         model = getattr(engine, "primary_model", None) if engine is not None else None
         return str(model) if model else None
 
+    # -- detection capabilities / configuration --------------------------------
+    def configure_detection(
+        self,
+        *,
+        profile: str | None = None,
+        detector_backend: str | None = None,
+        **overrides: Any,
+    ) -> dict[str, Any]:
+        """Set a per-service detection policy (does not rewrite settings.json)."""
+        if profile is not None:
+            base = get_detection_policy(normalise_profile(profile))
+        elif self._detection_policy is not None:
+            base = self._detection_policy
+        else:
+            from face_core.settings_store import active_detection_policy
+
+            base = active_detection_policy()
+        alias_map = {
+            "confidence": "min_confidence",
+            "min_confidence": "min_confidence",
+            "min_face_size": "min_face_size",
+            "detector_input_size": "detector_input_size",
+            "tile_size": "tile_size",
+            "tile_overlap": "tile_overlap",
+            "tiling": "tiling",
+            "min_tiled_image": "min_tiled_image",
+            "scales": "scales",
+            "upscale": "upscale",
+            "max_passes": "max_passes",
+            "time_budget_ms": "time_budget_ms",
+            "secondary_mode": "secondary_mode",
+            "secondary_backend": "secondary_backend",
+            "enhance": "enhance",
+        }
+        changes = {}
+        for key, value in overrides.items():
+            if value is None:
+                continue
+            if key not in alias_map:
+                raise ValueError(f"unsupported detection option: {key}")
+            changes[alias_map[key]] = value
+        policy = base.with_overrides(**changes)
+        if profile is not None:
+            policy = DetectionPolicy.from_dict({**policy.to_dict(), "profile": normalise_profile(profile)})
+        engine = self._ensure_engine()
+        setter = getattr(engine, "set_detection_policy", None)
+        if callable(setter):
+            setter(policy)
+        else:
+            setattr(engine, "detection_policy", policy)
+        if detector_backend:
+            backend_setter = getattr(engine, "set_detector_backend", None)
+            if callable(backend_setter):
+                backend_setter(str(detector_backend))
+            else:
+                engine.detection_backends = [str(detector_backend).lower()]
+        self._detection_policy = policy
+        return policy.to_dict()
+
+    def detection_capabilities(self) -> dict[str, Any]:
+        """Describe supported detectors, policies, models and vector spaces."""
+        engine = self._engine
+        current_policy = self._detection_policy
+        if current_policy is None:
+            if engine is not None and getattr(engine, "detection_policy", None) is not None:
+                current_policy = engine.detection_policy
+            else:
+                from face_core.settings_store import active_detection_policy
+
+                current_policy = active_detection_policy()
+        try:
+            scrfd_status = get_scrfd_detector().status()
+        except Exception as exc:  # noqa: BLE001
+            scrfd_status = {"available": False, "backend": "scrfd", "error": str(exc)}
+        models = {}
+        for model_id, spec in MODEL_REGISTRY.items():
+            models[model_id] = {
+                "model_id": model_id,
+                "display_name": spec.display_name,
+                "embedding_dimension": spec.embedding_dimension,
+                "input_size": list(spec.input_size),
+                "similarity_threshold": spec.similarity_threshold,
+                "grouping_threshold": spec.grouping_threshold,
+                "ui_selectable": spec.ui_selectable,
+                "alignment": spec.alignment,
+                "license": spec.license,
+                "source": spec.source,
+                "notes": spec.notes,
+            }
+        return {
+            "profiles": detection_profile_summaries(),
+            "current_policy": current_policy.to_dict(),
+            "detectors": {
+                "deepface_backends": [
+                    "retinaface", "mtcnn", "opencv", "yunet",
+                    "centerface", "ssd",
+                ],
+                "scrfd": scrfd_status,
+                "fallback": ["face_recognition_dlib", "opencv_haar"],
+            },
+            "models": models,
+            "embedding_spaces": {
+                model_id: int(spec.embedding_dimension)
+                for model_id, spec in MODEL_REGISTRY.items()
+            },
+            "states": {
+                "detection": ["detected"],
+                "alignment": ["aligned", "unknown", "unavailable"],
+                "embedding_status": ["embedded", "low_quality", "unavailable"],
+                "recognition_state": [
+                    "unassigned", "low_quality_embedding",
+                    "recognition_unavailable", "manually_confirmed",
+                ],
+            },
+            "notes": [
+                "Similarity scores are ranking signals, not identity probabilities.",
+                "Invalid embeddings are never stored in the vector index.",
+                "SCRFD weights are not bundled; configure FACE_SCRFD_MODEL_PATH.",
+                "Only models listed above are supported and tested.",
+            ],
+        }
+
+    def detect_faces_detailed(
+        self,
+        source: ImageSource,
+        *,
+        include_embeddings: bool = False,
+    ) -> dict[str, Any]:
+        """Return boxes, landmarks, quality/state diagnostics and optional vectors."""
+        import numpy as np
+
+        array = self._load_array(source)
+        height, width = (
+            int(array.shape[0]), int(array.shape[1])
+            if hasattr(array, "shape") else (0, 0)
+        )
+        engine = self._ensure_engine()
+        diagnostics: dict[str, Any] = {}
+        detailed = getattr(engine, "detect_faces_detailed", None)
+        if callable(detailed):
+            try:
+                found, diagnostics = detailed(array, policy=self._detection_policy)
+            except TypeError:
+                found, diagnostics = detailed(array)
+            detections = [
+                {
+                    "location": item.location,
+                    "confidence": item.confidence,
+                    "landmarks": item.landmarks,
+                    "backend": item.backend,
+                }
+                for item in found
+            ]
+        else:
+            scorer = getattr(engine, "detect_faces_with_scores", None)
+            if callable(scorer):
+                raw = scorer(array) or []
+            else:
+                raw = [(loc, None) for loc in (engine.detect_faces(array) or [])]
+            detections = [
+                {"location": loc, "confidence": conf, "landmarks": None, "backend": None}
+                for loc, conf in raw
+            ]
+        from face_core.face_quality import assess_face_quality
+
+        faces = []
+        for detection in detections:
+            box = FaceBox.parse(detection.get("location"))
+            if box is None:
+                continue
+            location = box.to_tuple()
+            crop = None
+            try:
+                crop = engine.get_face_crop(array, location)
+            except Exception:  # noqa: BLE001
+                crop = None
+            quality = assess_face_quality(
+                crop,
+                detection_confidence=detection.get("confidence"),
+                face_box_size=(box.right - box.left, box.bottom - box.top),
+            )
+            embedding = None
+            embedding_status = "not_computed"
+            embedding_trust = "unknown"
+            recognition_state = "unassigned"
+            if include_embeddings:
+                try:
+                    embedding = engine.extract_face_embedding(array, location)
+                except Exception:  # noqa: BLE001
+                    embedding = None
+                if embedding is not None:
+                    vector = np.asarray(embedding, dtype=np.float32).ravel()
+                    if vector.size == 0 or not np.all(np.isfinite(vector)):
+                        embedding = None
+                if embedding is None:
+                    embedding_status = "unavailable"
+                    embedding_trust = "none"
+                    recognition_state = "recognition_unavailable"
+                elif float(quality.get("quality_score", 0.0)) < 0.30:
+                    embedding_status = "low_quality"
+                    embedding_trust = "low"
+                    recognition_state = "low_quality_embedding"
+                else:
+                    embedding_status = "embedded"
+                    embedding_trust = "normal"
+            face_payload: dict[str, Any] = {
+                "box": box.to_dict(),
+                "location": list(location),
+                "landmarks": detection.get("landmarks"),
+                "detection_confidence": detection.get("confidence"),
+                "detector_backend": detection.get("backend"),
+                "detection_state": "detected",
+                "alignment_state": "aligned" if crop is not None else "unavailable",
+                "embedding_status": embedding_status,
+                "embedding_trust": embedding_trust,
+                "recognition_state": recognition_state,
+                "detected_but_unrecognized": bool(include_embeddings and embedding is None),
+                "quality_score": float(quality.get("quality_score", 0.0)),
+                "quality_flags": ",".join(quality.get("flags") or []),
+                "quality": quality,
+                "manual_confirmed": False,
+            }
+            if include_embeddings and embedding is not None:
+                face_payload["embedding"] = [float(value) for value in np.asarray(embedding).ravel()]
+            faces.append(face_payload)
+        return {
+            "width": width,
+            "height": height,
+            "faces": faces,
+            "diagnostics": diagnostics,
+        }
+
+    # -- missed-face rescan / selective reprocessing -----------------------------
+    def start_detection_rescan(
+        self,
+        *,
+        paths: list[str | Path] | None = None,
+        preview: bool = True,
+        apply: bool = False,
+        limit: int | None = None,
+        resume: bool = False,
+    ) -> dict[str, Any]:
+        """Start (or reuse) the background missed-face recovery job."""
+        job = detection_rescan_jobs.start(
+            self._ensure_store(),
+            self._ensure_engine(),
+            paths=[str(path) for path in paths] if paths else None,
+            preview=preview,
+            apply=apply,
+            limit=limit,
+            resume=resume,
+        )
+        if job is None:
+            raise FaceServiceError("a detection rescan job is already running")
+        return job.status()
+
+    def detection_rescan_status(self) -> dict[str, Any]:
+        return detection_rescan_jobs.status(self._ensure_store())
+
+    def cancel_detection_rescan(self) -> bool:
+        return detection_rescan_jobs.cancel(self._ensure_store())
+
+    def wait_detection_rescan(self, timeout: float | None = None) -> dict[str, Any]:
+        job = detection_rescan_jobs.get(self._ensure_store())
+        if job is not None:
+            return job.wait(timeout)
+        return self.detection_rescan_status()
+
+    def reprocess_images(
+        self,
+        paths: list[str | Path],
+        *,
+        preview: bool = True,
+        apply: bool = False,
+    ) -> dict[str, Any]:
+        return self.start_detection_rescan(
+            paths=list(paths), preview=preview, apply=apply
+        )
+
     # -- image loading --------------------------------------------------------
     def _load_array(self, source: ImageSource) -> Any:
         """Return an RGB numpy array for a path / bytes / array source."""
@@ -185,12 +474,28 @@ class FaceService:
             return IndexResult(image_path_str, error=str(result["error"]))
         faces = result.get("faces") or []
         detected = int(result.get("face_count", len(faces)))
+        store = self._ensure_store()
+        diagnostics = result.get("detection_diagnostics")
         if not faces:
-            self._ensure_store().delete_faces_by_image_path(image_path_str)
-            return IndexResult(image_path_str, faces_detected=detected, faces_indexed=0)
+            store.delete_faces_by_image_path(image_path_str)
+            return IndexResult(
+                image_path_str, faces_detected=detected, faces_indexed=0,
+                detection_diagnostics=diagnostics,
+            )
+        # Preserve manual labels attached to metadata-only detections before
+        # new embedded rows replace them.
+        preserved_sidecar: dict[str, dict[str, Any]] = {}
+        sidecar_store = getattr(store, "detected_face_store", None)
+        if sidecar_store is not None:
+            try:
+                for row in sidecar_store.get_faces_for_image(image_path_str):
+                    preserved_sidecar[str(row.get("face_id") or "")] = dict(row.get("metadata") or {})
+            except Exception:  # noqa: BLE001 - optional preservation
+                preserved_sidecar = {}
         face_ids: list[str] = []
         embeddings: list[Any] = []
         metadatas: list[dict[str, Any]] = []
+        unembedded: list[dict[str, Any]] = []
         for face in faces:
             location = face.get("location")
             box = FaceBox.parse(location)
@@ -199,25 +504,54 @@ class FaceService:
                 if box is not None
                 else str(location)
             )
-            face_ids.append(str(face["face_id"]))
-            embeddings.append(face["embedding"])
+            face_id = str(face["face_id"])
+            if face.get("embedding") is None:
+                face_copy = dict(face)
+                face_copy["face_id"] = face_id
+                face_copy["location"] = location_str
+                unembedded.append(face_copy)
+                continue
             metadata = {
                 "image_path": image_path_str,
                 "location": location_str,
-                "face_id": str(face["face_id"]),
+                "face_id": face_id,
             }
-            if face.get("quality_score") is not None:
-                metadata["quality_score"] = float(face["quality_score"])
-            if face.get("detection_confidence") is not None:
-                metadata["detection_confidence"] = float(
-                    face["detection_confidence"]
-                )
-            if face.get("quality_flags"):
-                metadata["quality_flags"] = str(face["quality_flags"])
+            for field in (
+                "detection_confidence", "quality_score", "quality_flags",
+                "detection_backend", "detection_state", "alignment_state",
+                "embedding_status", "embedding_trust", "recognition_state",
+                "detected_but_unrecognized", "manual_confirmed", "landmarks",
+            ):
+                if face.get(field) is not None:
+                    metadata[field] = face[field]
+            previous = preserved_sidecar.get(face_id)
+            if previous:
+                for field in (
+                    "person_id", "first_name", "middle_names", "last_name",
+                    "full_name", "birth_date", "birth_place", "notes",
+                    "name_assigned_at", "assignment_history",
+                ):
+                    if previous.get(field) and not metadata.get(field):
+                        metadata[field] = previous[field]
+            face_ids.append(face_id)
+            embeddings.append(face["embedding"])
             metadatas.append(metadata)
-        added = self._ensure_store().add_face_embeddings_batch(face_ids, embeddings, metadatas)
-        indexed = int(added) if isinstance(added, int) else len(face_ids)
-        return IndexResult(image_path_str, faces_detected=detected, faces_indexed=indexed)
+        indexed = 0
+        if face_ids:
+            added = store.add_face_embeddings_batch(face_ids, embeddings, metadatas)
+            indexed = int(added) if isinstance(added, int) else len(face_ids)
+        # Replace metadata-only detections with the current result.
+        if sidecar_store is not None:
+            sidecar_store.delete_faces_by_image_path(image_path_str)
+            if unembedded:
+                store.store_detected_faces(image_path_str, unembedded)
+        return IndexResult(
+            image_path_str,
+            faces_detected=detected,
+            faces_indexed=indexed,
+            faces_unembedded=len(unembedded),
+            detection_diagnostics=diagnostics,
+        )
 
     def index_images(self, image_paths: Iterable[str | Path]) -> list[IndexResult]:
         """Index several image files sequentially (one result per input)."""
