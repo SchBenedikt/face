@@ -77,6 +77,45 @@ and faces are never deleted. After a merge, **Undo last merge** restores the
 source person for faces whose latest history event is still that merge;
 faces changed afterwards are skipped.
 
+## Incremental identity assignment
+
+`face_core/incremental_identity.py` adds opt-in incremental assignment for
+new unnamed faces to existing named identities. It combines the existing
+multi-prototype matcher with conservative decision rules:
+
+1. **Vector-search candidates:** the caller retrieves similar individual
+   faces (ChromaDB vector search in `FaceVectorStore`), maps their
+   `person_id`s to candidate identities and scores only those candidates.
+2. **Multiple references:** each candidate is scored with the existing
+   quality-weighted diverse prototypes and the blended top-1 / top-k /
+   centroid score. A single centroid is never the only comparison.
+3. **Adaptive gate:** the required score rises for low-quality query faces
+   (`quality_penalty_max`) and for identities with fewer prototypes than
+   `min_prototypes_for_full_support`. The ambiguity margin also grows with
+   the quality penalty. Thresholds are ranking heuristics, not calibrated
+   probabilities.
+4. **Ambiguity:** when the best candidate is below the effective threshold
+   or its lead over the runner-up is smaller than the effective margin, the
+   face stays unassigned. It never creates a new named identity.
+5. **User corrections:** `same` feedback forces the linked person unless a
+   `different` correction conflicts (cannot-link wins). Removing a name or
+   reassigning a face records permanent different-person feedback against
+   the old person's faces; faces with remove/undo history are skipped unless
+   a newer same-person link exists. Manually named faces are never changed.
+6. **Secondary resolver:** an optional callback can decide only difficult
+   cases (near the threshold or margin). Its proposal must still pass the
+   configured secondary threshold and margin. It is disabled by default and
+   accepts any secondary model supplied by the caller; cross-model embedding
+   spaces are never mixed.
+
+`FaceVectorStore.assign_new_faces_incrementally(face_ids=None, policy=...,
+apply=True)` runs the pass; `apply=False` returns decisions without writing.
+Auto-assignment during batch processing is controlled by the setting
+`incremental_assignment` (`off` default, `auto`). The default is **off**
+because the thresholds are not externally calibrated. `scripts/benchmark_incremental_assignment.py`
+compares the architecture with the centroid and fixed multi-prototype
+baselines; see [EVALUATION.md](EVALUATION.md).
+
 ## Background refinement and defaults
 
 Quality metadata for older index rows can be filled in the background from

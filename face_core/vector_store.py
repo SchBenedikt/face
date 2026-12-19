@@ -50,6 +50,11 @@ from face_core.identity_feedback import (
     record_different_between,
     record_same,
 )
+from face_core.incremental_identity import (
+    DEFAULT_POLICY as DEFAULT_INCREMENTAL_POLICY,
+    IncrementalPolicy,
+    select_identity,
+)
 from face_core.settings_store import (
     active_embedding_pipeline_metadata,
     active_embedding_pipeline_version,
@@ -1511,6 +1516,7 @@ class FaceVectorStore:
         assignment_source: str = "manual_review",
         suggested_similarity: Optional[float] = None,
         actor: str = "local-user",
+        reviewed: bool = True,
     ) -> Optional[str]:
         """
         Assign extended person data to a face
@@ -1641,8 +1647,29 @@ class FaceVectorStore:
                 "to_person_id": person_id,
                 "to_name": full_name,
                 "to_fields": to_fields,
-                "reviewed": True,
+                "reviewed": bool(reviewed),
             })
+
+            # A manual reassignment is a permanent correction: remember that
+            # this face differs from the old person's other faces so later
+            # incremental assignment never puts it back.
+            if current_person_id and current_person_id != person_id:
+                old_other_ids = [
+                    str(other.get("face_id") or "")
+                    for other in self.get_faces_by_person_id(current_person_id)
+                    if str(other.get("face_id") or "") != str(face_id)
+                ]
+                if old_other_ids:
+                    try:
+                        record_different_between(
+                            [str(face_id)],
+                            old_other_ids,
+                            source="manual_correction",
+                            actor=actor,
+                            path=self._identity_feedback_path,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - assignment already succeeded
+                        logger.warning("Could not record reassignment correction: %s", exc)
 
             # Update face metadata with extended person info
             person_metadata = {
@@ -1779,6 +1806,24 @@ class FaceVectorStore:
             if not existing_face:
                 return False
             metadata = existing_face.get("metadata") or {}
+            old_person_id = str(metadata.get("person_id") or "").strip()
+            if old_person_id:
+                old_other_ids = [
+                    str(other.get("face_id") or "")
+                    for other in self.get_faces_by_person_id(old_person_id)
+                    if str(other.get("face_id") or "") != str(face_id)
+                ]
+                if old_other_ids:
+                    try:
+                        record_different_between(
+                            [str(face_id)],
+                            old_other_ids,
+                            source="manual_correction",
+                            actor=actor,
+                            path=self._identity_feedback_path,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - removal already succeeded
+                        logger.warning("Could not record removal correction: %s", exc)
             try:
                 history = json.loads(metadata.get("assignment_history", "[]"))
             except (TypeError, ValueError):
@@ -2137,6 +2182,7 @@ class FaceVectorStore:
                     'prototypes': prototypes,
                     'prototype_face_ids': [face_ids[index] for index in selected],
                     'prototype_qualities': [qualities[index] for index in selected],
+                    'face_ids': list(face_ids),
                     'metadata': metadata_by_person.get(person_id, {}),
                 }
             return models
@@ -2558,6 +2604,212 @@ class FaceVectorStore:
     def clear_identity_feedback(self) -> bool:
         """Forget all learned same-person / different-people feedback."""
         return clear_feedback(self._identity_feedback_path)
+
+    @staticmethod
+    def _has_manual_identity_correction(metadata: Dict[str, Any]) -> bool:
+        """Return True when a face was explicitly unnamed or undone."""
+        try:
+            history = json.loads((metadata or {}).get("assignment_history", "[]"))
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(history, list):
+            return False
+        return any(
+            isinstance(event, dict)
+            and event.get("action") in {"removed", "undo", "undo_merge"}
+            for event in history
+        )
+
+    def assign_new_faces_incrementally(
+        self,
+        face_ids: Optional[List[str]] = None,
+        *,
+        policy: Optional[IncrementalPolicy] = None,
+        apply: bool = True,
+        limit: Optional[int] = None,
+        candidate_results: int = 80,
+        secondary_resolver: Any = None,
+        actor: str = "incremental",
+    ) -> Dict[str, Any]:
+        """Assign unnamed faces to existing named identities by vector search.
+
+        Candidate identities come from vector-search hits on similar individual
+        faces. Each candidate is scored with the existing multi-prototype model
+        and the adaptive, quality-aware policy in
+        :mod:`face_core.incremental_identity`. Named faces and faces with manual
+        removal/undo history are never changed. ``apply=False`` returns the
+        decisions without writing metadata. This method is opt-in; the default
+        application setting keeps it off.
+        """
+        active_policy = policy or DEFAULT_INCREMENTAL_POLICY
+        result: Dict[str, Any] = {
+            "success": True,
+            "applied": bool(apply),
+            "policy": active_policy.to_dict(),
+            "examined": 0,
+            "planned_assignments": 0,
+            "assigned": 0,
+            "unassigned": 0,
+            "reason_counts": {},
+            "decisions": [],
+            "error": None,
+        }
+        try:
+            status = self.get_embedding_pipeline_status()
+            if not status["compatible"]:
+                result["success"] = False
+                result["error"] = "The index must be rebuilt with the current face pipeline."
+                return result
+            models = self._person_prototypes()
+            if not models:
+                result["error"] = None
+                return result
+            face_to_person: Dict[str, str] = {}
+            for person_id, model in models.items():
+                for known_face_id in model.get("face_ids") or model.get("prototype_face_ids") or []:
+                    face_to_person[str(known_face_id)] = str(person_id)
+            feedback = load_feedback(self._identity_feedback_path)
+            same_linked_faces: set[str] = set()
+            for pair in feedback.get("same") or []:
+                try:
+                    same_linked_faces.add(str(pair[0]))
+                    same_linked_faces.add(str(pair[1]))
+                except (TypeError, IndexError):
+                    continue
+
+            if face_ids is not None:
+                query_ids = [str(face_id) for face_id in face_ids if str(face_id)]
+            else:
+                unnamed = [
+                    str(row.get("face_id") or "")
+                    for row in self.get_all_faces_metadata()
+                    if not str((row.get("metadata") or {}).get("person_id") or "").strip()
+                    and str(row.get("face_id") or "")
+                ]
+                query_ids = unnamed
+            if limit is not None:
+                query_ids = query_ids[: max(0, int(limit))]
+            result["examined"] = len(query_ids)
+
+            decisions: List[Dict[str, Any]] = []
+            reason_counts: Dict[str, int] = {}
+            planned = 0
+            assigned = 0
+            for face_id in query_ids:
+                face_row = self.get_face_by_id(face_id)
+                if not face_row or face_row.get("embedding") is None:
+                    continue
+                metadata = face_row.get("metadata") or {}
+                if str(metadata.get("person_id") or "").strip():
+                    continue
+                if (
+                    self._has_manual_identity_correction(metadata)
+                    and face_id not in same_linked_faces
+                ):
+                    decision = {
+                        "face_id": face_id,
+                        "action": "leave_unassigned",
+                        "person_id": None,
+                        "reason": "manual_correction",
+                    }
+                    decisions.append(decision)
+                    reason_counts["manual_correction"] = reason_counts.get("manual_correction", 0) + 1
+                    continue
+                embedding = normalise_embedding(face_row["embedding"])
+                if not np.any(embedding):
+                    continue
+
+                hits = self.search_similar_faces(
+                    embedding,
+                    n_results=max(1, int(candidate_results)),
+                    min_similarity=active_policy.candidate_lower_bound(),
+                )
+                candidate_person_ids = {
+                    str((hit.get("metadata") or {}).get("person_id") or "")
+                    for hit in hits
+                    if str(hit.get("id") or hit.get("face_id") or "") != face_id
+                }
+                candidate_person_ids.discard("")
+                candidate_person_ids &= set(models)
+                # Same-person feedback can link a face to a person whose
+                # faces were not in the vector-search result list.
+                for pair in feedback.get("same") or []:
+                    try:
+                        if face_id in (str(pair[0]), str(pair[1])):
+                            other = str(pair[1]) if face_id == str(pair[0]) else str(pair[0])
+                            linked_person = face_to_person.get(other)
+                            if linked_person:
+                                candidate_person_ids.add(linked_person)
+                    except (TypeError, IndexError):
+                        continue
+                candidate_models = {
+                    person_id: models[person_id]
+                    for person_id in sorted(candidate_person_ids)
+                }
+                decision = select_identity(
+                    embedding,
+                    candidate_models,
+                    face_id=face_id,
+                    feedback=feedback,
+                    face_to_person=face_to_person,
+                    policy=active_policy,
+                    query_quality=metadata.get("quality_score"),
+                    secondary_resolver=secondary_resolver,
+                )
+                if decision.get("action") == "assign":
+                    planned += 1
+                    target_person = str(decision.get("person_id") or "")
+                    target_model = models.get(target_person) or {}
+                    target_metadata = target_model.get("metadata") or {}
+                    person_data = {
+                        field: str(target_metadata.get(field) or "")
+                        for field in (
+                            "first_name", "middle_names", "last_name",
+                            "birth_date", "birth_place", "notes",
+                        )
+                    }
+                    if apply and target_person:
+                        assigned_person = self.assign_person_name(
+                            face_id,
+                            person_data,
+                            person_id=target_person,
+                            allow_reassignment=False,
+                            assignment_source="incremental_identity",
+                            suggested_similarity=decision.get("score"),
+                            actor=actor,
+                            reviewed=False,
+                        )
+                        if assigned_person:
+                            assigned += 1
+                            decision["assigned"] = True
+                        else:
+                            decision = {
+                                **decision,
+                                "action": "leave_unassigned",
+                                "reason": "assignment_failed",
+                                "person_id": None,
+                                "assigned": False,
+                            }
+                    else:
+                        decision["assigned"] = False
+                if decision.get("action") != "assign":
+                    reason = str(decision.get("reason") or "unassigned")
+                    reason_counts[reason] = reason_counts.get(reason, 0) + 1
+                decisions.append(decision)
+
+            result.update({
+                "planned_assignments": planned,
+                "assigned": assigned,
+                "unassigned": sum(reason_counts.values()),
+                "reason_counts": reason_counts,
+                "decisions": decisions,
+            })
+            return result
+        except Exception as exc:  # noqa: BLE001 - keep API errors structured
+            logger.exception("Incremental identity assignment failed")
+            result["success"] = False
+            result["error"] = str(exc)
+            return result
 
     def get_face_groups(
         self,

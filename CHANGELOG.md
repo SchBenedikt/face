@@ -8,6 +8,8 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Incremental identity assignment (opt-in):** `face_core/incremental_identity.py` combines vector-search candidate faces, quality-weighted multi-prototype scoring, adaptive thresholds and ambiguity margins, permanent user-correction checks and an optional secondary resolver hook. Ambiguous or low-quality faces stay unassigned; named faces are never changed. `FaceVectorStore.assign_new_faces_incrementally` supports dry-run decisions and batch processing can opt in via the `incremental_assignment` setting (`off` default). The synthetic benchmark in `scripts/benchmark_incremental_assignment.py` compares it with centroid and fixed multi-prototype baselines.
+- **Permanent manual corrections:** removing a name or reassigning a face records different-person feedback against the old person's faces, and faces with remove/undo history are skipped by incremental assignment.
 - **Best-result defaults:** the default recognition profile is now **Maximum Accuracy** (conservative grouping threshold and ambiguity margin) on the validated Buffalo_L model with RetinaFace-first detector order and quality-aware multi-prototype matching. Fast, Balanced and Custom stay selectable.
 - **Small-face tiled detection:** large images (longest side >= 1024 px) with no full-frame face are retried on overlapping tiles; duplicates are merged by box overlap. The setting `tiled_detection` (`auto` default, `off`, `always`) is part of the pipeline identity, which is bumped to v8.
 - **Person merge undo:** a confirmed merge can be undone from **People** while it is the latest edit on each face; changed faces are skipped. Merge history now stores old and new person fields.

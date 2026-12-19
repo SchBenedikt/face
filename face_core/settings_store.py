@@ -37,6 +37,7 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
     ),
     "detector_backend": ("auto", str, 0, 0),
     "tiled_detection": ("auto", str, 0, 0),
+    "incremental_assignment": ("off", str, 0, 0),
     "recognition_profile": (DEFAULT_PROFILE, str, 0, 0),
 }
 
@@ -54,6 +55,7 @@ CHOICES: Dict[str, Tuple[str, ...]] = {
         "ssd",
     ),
     "tiled_detection": ("auto", "off", "always"),
+    "incremental_assignment": ("off", "auto"),
 }
 
 # Backwards-compatible per-model threshold views derived from the registry.

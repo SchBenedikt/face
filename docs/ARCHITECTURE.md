@@ -46,6 +46,7 @@ local ChromaDB collection and indexed image paths.
   and clustering metrics.
 - **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy default, Custom).
 - **`face_core/model_integrity.py`** – local SHA-256 baseline for downloaded model weight files.
+- **`face_core/incremental_identity.py`** – opt-in incremental assignment: vector-search candidate identities, quality-weighted multi-prototype scoring, adaptive thresholds/margins, permanent user-correction checks and an optional secondary resolver hook.
 - **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
   resumable quality-metadata backfill and its background job manager with
   progress, speed/ETA, cancellation and persisted status.
@@ -85,9 +86,13 @@ local ChromaDB collection and indexed image paths.
   Model-specific normalization and thresholds come from
   `face_core/model_registry.py` (see [MODELS.md](MODELS.md)). Vectors from
   different model spaces are never mixed.
-- Each detected face gets a quality profile; named people are represented by
+  - Each detected face gets a quality profile; named people are represented by
   multiple diverse, quality-weighted prototype faces for matching (see
-  [CLUSTERING.md](CLUSTERING.md)).
+  [CLUSTERING.md](CLUSTERING.md)). When the opt-in setting
+  `incremental_assignment` is `auto`, newly processed unnamed faces are
+  matched against vector-search candidate identities with adaptive quality
+  and ambiguity margins; ambiguous faces stay unassigned and manual
+  corrections are permanent.
 - Embeddings live in the local ChromaDB collection; search converts
   ChromaDB distances to cosine similarity and ranks indexed images. Scores
   are ranking signals (shown as percentages), not probabilities.
