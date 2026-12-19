@@ -238,3 +238,38 @@ def clear_feedback(path: Optional[str | Path] = None) -> bool:
         except OSError:
             return False
     return not target.exists()
+
+
+def remove_face_ids(
+    face_ids: Iterable[str],
+    path: Optional[str | Path] = None,
+) -> int:
+    """Remove all feedback constraints that mention deleted faces.
+
+    Returns the number of removed pairs. The feedback file is updated
+    atomically; an unreadable or missing file is left untouched.
+    """
+    deleted = {str(face_id) for face_id in face_ids if str(face_id)}
+    if not deleted:
+        return 0
+    target = Path(path) if path is not None else feedback_path()
+    if not target.is_file():
+        return 0
+    with _LOCK:
+        raw = _read_raw(target)
+        if not raw:
+            return 0
+        removed = 0
+        for verdict in ("same", "different"):
+            pairs = _coerce_pairs(raw.get(verdict))
+            kept = {pair for pair in pairs if not (set(pair) & deleted)}
+            removed += len(pairs) - len(kept)
+            raw[verdict] = [list(pair) for pair in sorted(kept)]
+        events = raw.get("events") if isinstance(raw.get("events"), list) else []
+        raw["events"] = [
+            event for event in events
+            if not (set(str(value) for value in (event.get("face_ids") or [])) & deleted)
+        ]
+        raw["version"] = FEEDBACK_VERSION
+        _write_raw(target, raw)
+    return removed

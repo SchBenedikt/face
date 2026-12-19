@@ -10,7 +10,7 @@ os.environ['CHROMA_DISABLE_TELEMETRY'] = '1'
 import chromadb
 import numpy as np
 from pathlib import Path
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Iterable, List, Dict, Any, Optional, Tuple
 import logging
 import json
 import sqlite3
@@ -50,6 +50,7 @@ from face_core.identity_feedback import (
     record_different,
     record_different_between,
     record_same,
+    remove_face_ids,
 )
 from face_core.incremental_identity import (
     DEFAULT_POLICY as DEFAULT_INCREMENTAL_POLICY,
@@ -259,6 +260,25 @@ def get_shared_vector_store(
             # persisted settings instead of keeping the first-seen one.
             store.refresh_embedding_pipeline_version()
         return store
+
+
+class FaceDeletionError(RuntimeError):
+    """Raised when biometric data could not be removed completely.
+
+    ``remaining_ids`` lists known rows that still exist. Retrying the same
+    delete operation is safe: partial deletions are idempotent.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        remaining_ids: Optional[List[str]] = None,
+        errors: Optional[List[str]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.remaining_ids = list(remaining_ids or [])
+        self.errors = list(errors or [])
 
 
 class FaceVectorStore:
@@ -702,43 +722,95 @@ class FaceVectorStore:
                         stale.append(ids[index])
                 offset += chunk_size
 
-            for start in range(0, len(stale), 500):
-                self.collection.delete(ids=stale[start:start + 500])
+            for face_id in stale:
+                self.delete_face(face_id)
 
             self.invalidate_stats_cache()
             self._pipeline_status_cache = None
             logger.info(f"Pruned {len(stale)} face(s) with missing image files")
             return len(stale)
+        except FaceDeletionError:
+            raise
         except Exception as e:
             logger.error(f"Error pruning missing faces: {e}")
-            return 0
+            raise FaceDeletionError(
+                f"Could not prune missing faces: {e}",
+                remaining_ids=[],
+                errors=[str(e)],
+            ) from e
     
     def search_similar_faces(
-        self, 
-        query_embedding: np.ndarray, 
+        self,
+        query_embedding: np.ndarray,
         n_results: int = 10,
-        min_similarity: float = SIMILARITY_THRESHOLD
+        min_similarity: float = SIMILARITY_THRESHOLD,
+        *,
+        offset: int = 0,
+        max_candidates: int = 500,
     ) -> List[Dict[str, Any]]:
-        """
-        Find faces similar to a query embedding.
+        """Find faces similar to a query embedding (ranked list)."""
+        page = self.search_similar_faces_page(
+            query_embedding,
+            n_results=n_results,
+            min_similarity=min_similarity,
+            offset=offset,
+            max_candidates=max_candidates,
+        )
+        return page["faces"]
+
+    def search_similar_faces_page(
+        self,
+        query_embedding: np.ndarray,
+        n_results: int = 10,
+        min_similarity: float = SIMILARITY_THRESHOLD,
+        *,
+        offset: int = 0,
+        max_candidates: int = 500,
+    ) -> Dict[str, Any]:
+        """Search similar faces with pagination and completeness metadata.
 
         Embeddings are stored unit-normalised, so ChromaDB's L2 distance maps
         directly onto cosine similarity. Only the nearest candidates are
         requested and no embeddings are transferred back, which keeps a search
         in the low milliseconds instead of several seconds.
+
+        Result keys: ``faces`` (the requested page), ``offset``, ``limit``,
+        ``returned``, ``has_more``, ``complete`` (the whole compatible index
+        was scanned), ``scanned_candidates``, ``collection_size``,
+        ``candidate_cap``, ``candidate_cap_reached``, ``error`` and
+        ``pipeline_compatible``. Scores are approximate nearest-neighbour
+        results when the index is larger than ``candidate_cap``.
         """
+        offset = max(0, int(offset))
+        n_results = max(1, int(n_results))
+        max_candidates = max(1, int(max_candidates))
+        empty_page: Dict[str, Any] = {
+            "faces": [],
+            "offset": offset,
+            "limit": n_results,
+            "returned": 0,
+            "has_more": False,
+            "complete": True,
+            "scanned_candidates": 0,
+            "collection_size": 0,
+            "candidate_cap": max_candidates,
+            "candidate_cap_reached": False,
+            "pipeline_compatible": True,
+            "error": None,
+        }
         try:
             query_list = normalise_embedding(query_embedding)
             if not np.any(query_list):
                 logger.warning("Query embedding has zero norm")
-                return []
+                return {**empty_page, "error": "zero_norm_query"}
 
             try:
                 collection_size = self.collection.count()
             except Exception:
                 collection_size = 0
+            empty_page["collection_size"] = collection_size
             if collection_size == 0:
-                return []
+                return empty_page
 
             status = self.get_embedding_pipeline_status()
             if not status["compatible"]:
@@ -747,7 +819,11 @@ class FaceVectorStore:
                     status.get("stored_version"),
                     self._embedding_pipeline_version,
                 )
-                return []
+                return {
+                    **empty_page,
+                    "pipeline_compatible": False,
+                    "error": "pipeline_mismatch",
+                }
 
             collection_metadata = dict(self.collection.metadata or {})
             collection_configuration = getattr(self.collection, "configuration", {}) or {}
@@ -768,11 +844,15 @@ class FaceVectorStore:
             ).lower()
             if distance_space not in {"l2", "cosine", "ip"}:
                 logger.error("Unsupported Chroma distance space %r; refusing to mis-score results", distance_space)
-                return []
+                return {**empty_page, "error": "unsupported_distance_space"}
 
-            # Trade a little recall for a lot of speed: the old code asked for
-            # up to 20,000 neighbours including their embeddings.
-            search_n = int(min(max(n_results * 3, 50), 500, collection_size))
+            # Fetch enough near neighbours for the requested page. The cap is
+            # explicit and reported back so callers can tell when a result
+            # covers the whole index or only the top candidates.
+            needed = offset + n_results
+            search_n = int(
+                min(max(needed * 3, needed, 50), max_candidates, collection_size)
+            )
 
             # HNSW's default ef_search is 100. Requests for larger candidate
             # sets can otherwise return fewer useful neighbors than requested,
@@ -844,11 +924,26 @@ class FaceVectorStore:
                 f"Found {len(similar_faces)} similar faces above {min_similarity:.2f} "
                 f"(top: {top_score:.1f}%)"
             )
-            return similar_faces[:n_results]
+            page_faces = similar_faces[offset: offset + n_results]
+            complete = search_n >= collection_size
+            cap_reached = search_n >= max_candidates and collection_size > search_n
+            has_more = len(similar_faces) > offset + n_results or (
+                not complete and len(similar_faces) > offset
+            )
+            return {
+                **empty_page,
+                "faces": page_faces,
+                "returned": len(page_faces),
+                "has_more": bool(has_more),
+                "complete": bool(complete),
+                "scanned_candidates": search_n,
+                "collection_size": collection_size,
+                "candidate_cap_reached": bool(cap_reached),
+            }
 
         except Exception as e:
             logger.error(f"Error searching similar faces: {e}")
-            return []
+            return {**empty_page, "error": f"search_failed: {e}"}
     def _calculate_enhanced_similarity(self, embedding1: np.ndarray, embedding2: np.ndarray) -> Dict[str, float]:
         """
         Calculate similarity metrics for two embeddings.
@@ -1073,44 +1168,173 @@ class FaceVectorStore:
             logger.error(f"Error updating face metadata batch: {exc}")
             return updated
 
-    def delete_face(self, face_id: str) -> bool:
-        """Delete one face from the vector store or the detected-face sidecar."""
+    def _invalidate_after_delete(self, removed_ids: Iterable[str]) -> None:
+        """Drop every cache that could still expose a deleted face."""
+        self.invalidate_stats_cache()
+        self._pipeline_status_cache = None
         try:
-            removed_sidecar = self.detected_face_store.delete_face(face_id)
-            try:
-                self.collection.delete(ids=[face_id])
-            except Exception:  # noqa: BLE001 - sidecar-only faces have no vector row
-                pass
-            self.invalidate_stats_cache()
-            self._pipeline_status_cache = None
+            remove_face_ids(
+                removed_ids, path=self._identity_feedback_path
+            )
+        except Exception as exc:  # noqa: BLE001 - deletion already enforced
+            logger.warning("Could not prune feedback for deleted faces: %s", exc)
+        try:
+            from face_core.ui_cache import clear_thumbnail_cache
+
+            clear_thumbnail_cache()
+        except Exception as exc:  # noqa: BLE001 - UI may not be installed
+            logger.debug("Could not clear thumbnail cache: %s", exc)
+
+    def _vector_ids_present(self, ids: Iterable[str]) -> List[str]:
+        wanted = [str(face_id) for face_id in ids if str(face_id)]
+        if not wanted:
+            return []
+        rows = self.collection.get(ids=wanted, include=[])
+        return [str(value) for value in (rows.get("ids") or [])]
+
+    def delete_face(self, face_id: str) -> bool:
+        """Delete one face from vectors, sidecar and derived data.
+
+        Raises :class:`FaceDeletionError` when a storage backend fails or a
+        row remains after deletion. The operation is idempotent, so a retry
+        after a partial failure completes the remaining deletions.
+        """
+        face_id = str(face_id)
+        if not face_id:
+            raise ValueError("face_id must not be empty")
+        errors: List[str] = []
+        vector_present: List[str] = []
+        sidecar_present = False
+        try:
+            vector_present = self._vector_ids_present([face_id])
+        except Exception as exc:  # noqa: BLE001 - report storage failure
+            errors.append(f"vector inspection failed: {exc}")
+        try:
+            sidecar_present = self.detected_face_store.get_face(face_id) is not None
+        except Exception as exc:  # noqa: BLE001 - report storage failure
+            errors.append(f"sidecar inspection failed: {exc}")
+        if errors:
+            self._invalidate_after_delete([face_id])
+            raise FaceDeletionError(
+                f"Could not inspect face {face_id} before deletion: "
+                + "; ".join(errors),
+                remaining_ids=[face_id],
+                errors=errors,
+            )
+        existed = bool(vector_present) or sidecar_present
+        if existed:
+            if vector_present:
+                try:
+                    self.collection.delete(ids=[face_id])
+                except Exception as exc:  # noqa: BLE001 - report storage failure
+                    errors.append(f"vector delete failed: {exc}")
+            if sidecar_present:
+                try:
+                    self.detected_face_store.delete_face(face_id)
+                except Exception as exc:  # noqa: BLE001 - report storage failure
+                    errors.append(f"sidecar delete failed: {exc}")
+
+        remaining: List[str] = []
+        try:
+            remaining.extend(self._vector_ids_present([face_id]))
+        except Exception as exc:  # noqa: BLE001 - report verification failure
+            errors.append(f"vector verification failed: {exc}")
+            remaining.append(face_id)
+        try:
+            if self.detected_face_store.get_face(face_id) is not None:
+                remaining.append(face_id)
+        except Exception as exc:  # noqa: BLE001 - report verification failure
+            errors.append(f"sidecar verification failed: {exc}")
+            remaining.append(face_id)
+
+        self._invalidate_after_delete([face_id])
+        if errors or remaining:
+            unique_remaining = sorted(set(remaining))
+            logger.error(
+                "Deletion of face %s incomplete; remaining=%s errors=%s",
+                face_id, unique_remaining, errors,
+            )
+            raise FaceDeletionError(
+                f"Deletion of face {face_id} was incomplete; retry the delete",
+                remaining_ids=unique_remaining,
+                errors=errors,
+            )
+        if existed:
             logger.info(f"Deleted face {face_id}")
-            return True
-        except Exception as e:
-            logger.error(f"Error deleting face {face_id}: {e}")
-            return False
+        return existed
     
     def delete_faces_by_image_path(self, image_path: str) -> int:
         """Delete every face whose metadata points at ``image_path``.
 
-        Returns the number of removed embeddings. The statistics cache is
-        invalidated so counters do not keep the old values.
+        Raises :class:`FaceDeletionError` if vector or sidecar deletion fails
+        or rows remain. Retrying completes a partial deletion.
         """
+        image_path = str(image_path)
+        errors: List[str] = []
+        ids: List[str] = []
         try:
             existing = self.collection.get(
-                where={"image_path": str(image_path)},
+                where={"image_path": image_path},
                 include=[],
             )
-            ids = list(existing.get("ids") or [])
-            if ids:
+            ids = [str(value) for value in (existing.get("ids") or [])]
+        except Exception as exc:  # noqa: BLE001 - report storage failure
+            self._invalidate_after_delete([])
+            raise FaceDeletionError(
+                f"Could not inspect faces for image {image_path}: {exc}",
+                errors=[str(exc)],
+            ) from exc
+
+        sidecar_rows = []
+        try:
+            sidecar_rows = self.detected_face_store.get_faces_for_image(image_path)
+        except Exception as exc:  # noqa: BLE001 - report storage failure
+            errors.append(f"sidecar inspection failed: {exc}")
+        sidecar_ids = [str(row.get("face_id") or "") for row in sidecar_rows]
+
+        if ids:
+            try:
                 self.collection.delete(ids=ids)
-                self._pipeline_status_cache = None
-                logger.info(f"Deleted {len(ids)} face(s) for image {image_path}")
-            sidecar_removed = self.detected_face_store.delete_faces_by_image_path(str(image_path))
-            self.invalidate_stats_cache()
-            return len(ids) + sidecar_removed
-        except Exception as e:
-            logger.error(f"Error deleting faces for {image_path}: {e}")
-            return 0
+            except Exception as exc:  # noqa: BLE001 - report storage failure
+                errors.append(f"vector delete failed: {exc}")
+        if sidecar_ids:
+            try:
+                self.detected_face_store.delete_faces_by_image_path(image_path)
+            except Exception as exc:  # noqa: BLE001 - report storage failure
+                errors.append(f"sidecar delete failed: {exc}")
+
+        remaining: List[str] = []
+        try:
+            existing = self.collection.get(
+                where={"image_path": image_path}, include=[]
+            )
+            remaining.extend(str(value) for value in (existing.get("ids") or []))
+        except Exception as exc:  # noqa: BLE001 - report verification failure
+            errors.append(f"vector verification failed: {exc}")
+        try:
+            remaining.extend(
+                str(row.get("face_id") or "")
+                for row in self.detected_face_store.get_faces_for_image(image_path)
+            )
+        except Exception as exc:  # noqa: BLE001 - report verification failure
+            errors.append(f"sidecar verification failed: {exc}")
+
+        removed_ids = set(ids) | set(sidecar_ids)
+        self._invalidate_after_delete(removed_ids)
+        if errors or any(remaining):
+            unique_remaining = sorted({value for value in remaining if value})
+            logger.error(
+                "Deletion for image %s incomplete; remaining=%s errors=%s",
+                image_path, unique_remaining, errors,
+            )
+            raise FaceDeletionError(
+                f"Deletion for image {image_path} was incomplete; retry the delete",
+                remaining_ids=unique_remaining,
+                errors=errors,
+            )
+        if removed_ids:
+            logger.info(f"Deleted {len(removed_ids)} face(s) for image {image_path}")
+        return len(removed_ids)
 
     def invalidate_stats_cache(self) -> None:
         """Drop the in-memory and on-disk statistics cache."""
@@ -2996,6 +3220,8 @@ class FaceVectorStore:
         incremental_policy: Optional[IncrementalPolicy] = None,
         secondary_resolver: Any = None,
         candidate_neighbors: int = 48,
+        candidate_state: Optional[Dict[str, Any]] = None,
+        candidate_max_lookups: Optional[int] = None,
         progress_callback: Any = None,
         cancel_event: Any = None,
         action_callback: Any = None,
@@ -3077,11 +3303,16 @@ class FaceVectorStore:
                     min_similarity=max(0.0, active_policy.proposal_threshold - 0.10),
                 )
 
+            if candidate_state is None:
+                candidate_state = {}
             candidate_pairs = set(find_candidate_pairs_indexed(
                 profiles,
                 neighbor_lookup,
                 max_neighbors=int(candidate_neighbors),
+                max_lookups=candidate_max_lookups,
+                state=candidate_state,
             ))
+            result["candidate_state"] = dict(candidate_state)
             feedback = load_feedback(self._identity_feedback_path)
             face_to_person = {
                 face_id: str(( metadata_by_id.get(face_id) or {}).get("person_id") or "").strip()
@@ -3108,8 +3339,9 @@ class FaceVectorStore:
             )
             result["report"] = report
             applied_actions: List[Dict[str, Any]] = []
+            candidate_scan_complete = bool(candidate_state.get("completed", True))
 
-            if apply_auto and report.get("auto_merges"):
+            if apply_auto and candidate_scan_complete and report.get("auto_merges"):
                 for proposal in report["auto_merges"]:
                     if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
                         result["cancelled"] = True
@@ -3142,7 +3374,7 @@ class FaceVectorStore:
                             except Exception:  # noqa: BLE001
                                 pass
 
-            if reevaluate_unassigned:
+            if reevaluate_unassigned and candidate_scan_complete:
                 if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
                     result["cancelled"] = True
                 else:
@@ -3222,9 +3454,14 @@ class FaceVectorStore:
                     result["unassigned_reevaluation"] = reevaluation
 
             result["applied_actions"] = applied_actions
+            candidate_info = result.get("candidate_state") or {}
+            result["candidate_complete"] = bool(candidate_info.get("completed", True))
             result["summary"] = {
                 "profiles": len(profiles),
                 "candidate_pairs": len(candidate_pairs),
+                "candidate_scan_complete": bool(candidate_info.get("completed", True)),
+                "candidate_lookups_done": int(candidate_info.get("lookups_done") or 0),
+                "candidate_lookups_total": int(candidate_info.get("total_lookups") or 0),
                 "merge_proposals": len(report.get("merge_proposals") or []),
                 "auto_merges_planned": len(report.get("auto_merges") or []),
                 "auto_merges_applied": sum(

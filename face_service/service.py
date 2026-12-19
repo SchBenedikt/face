@@ -41,10 +41,13 @@ from typing import Any
 
 from .config import FaceServiceConfig
 from .errors import (
+    FaceDeletionError as ServiceDeletionError,
     FaceNotFoundError,
     FaceServiceError,
     InvalidImageError,
     NoFaceDetectedError,
+    PathNotAllowedError,
+    UploadTooLargeError,
 )
 from face_core.detection_policy import (
     DetectionPolicy,
@@ -64,6 +67,7 @@ from .models import (
     IndexResult,
     PersonRecord,
     SearchHit,
+    SearchPage,
 )
 
 ImageSource = Any  # str | Path | bytes | numpy array (duck-typed on purpose)
@@ -384,10 +388,15 @@ class FaceService:
         resume: bool = False,
     ) -> dict[str, Any]:
         """Start (or reuse) the background missed-face recovery job."""
+        checked_paths = (
+            [str(self._check_path_allowed(path)) for path in paths]
+            if paths
+            else None
+        )
         job = detection_rescan_jobs.start(
             self._ensure_store(),
             self._ensure_engine(),
-            paths=[str(path) for path in paths] if paths else None,
+            paths=checked_paths,
             preview=preview,
             apply=apply,
             limit=limit,
@@ -453,6 +462,29 @@ class FaceService:
         # Duck-typed array-like (numpy array in real use): hand it to the engine.
         return source
 
+    # -- path authorization -----------------------------------------------------
+    def _check_path_allowed(self, path: str | Path) -> Path:
+        """Resolve ``path`` and reject it when outside configured roots.
+
+        With no configured roots (the default for local use) every path is
+        accepted. When ``FACE_SERVICE_ALLOWED_ROOTS`` is set, only files and
+        directories below those roots may be indexed or rescanned.
+        """
+        resolved = Path(path).expanduser().resolve()
+        roots = tuple(self.config.allowed_roots or ())
+        if not roots:
+            return resolved
+        for root in roots:
+            try:
+                resolved.relative_to(Path(root).expanduser().resolve())
+                return resolved
+            except ValueError:
+                continue
+        raise PathNotAllowedError(
+            f"path is outside the configured allowed roots: {resolved}",
+            details={"roots": [str(Path(root).expanduser().resolve()) for root in roots]},
+        )
+
     # -- indexing -------------------------------------------------------------
     def index_image(self, image_path: str | Path) -> IndexResult:
         """Detect faces in one image file and store their embeddings.
@@ -461,7 +493,7 @@ class FaceService:
         ids). A valid image without faces removes its old rows. On a
         processing error existing rows are preserved and ``error`` is set.
         """
-        path = Path(image_path).expanduser()
+        path = self._check_path_allowed(image_path)
         if not path.is_file():
             return IndexResult(str(path), error=f"image file not found: {path}")
         engine = self._ensure_engine()
@@ -521,6 +553,7 @@ class FaceService:
                 "detection_backend", "detection_state", "alignment_state",
                 "embedding_status", "embedding_trust", "recognition_state",
                 "detected_but_unrecognized", "manual_confirmed", "landmarks",
+                "processing_errors",
             ):
                 if face.get(field) is not None:
                     metadata[field] = face[field]
@@ -559,7 +592,7 @@ class FaceService:
 
     def index_directory(self, directory: str | Path, *, recursive: bool = True) -> list[IndexResult]:
         """Index every image file directly in (or below) ``directory``."""
-        root = Path(directory).expanduser()
+        root = self._check_path_allowed(directory)
         if not root.is_dir():
             raise FaceServiceError(f"directory not found: {root}")
         from face_core.utils import IMAGE_EXTENSIONS
@@ -578,9 +611,9 @@ class FaceService:
         and are not duplicated. The stored path is the result's image_path.
         """
         if len(data) > self.config.max_image_bytes:
-            return IndexResult(
-                filename,
-                error=f"image exceeds {self.config.max_image_bytes} bytes limit",
+            raise UploadTooLargeError(
+                f"image exceeds {self.config.max_image_bytes} bytes limit",
+                details={"max_image_bytes": int(self.config.max_image_bytes)},
             )
         suffix = Path(filename).suffix.lower() or ".jpg"
         digest = hashlib.sha256(bytes(data)).hexdigest()
@@ -650,8 +683,30 @@ class FaceService:
         face_index: int = 0,
         limit: int | None = None,
         min_similarity: float | None = None,
+        offset: int = 0,
     ) -> list[SearchHit]:
         """Find indexed faces similar to face ``face_index`` of an image."""
+        return list(
+            self.search_by_image_page(
+                source,
+                face_index=face_index,
+                limit=limit,
+                min_similarity=min_similarity,
+                offset=offset,
+            ).hits
+        )
+
+    def search_by_image_page(
+        self,
+        source: ImageSource,
+        *,
+        face_index: int = 0,
+        limit: int | None = None,
+        min_similarity: float | None = None,
+        offset: int = 0,
+        max_candidates: int = 500,
+    ) -> SearchPage:
+        """Search by image face and return hits plus completeness metadata."""
         array = self._load_array(source)
         engine = self._ensure_engine()
         boxes = engine.detect_faces(array)
@@ -664,7 +719,13 @@ class FaceService:
         embedding = engine.extract_face_embedding(array, tuple(boxes[face_index]))
         if embedding is None:
             raise FaceServiceError("face embedding extraction failed for the selected face")
-        return self.search_by_embedding(embedding, limit=limit, min_similarity=min_similarity)
+        return self.search_by_embedding_page(
+            embedding,
+            limit=limit,
+            min_similarity=min_similarity,
+            offset=offset,
+            max_candidates=max_candidates,
+        )
 
     def search_by_embedding(
         self,
@@ -672,20 +733,73 @@ class FaceService:
         *,
         limit: int | None = None,
         min_similarity: float | None = None,
+        offset: int = 0,
     ) -> list[SearchHit]:
         """Search by a raw embedding vector (must belong to the bundled pipeline)."""
+        return list(
+            self.search_by_embedding_page(
+                embedding, limit=limit, min_similarity=min_similarity, offset=offset
+            ).hits
+        )
+
+    def search_by_embedding_page(
+        self,
+        embedding: Any,
+        *,
+        limit: int | None = None,
+        min_similarity: float | None = None,
+        offset: int = 0,
+        max_candidates: int = 500,
+    ) -> SearchPage:
+        """Search by embedding with offset/limit and completeness metadata."""
         threshold = self.config.similarity_threshold if min_similarity is None else float(min_similarity)
         if not 0.0 <= threshold <= 1.0:
             raise ValueError("min_similarity must be between 0.0 and 1.0")
         count = int(limit) if limit is not None else int(self.config.default_limit)
         if count < 1:
             raise ValueError("limit must be at least 1")
-        rows = self._ensure_store().search_similar_faces(
-            embedding, n_results=count, min_similarity=threshold
-        )
-        hits = [SearchHit.from_store_row(row) for row in (rows or [])]
+        offset = int(offset)
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        store = self._ensure_store()
+        page_fn = getattr(store, "search_similar_faces_page", None)
+        if callable(page_fn):
+            page = page_fn(
+                embedding,
+                n_results=count,
+                min_similarity=threshold,
+                offset=offset,
+                max_candidates=max(1, int(max_candidates)),
+            ) or {}
+            hits = [SearchHit.from_store_row(row) for row in (page.get("faces") or [])]
+            hits.sort(key=lambda hit: hit.score, reverse=True)
+            return SearchPage(
+                hits=tuple(hits),
+                offset=offset,
+                limit=count,
+                has_more=bool(page.get("has_more", False)),
+                complete=bool(page.get("complete", False)),
+                candidate_cap_reached=bool(page.get("candidate_cap_reached", False)),
+                scanned_candidates=int(page.get("scanned_candidates") or 0),
+                collection_size=int(page.get("collection_size") or 0),
+                error=page.get("error"),
+            )
+        # Backward compatibility for custom stores without page support.
+        rows = store.search_similar_faces(
+            embedding, n_results=offset + count + 1, min_similarity=threshold
+        ) or []
+        hits = [SearchHit.from_store_row(row) for row in rows]
         hits.sort(key=lambda hit: hit.score, reverse=True)
-        return hits
+        page_hits = hits[offset: offset + count]
+        return SearchPage(
+            hits=tuple(page_hits),
+            offset=offset,
+            limit=count,
+            has_more=len(hits) > offset + count,
+            complete=False,
+            scanned_candidates=len(hits),
+            collection_size=0,
+        )
 
     def similar_to_face(
         self,
@@ -857,31 +971,66 @@ class FaceService:
         limit: int | None = None,
         min_similarity: float | None = None,
         strict: bool = False,
+        offset: int = 0,
     ) -> list[SearchHit]:
-        """Search with several reference images; merge hits keeping max score.
+        """Search with several reference images; merge hits keeping max score."""
+        return list(
+            self.search_by_images_page(
+                sources,
+                face_index=face_index,
+                limit=limit,
+                min_similarity=min_similarity,
+                strict=strict,
+                offset=offset,
+            ).hits
+        )
 
-        Useful for recognising a person "from other photos": pass a few
-        portraits of the same person and get one ranked hit list. Sources
-        without a detectable face are skipped unless ``strict=True``.
-        """
+    def search_by_images_page(
+        self,
+        sources: Iterable[ImageSource],
+        *,
+        face_index: int = 0,
+        limit: int | None = None,
+        min_similarity: float | None = None,
+        strict: bool = False,
+        offset: int = 0,
+    ) -> SearchPage:
+        """Multi-image search with offset/limit and completeness metadata."""
+        count = int(limit) if limit is not None else int(self.config.default_limit)
+        if count < 1:
+            raise ValueError("limit must be at least 1")
+        offset = int(offset)
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
         best: dict[str, SearchHit] = {}
         first_error: Exception | None = None
         seen_any = False
+        all_complete = True
+        cap_reached = False
+        scanned = 0
+        collection_size = 0
+        any_more = False
         for source in sources:
             seen_any = True
             try:
-                hits = self.search_by_image(
+                page = self.search_by_image_page(
                     source,
                     face_index=face_index,
-                    limit=limit,
+                    limit=offset + count,
                     min_similarity=min_similarity,
+                    offset=0,
                 )
             except (NoFaceDetectedError, InvalidImageError) as exc:
                 if strict:
                     raise
                 first_error = first_error or exc
                 continue
-            for hit in hits:
+            all_complete = all_complete and page.complete
+            cap_reached = cap_reached or page.candidate_cap_reached
+            scanned += page.scanned_candidates
+            collection_size = max(collection_size, page.collection_size)
+            any_more = any_more or page.has_more
+            for hit in page.hits:
                 current = best.get(hit.face_id)
                 if current is None or hit.score > current.score:
                     best[hit.face_id] = hit
@@ -890,7 +1039,17 @@ class FaceService:
         if first_error is not None and not best:
             raise first_error
         ranked = sorted(best.values(), key=lambda h: h.score, reverse=True)
-        return ranked[: int(limit)] if limit is not None else ranked
+        page_hits = ranked[offset: offset + count]
+        return SearchPage(
+            hits=tuple(page_hits),
+            offset=offset,
+            limit=count,
+            has_more=len(ranked) > offset + count or any_more,
+            complete=all_complete,
+            candidate_cap_reached=cap_reached,
+            scanned_candidates=scanned,
+            collection_size=collection_size,
+        )
 
     @staticmethod
     def cluster_embeddings(
@@ -975,8 +1134,16 @@ class FaceService:
         return bool(self._ensure_store().remove_person_name(face_id, actor=actor))
 
     def delete_face(self, face_id: str) -> bool:
-        """Delete one indexed face (the source image file is not touched)."""
-        return bool(self._ensure_store().delete_face(face_id))
+        """Delete one indexed face (the source image file is not touched).
+
+        Raises :class:`FaceServiceError` if storage deletion is incomplete.
+        """
+        from face_core.vector_store import FaceDeletionError
+
+        try:
+            return bool(self._ensure_store().delete_face(face_id))
+        except FaceDeletionError as exc:
+            raise ServiceDeletionError(str(exc)) from exc
 
     def stats(self) -> dict[str, Any]:
         """Raw collection statistics from the store (faces/images/named/...)."""

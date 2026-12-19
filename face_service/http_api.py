@@ -54,19 +54,32 @@ accordingly (see SECURITY.md).
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from typing import Any
 
 try:  # Optional extra ("smart-face-recognition[service]"); resolved at module level so
     # FastAPI can evaluate the endpoint annotations defined in create_app().
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+    from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse
+    from starlette.exceptions import HTTPException as StarletteHTTPException
 except ImportError:  # pragma: no cover - exercised only without the extra
     Depends = FastAPI = File = Form = Header = HTTPException = UploadFile = None  # type: ignore[assignment]
+    RequestValidationError = StarletteHTTPException = None  # type: ignore[assignment]
     JSONResponse = None  # type: ignore[assignment]
 
 from .config import FaceServiceConfig
-from .errors import FaceNotFoundError, FaceServiceError, InvalidImageError, NoFaceDetectedError
+from .errors import (
+    FaceDeletionError as ServiceDeletionError,
+    FaceNotFoundError,
+    FaceServiceError,
+    InvalidImageError,
+    NoFaceDetectedError,
+    PathNotAllowedError,
+    UploadTooLargeError,
+)
 from .immich_api import register_immich_routes
 from .service import FaceService
 
@@ -106,18 +119,123 @@ def create_app(
         if authorization != expected:
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
+    def error_detail(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"code": code, "message": message}
+        if details:
+            payload["details"] = details
+        return payload
+
     def guard_http_error(exc: Exception) -> Any:
-        if isinstance(exc, NoFaceDetectedError):
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if isinstance(exc, InvalidImageError):
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if isinstance(exc, FaceNotFoundError):
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        if isinstance(exc, ValueError):
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
         if isinstance(exc, FaceServiceError):
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=int(getattr(exc, "status_code", 400)),
+                detail=error_detail(
+                    str(getattr(exc, "code", "face_service_error")),
+                    str(exc),
+                    dict(getattr(exc, "details", {}) or {}),
+                ),
+            ) from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", str(exc)),
+            ) from exc
         raise exc
+
+    max_upload_bytes = int(getattr(faces.config, "max_image_bytes", 25 * 1024 * 1024))
+    max_concurrent = int(getattr(faces.config, "max_concurrent_requests", 4) or 4)
+    request_slots = threading.BoundedSemaphore(max_concurrent)
+
+    async def read_upload(upload: UploadFile, limit: int | None = None) -> bytes:
+        """Read an upload with a hard byte cap instead of loading everything."""
+        cap = max_upload_bytes if limit is None else int(limit)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cap:
+                raise UploadTooLargeError(
+                    f"upload exceeds {cap} bytes limit",
+                    details={"max_image_bytes": cap},
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    status_codes = {
+        400: "invalid_request",
+        401: "unauthorized",
+        403: "forbidden",
+        404: "not_found",
+        405: "method_not_allowed",
+        409: "conflict",
+        413: "upload_too_large",
+        415: "unsupported_media_type",
+        422: "invalid_request",
+        429: "rate_limited",
+        503: "service_unavailable",
+    }
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Any, exc: Any) -> Any:
+        detail = getattr(exc, "detail", None)
+        if isinstance(detail, dict) and "code" in detail:
+            payload = detail
+        else:
+            payload = error_detail(
+                status_codes.get(int(getattr(exc, "status_code", 500)), "http_error"),
+                str(detail if detail is not None else "request failed"),
+            )
+        return JSONResponse(
+            status_code=int(getattr(exc, "status_code", 500)),
+            content={"detail": payload},
+            headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(request: Any, exc: Any) -> Any:
+        errors = [
+            {
+                "location": list(error.get("loc") or []),
+                "message": str(error.get("msg") or ""),
+                "type": str(error.get("type") or "value_error"),
+            }
+            for error in (getattr(exc, "errors", lambda: [])() or [])[:20]
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": error_detail(
+                    "validation_error",
+                    "request validation failed",
+                    {"errors": errors},
+                )
+            },
+        )
+
+    @app.middleware("http")
+    async def limit_concurrent_requests(request: Any, call_next: Any) -> Any:
+        path = str(getattr(request.url, "path", "/"))
+        if path in {"/health", "/ping"} or path.startswith("/docs") or path.startswith("/openapi"):
+            return await call_next(request)
+        acquired = await asyncio.to_thread(request_slots.acquire, True, 1.0)
+        if not acquired:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": error_detail(
+                        "service_busy",
+                        "too many concurrent requests; retry shortly",
+                    )
+                },
+                headers={"Retry-After": "1"},
+            )
+        try:
+            return await call_next(request)
+        finally:
+            request_slots.release()
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -153,8 +271,8 @@ def create_app(
         file: UploadFile = File(...),  # noqa: B008 - FastAPI upload idiom
         include_embeddings: bool = Form(default=False),
     ) -> dict[str, Any]:
-        data = await file.read()
         try:
+            data = await read_upload(file)
             return faces.detect_faces_detailed(
                 data, include_embeddings=include_embeddings
             )
@@ -191,10 +309,15 @@ def create_app(
                 limit=limit,
                 resume=bool(payload.get("resume", False)),
             )
+        except PathNotAllowedError as exc:
+            guard_http_error(exc)
         except FaceServiceError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=409,
+                detail=error_detail("rescan_conflict", str(exc)),
+            ) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            guard_http_error(exc)
 
     @app.post("/detection/refine", dependencies=[Depends(require_token)])
     def detection_refine(payload: dict[str, Any]) -> dict[str, Any]:
@@ -217,13 +340,19 @@ def create_app(
         paths = payload.get("paths") if isinstance(payload, dict) else None
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
             raise HTTPException(status_code=422, detail='expected {"paths": ["...", ...]}')
-        results = faces.index_images(paths)
+        try:
+            results = faces.index_images(paths)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
         return {"results": [result.to_dict() for result in results]}
 
     @app.post("/index/image", dependencies=[Depends(require_token)])
     async def index_image(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008 - FastAPI upload idiom
-        data = await file.read()
-        result = faces.index_image_bytes(data, filename=file.filename or "upload.jpg")
+        try:
+            data = await read_upload(file)
+            result = faces.index_image_bytes(data, filename=file.filename or "upload.jpg")
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
         return result.to_dict()
 
     @app.post("/search/image", dependencies=[Depends(require_token)])
@@ -232,15 +361,20 @@ def create_app(
         face_index: int = Form(default=0),
         limit: int | None = Form(default=None),
         min_similarity: float | None = Form(default=None),
+        offset: int = Form(default=0),
     ) -> dict[str, Any]:
-        data = await file.read()
         try:
-            hits = faces.search_by_image(
-                data, face_index=face_index, limit=limit, min_similarity=min_similarity
+            data = await read_upload(file)
+            page = faces.search_by_image_page(
+                data,
+                face_index=face_index,
+                limit=limit,
+                min_similarity=min_similarity,
+                offset=offset,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
-        return {"hits": [hit.to_dict() for hit in hits]}
+        return page.to_dict()
 
     @app.post("/search/embedding", dependencies=[Depends(require_token)])
     def search_embedding(payload: dict[str, Any]) -> dict[str, Any]:
@@ -248,16 +382,21 @@ def create_app(
         if not isinstance(embedding, list) or not embedding or not all(
             isinstance(v, (int, float)) for v in embedding
         ):
-            raise HTTPException(status_code=422, detail='expected {"embedding": [0.1, ...]}')
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", 'expected {"embedding": [0.1, ...]}'),
+            )
         try:
-            hits = faces.search_by_embedding(
+            page = faces.search_by_embedding_page(
                 embedding,
                 limit=payload.get("limit"),
                 min_similarity=payload.get("min_similarity"),
+                offset=payload.get("offset", 0),
+                max_candidates=int(payload.get("max_candidates", 500)),
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
-        return {"hits": [hit.to_dict() for hit in hits]}
+        return page.to_dict()
 
     @app.post("/search/images", dependencies=[Depends(require_token)])
     async def search_images(
@@ -265,15 +404,25 @@ def create_app(
         face_index: int = Form(default=0),
         limit: int | None = Form(default=None),
         min_similarity: float | None = Form(default=None),
+        offset: int = Form(default=0),
     ) -> dict[str, Any]:
-        blobs = [await upload.read() for upload in files]
+        if len(files) > 20:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("too_many_files", "at most 20 reference images are allowed"),
+            )
         try:
-            hits = faces.search_by_images(
-                blobs, face_index=face_index, limit=limit, min_similarity=min_similarity
+            blobs = [await read_upload(upload) for upload in files]
+            page = faces.search_by_images_page(
+                blobs,
+                face_index=face_index,
+                limit=limit,
+                min_similarity=min_similarity,
+                offset=offset,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
-        return {"hits": [hit.to_dict() for hit in hits]}
+        return page.to_dict()
 
     @app.get("/search/name", dependencies=[Depends(require_token)])
     def search_by_name(q: str = "") -> dict[str, Any]:
@@ -392,7 +541,16 @@ def create_app(
     def delete_face(face_id: str) -> Any:
         if faces.get_face(face_id) is None:
             raise HTTPException(status_code=404, detail=f"unknown face_id: {face_id}")
-        return JSONResponse({"face_id": face_id, "deleted": faces.delete_face(face_id)})
+        try:
+            deleted = faces.delete_face(face_id)
+        except FaceServiceError as exc:
+            guard_http_error(exc)
+        if not deleted:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "face_not_deleted", "message": "Face was not deleted"},
+            )
+        return JSONResponse({"face_id": face_id, "deleted": True})
 
     # Immich-compatible machine-learning endpoints (/ping, /predict).
     register_immich_routes(app, faces, dependencies=[Depends(require_token)])

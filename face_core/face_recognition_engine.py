@@ -1641,107 +1641,160 @@ class FaceRecognitionEngine:
                     "detection_diagnostics": diagnostics,
                 }
 
-            # Extract embeddings for each detected face. A detection is kept
-            # even when embedding fails, so users can still see and manually
-            # name it. Invalid vectors are never stored in the vector index.
+            # Process each detected face independently. A failure in one
+            # stage (embedding, alignment, landmarks or quality) must never
+            # discard the detection. Invalid vectors never enter the index.
             faces_data = []
-            embedding_failures = 0
             low_quality_embeddings = 0
             for i, face_location in enumerate(face_locations):
+                top, right, bottom, left = face_location
+                processing_errors: Dict[str, str] = {}
+
+                embedding = None
                 try:
                     logger.debug(f"Extracting embedding for face {i+1}/{len(face_locations)}")
-                    embedding = self.extract_face_embedding(image, face_location)
-                    if embedding is not None:
-                        vector = np.asarray(embedding, dtype=np.float32).ravel()
+                    candidate_embedding = self.extract_face_embedding(
+                        image, face_location
+                    )
+                    if candidate_embedding is not None:
+                        vector = np.asarray(
+                            candidate_embedding, dtype=np.float32
+                        ).ravel()
                         if (
                             vector.size == 0
                             or not np.all(np.isfinite(vector))
                             or float(np.linalg.norm(vector)) <= 1e-8
                         ):
-                            embedding = None
+                            processing_errors["embedding"] = "invalid_embedding"
+                        else:
+                            embedding = candidate_embedding
+                except Exception as exc:  # noqa: BLE001 - keep the detection
+                    processing_errors["embedding"] = type(exc).__name__
+                    logger.error(
+                        f"Error extracting embedding for face {i+1} in {image_path}: {exc}"
+                    )
+
+                detection_confidence = None
+                try:
                     detection_confidence = self.get_detection_confidence(
                         image, face_location
                     )
+                except Exception as exc:  # noqa: BLE001 - optional metadata
+                    processing_errors["detection_confidence"] = type(exc).__name__
+
+                face_crop = None
+                try:
                     face_crop = self.get_face_crop(image, face_location)
-                    top, right, bottom, left = face_location
+                except Exception as exc:  # noqa: BLE001 - alignment is optional
+                    processing_errors["alignment"] = type(exc).__name__
+                    logger.warning(
+                        f"Alignment failed for face {i+1} in {image_path}: {exc}"
+                    )
+
+                quality: Dict[str, Any] = {}
+                try:
                     quality = assess_face_quality(
                         face_crop,
                         detection_confidence=detection_confidence,
                         face_box_size=(right - left, bottom - top),
                     )
+                    float(quality.get("quality_score", 0.0))
+                except Exception as exc:  # noqa: BLE001 - quality is optional
+                    processing_errors["quality"] = type(exc).__name__
+                    quality = {
+                        "quality_score": 0.0,
+                        "flags": ["quality_unavailable"],
+                    }
+                quality_score = float(quality.get("quality_score", 0.0))
+                flags = quality.get("flags") or []
+                if isinstance(flags, str):
+                    flags = [flags]
+
+                landmarks = None
+                try:
                     landmarks = self.get_face_landmarks(image, face_location)
+                except Exception as exc:  # noqa: BLE001 - landmarks optional
+                    processing_errors["landmarks"] = type(exc).__name__
+
+                detection_backend = None
+                try:
                     detection_backend = self.get_detection_backend(image, face_location)
-                    quality_score = float(quality.get("quality_score", 0.0))
-                    if embedding is not None:
-                        is_low_quality = quality_score < LOW_QUALITY_EMBEDDING_THRESHOLD
-                        embedding_status = "low_quality" if is_low_quality else "embedded"
-                        recognition_state = (
-                            "low_quality_embedding" if is_low_quality else "unassigned"
-                        )
-                        embedding_trust = "low" if is_low_quality else "normal"
-                        if is_low_quality:
-                            low_quality_embeddings += 1
-                    else:
-                        embedding_failures += 1
-                        embedding_status = "unavailable"
-                        recognition_state = "recognition_unavailable"
-                        embedding_trust = "none"
-                        logger.info(
-                            "Detection %s in %s has no reliable embedding; keeping it as unrecognized",
-                            i + 1, image_path,
-                        )
-                    faces_data.append({
-                        "face_id": build_face_id(image_path, i),
-                        "location": face_location,
-                        "landmarks": landmarks,
-                        "embedding": embedding,
-                        "embedding_size": len(embedding) if embedding is not None else 0,
-                        "detection_confidence": detection_confidence,
-                        "detection_backend": detection_backend,
-                        "detection_state": "detected",
-                        "alignment_state": "aligned" if face_crop is not None else "unavailable",
-                        "embedding_status": embedding_status,
-                        "embedding_trust": embedding_trust,
-                        "recognition_state": recognition_state,
-                        "detected_but_unrecognized": embedding is None,
-                        "quality": quality,
-                        "quality_score": quality_score,
-                        "quality_flags": ",".join(quality["flags"]),
-                        "manual_confirmed": False,
-                    })
-                    if embedding is not None:
-                        logger.debug(f"Successfully extracted embedding for face {i+1}")
-                except Exception as e:
-                    logger.error(f"Error extracting embedding for face {i+1} in {image_path}: {e}")
-                    embedding_failures += 1
-                    continue
+                except Exception as exc:  # noqa: BLE001 - optional metadata
+                    processing_errors["detection_backend"] = type(exc).__name__
+
+                if embedding is not None:
+                    is_low_quality = quality_score < LOW_QUALITY_EMBEDDING_THRESHOLD
+                    embedding_status = "low_quality" if is_low_quality else "embedded"
+                    recognition_state = (
+                        "low_quality_embedding" if is_low_quality else "unassigned"
+                    )
+                    embedding_trust = "low" if is_low_quality else "normal"
+                    if is_low_quality:
+                        low_quality_embeddings += 1
+                else:
+                    embedding_status = "unavailable"
+                    recognition_state = "recognition_unavailable"
+                    embedding_trust = "none"
+                    logger.info(
+                        "Detection %s in %s has no reliable embedding; keeping it as unrecognized",
+                        i + 1, image_path,
+                    )
+
+                faces_data.append({
+                    "face_id": build_face_id(image_path, i),
+                    "location": face_location,
+                    "landmarks": landmarks,
+                    "embedding": embedding,
+                    "embedding_size": len(embedding) if embedding is not None else 0,
+                    "detection_confidence": detection_confidence,
+                    "detection_backend": detection_backend,
+                    "detection_state": "detected",
+                    "alignment_state": (
+                        "aligned" if face_crop is not None
+                        else "failed" if "alignment" in processing_errors
+                        else "unavailable"
+                    ),
+                    "embedding_status": embedding_status,
+                    "embedding_trust": embedding_trust,
+                    "recognition_state": recognition_state,
+                    "detected_but_unrecognized": embedding is None,
+                    "processing_errors": processing_errors,
+                    "quality": quality,
+                    "quality_score": quality_score,
+                    "quality_flags": ",".join(str(flag) for flag in flags),
+                    "manual_confirmed": False,
+                })
+                if embedding is not None:
+                    logger.debug(f"Successfully extracted embedding for face {i+1}")
 
             embedded_count = sum(
                 1 for face in faces_data if face.get("embedding") is not None
             )
+            embedding_failures = len(face_locations) - embedded_count
             diagnostics = dict(getattr(self, "last_detection_diagnostics", {}) or {})
             diagnostics.update({
-                "faces_detected": len(faces_data),
+                "faces_detected": len(face_locations),
                 "faces_embedded": embedded_count,
                 "faces_low_quality": low_quality_embeddings,
-                "faces_unrecognized": len(faces_data) - embedded_count,
+                "faces_unrecognized": len(face_locations) - embedded_count,
                 "embedding_failures": embedding_failures,
             })
             result = {
                 "image_path": str(image_path),
                 "faces": faces_data,
-                "face_count": len(faces_data),
-                "faces_detected": len(faces_data),
+                "face_count": len(face_locations),
+                "faces_detected": len(face_locations),
                 "faces_embedded": embedded_count,
-                "faces_unembedded": len(faces_data) - embedded_count,
-                "partial_embeddings": embedded_count < len(faces_data),
+                "faces_unembedded": len(face_locations) - embedded_count,
+                "embedding_failures": embedding_failures,
+                "partial_embeddings": embedded_count < len(face_locations),
                 "image_shape": image.shape,
                 "detection_diagnostics": diagnostics,
             }
 
             logger.debug(
                 "Image processing complete: %d faces detected, %d embedded, %d unrecognized",
-                len(faces_data), embedded_count, len(faces_data) - embedded_count,
+                len(face_locations), embedded_count, len(face_locations) - embedded_count,
             )
             return result
             

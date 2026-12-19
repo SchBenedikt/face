@@ -7,6 +7,7 @@ No embeddings or images are written to these files.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 import time
@@ -120,8 +121,12 @@ class ClusterOptimizationJob:
         self.finished_at: Optional[float] = None
         self.cancel_requested = False
         self.checkpoint = load_checkpoint(store)
+        self.candidate_state: Dict[str, Any] = {}
         if self.resume and not self.checkpoint.get("completed", True):
             self.actions = list(self.checkpoint.get("actions") or [])
+            saved_state = self.checkpoint.get("candidate_state")
+            if isinstance(saved_state, dict):
+                self.candidate_state = dict(saved_state)
         else:
             self.checkpoint = {
                 "version": 1,
@@ -149,22 +154,68 @@ class ClusterOptimizationJob:
             self.checkpoint["updated_at"] = datetime.now().isoformat()
             save_checkpoint(self.store, self.checkpoint)
 
+    def _record_candidate_state(self, state: Any) -> None:
+        if not isinstance(state, dict):
+            return
+        with self._lock:
+            self.candidate_state = dict(state)
+            self.checkpoint["candidate_state"] = dict(state)
+            self.checkpoint["completed"] = False
+            self.checkpoint["updated_at"] = datetime.now().isoformat()
+            save_checkpoint(self.store, self.checkpoint)
+
     def _run(self) -> None:
         with self._lock:
             self.state = "running"
         try:
             runner = self._runner
             if runner is None:
-                runner = lambda **kwargs: self.store.optimize_clusters(**kwargs)
-            result = runner(
-                policy=self.policy,
-                apply_auto=self.apply_auto,
-                apply_unassigned=self.apply_unassigned,
-                reevaluate_unassigned=self.reevaluate_unassigned,
-                progress_callback=self._progress,
-                cancel_event=self._cancel,
-                action_callback=self._record_action,
-            )
+                runner = self.store.optimize_clusters
+            try:
+                parameters = inspect.signature(runner).parameters
+                accepts_var_kwargs = any(
+                    parameter.kind == inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()
+                )
+            except (TypeError, ValueError):
+                parameters = {}
+                accepts_var_kwargs = False
+
+            def supports(name: str) -> bool:
+                return accepts_var_kwargs or name in parameters
+
+            supports_state = supports("candidate_state")
+            supports_chunk = supports("candidate_max_lookups")
+            chunk_size = 250
+            while True:
+                call_kwargs: Dict[str, Any] = {
+                    "policy": self.policy,
+                    "apply_auto": self.apply_auto,
+                    "apply_unassigned": self.apply_unassigned,
+                    "reevaluate_unassigned": self.reevaluate_unassigned,
+                    "progress_callback": self._progress,
+                    "cancel_event": self._cancel,
+                    "action_callback": self._record_action,
+                }
+                if supports_state:
+                    call_kwargs["candidate_state"] = dict(self.candidate_state)
+                if supports_chunk:
+                    call_kwargs["candidate_max_lookups"] = chunk_size
+                result = runner(**call_kwargs)
+                returned_state = result.get("candidate_state") if isinstance(result, dict) else None
+                if isinstance(returned_state, dict):
+                    self._record_candidate_state(returned_state)
+                if not isinstance(result, dict):
+                    break
+                if result.get("success") is False:
+                    break
+                if result.get("cancelled") or self.cancel_requested or self._cancel.is_set():
+                    break
+                if not supports_state or not isinstance(returned_state, dict):
+                    break
+                if returned_state.get("completed", True):
+                    break
+            result = result if isinstance(result, dict) else {}
             with self._lock:
                 if result.get("success") is False:
                     self.state = "failed"
@@ -174,6 +225,11 @@ class ClusterOptimizationJob:
                 else:
                     self.state = "done"
                 self.summary = dict(result.get("summary") or {})
+                if self.candidate_state:
+                    self.summary.setdefault(
+                        "candidate_scan_complete",
+                        bool(self.candidate_state.get("completed", True)),
+                    )
                 report = result.get("report")
                 if isinstance(report, dict):
                     self.summary.setdefault("merge_proposals", len(report.get("merge_proposals") or []))
@@ -198,6 +254,8 @@ class ClusterOptimizationJob:
                 self.checkpoint["actions"] = list(self.actions)
                 self.checkpoint["completed"] = self.state == "done"
                 self.checkpoint["summary"] = self.summary
+                if self.candidate_state:
+                    self.checkpoint["candidate_state"] = dict(self.candidate_state)
                 self.checkpoint["updated_at"] = datetime.now().isoformat()
                 save_checkpoint(self.store, self.checkpoint)
                 # Write the terminal snapshot while holding the lock so readers
@@ -254,6 +312,15 @@ class ClusterOptimizationJob:
                     else None
                 ),
                 "checkpoint_path": str(_path(self.store, CHECKPOINT_FILENAME) or ""),
+                "candidate_scan_complete": bool(
+                    self.candidate_state.get("completed", True)
+                ) if self.candidate_state else True,
+                "candidate_lookups_done": int(
+                    self.candidate_state.get("lookups_done") or 0
+                ),
+                "candidate_lookups_total": int(
+                    self.candidate_state.get("total_lookups") or 0
+                ),
             }
 
 

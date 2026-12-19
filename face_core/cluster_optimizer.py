@@ -217,41 +217,98 @@ def find_candidate_pairs_indexed(
     neighbor_lookup: Any,
     *,
     max_neighbors: int = 48,
-    max_pairs: int = 2000,
+    max_pairs: Optional[int] = None,
+    max_lookups: Optional[int] = None,
+    state: Optional[Dict[str, Any]] = None,
 ) -> List[Tuple[str, str]]:
     """Find candidate cluster pairs through nearest-face lookup.
 
     ``neighbor_lookup(face_id, embedding, k)`` returns nearby face IDs from an
-    index (for example ChromaDB). The function only compares clusters that
-    share indexed neighbours and never builds an all-pairs matrix.
+    index (e.g. ChromaDB). Lookups run round-robin by prototype rank so every
+    cluster gets its first prototype checked before any cluster gets its
+    second. No all-pairs matrix is built.
+
+    ``state`` makes the scan resumable: pass the same dict on the next call.
+    ``max_lookups`` bounds work per call and ``max_pairs`` is a total pair
+    cap. ``state['completed']`` tells whether all eligible clusters were seen.
     """
     face_to_cluster: Dict[str, str] = {}
     for cluster_id, profile in profiles.items():
         for face_id in profile.get("face_ids") or []:
             face_to_cluster[str(face_id)] = str(cluster_id)
+
+    cluster_ids = sorted(str(cluster_id) for cluster_id in profiles)
+    selections_by_cluster: Dict[str, List[Tuple[str, Any]]] = {
+        cluster_id: [
+            (str(face_id), vector)
+            for face_id, vector in zip(
+                profiles[cluster_id].get("prototype_face_ids") or [],
+                profiles[cluster_id].get("prototypes") or [],
+            )
+        ]
+        for cluster_id in cluster_ids
+    }
+    work: List[Tuple[str, str, Any]] = []
+    max_rank = max(
+        (len(selections) for selections in selections_by_cluster.values()),
+        default=0,
+    )
+    for rank in range(max_rank):
+        for cluster_id in cluster_ids:
+            selections = selections_by_cluster[cluster_id]
+            if rank < len(selections):
+                face_id, vector = selections[rank]
+                work.append((cluster_id, face_id, vector))
+
+    if state is None:
+        state = {}
+    pairs_raw = state.get("pairs") or []
     pairs: Set[Tuple[str, str]] = set()
-    for cluster_id, profile in profiles.items():
-        for face_id, vector in zip(
-            profile.get("prototype_face_ids") or [],
-            profile.get("prototypes") or [],
-        ):
-            try:
-                neighbors = neighbor_lookup(str(face_id), vector, int(max_neighbors))
-            except Exception:  # noqa: BLE001 - index failure skips this lookup
-                continue
-            cluster_ids: Set[str] = set()
-            for neighbor in neighbors or []:
-                neighbor_id = str(neighbor.get("face_id") or neighbor.get("id") or neighbor) \
-                    if isinstance(neighbor, Mapping) else str(neighbor)
-                other_cluster = face_to_cluster.get(neighbor_id)
-                if other_cluster and other_cluster != str(cluster_id):
-                    cluster_ids.add(other_cluster)
-            for other_cluster in cluster_ids:
-                left, right = sorted((str(cluster_id), other_cluster))
-                if left != right:
-                    pairs.add((left, right))
-            if len(pairs) >= int(max_pairs):
-                return sorted(pairs)
+    for pair in pairs_raw:
+        try:
+            pairs.add((str(pair[0]), str(pair[1])))
+        except (TypeError, IndexError):
+            continue
+    cursor = int(state.get("next_work_index") or 0)
+    cursor = max(0, min(cursor, len(work)))
+    lookups_done = 0
+
+    while cursor < len(work):
+        if max_lookups is not None and lookups_done >= int(max_lookups):
+            break
+        if max_pairs is not None and len(pairs) >= int(max_pairs):
+            break
+        cluster_id, face_id, vector = work[cursor]
+        cursor += 1
+        lookups_done += 1
+        try:
+            neighbors = neighbor_lookup(face_id, vector, int(max_neighbors))
+        except Exception:  # noqa: BLE001 - leave cursor advanced so retry can resume
+            continue
+        cluster_ids_found: Set[str] = set()
+        for neighbor in neighbors or []:
+            if isinstance(neighbor, Mapping):
+                neighbor_id = str(
+                    neighbor.get("face_id") or neighbor.get("id") or neighbor
+                )
+            else:
+                neighbor_id = str(neighbor)
+            other_cluster = face_to_cluster.get(neighbor_id)
+            if other_cluster and other_cluster != cluster_id:
+                cluster_ids_found.add(other_cluster)
+        for other_cluster in cluster_ids_found:
+            left, right = sorted((cluster_id, other_cluster))
+            if left != right:
+                pairs.add((left, right))
+
+    state["next_work_index"] = cursor
+    state["pairs"] = [list(pair) for pair in sorted(pairs)]
+    state["lookups_done"] = int(state.get("lookups_done") or 0) + lookups_done
+    state["total_lookups"] = len(work)
+    state["completed"] = cursor >= len(work)
+    state["pair_limit_reached"] = bool(
+        max_pairs is not None and len(pairs) >= int(max_pairs) and cursor < len(work)
+    )
     return sorted(pairs)
 
 

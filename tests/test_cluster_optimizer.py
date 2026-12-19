@@ -144,6 +144,69 @@ def test_duplicate_scoring_respects_protection_and_constraints():
     assert same["reason"] == "user_same_link_between_groups"
 
 
+def test_indexed_candidate_lookup_is_fair_and_resumable():
+    basis = _basis()
+    profiles = {}
+    for name in ("z-cluster", "a-cluster", "m-cluster"):
+        metadata = {}
+        embeddings = {}
+        face_ids = []
+        for index in range(3):
+            face_id = f"{name}-{index}"
+            face_ids.append(face_id)
+            embeddings[face_id] = basis[index]
+            metadata[face_id] = {"quality_score": 0.9}
+        profiles[name] = build_cluster_profile(
+            name, face_ids, embeddings, metadata, max_prototypes=3
+        )
+
+    calls = []
+
+    def lookup(face_id, vector, k):
+        calls.append(face_id)
+        # Every lookup returns a neighbour from one fixed other cluster.
+        return ["z-cluster-0"] if not face_id.startswith("z") else ["a-cluster-0"]
+
+    state = {}
+    first = find_candidate_pairs_indexed(
+        profiles, lookup, max_neighbors=2, max_lookups=1, state=state
+    )
+    assert calls == ["a-cluster-0"]
+    assert state["completed"] is False
+    second = find_candidate_pairs_indexed(
+        profiles, lookup, max_neighbors=2, max_lookups=1, state=state
+    )
+    assert calls == ["a-cluster-0", "m-cluster-0"]
+    third = find_candidate_pairs_indexed(
+        profiles, lookup, max_neighbors=2, max_lookups=1, state=state
+    )
+    assert calls == ["a-cluster-0", "m-cluster-0", "z-cluster-0"]
+    assert state["completed"] is False
+
+    while not state.get("completed"):
+        third = find_candidate_pairs_indexed(
+            profiles, lookup, max_neighbors=2, max_lookups=1, state=state
+        )
+    # Every cluster got its first prototype before any got its second.
+    assert calls.index("z-cluster-1") > calls.index("a-cluster-0")
+    assert calls.index("z-cluster-1") > calls.index("a-cluster-1")
+    assert set(third) >= {("a-cluster", "z-cluster")}
+
+    # Iteration order of the input mapping does not change the work order.
+    reversed_profiles = dict(reversed(list(profiles.items())))
+    reversed_calls = []
+    find_candidate_pairs_indexed(
+        reversed_profiles,
+        lambda face_id, vector, k: reversed_calls.append(face_id) or [],
+        max_neighbors=2,
+    )
+    assert reversed_calls == [
+        "a-cluster-0", "m-cluster-0", "z-cluster-0",
+        "a-cluster-1", "m-cluster-1", "z-cluster-1",
+        "a-cluster-2", "m-cluster-2", "z-cluster-2",
+    ]
+
+
 def test_indexed_candidate_lookup_returns_cross_cluster_pairs():
     profiles, _, _, _ = _profiles()
 

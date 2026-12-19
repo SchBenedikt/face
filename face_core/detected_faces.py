@@ -32,6 +32,7 @@ CORE_METADATA_FIELDS = (
     "quality_flags",
     "landmarks",
     "manual_confirmed",
+    "processing_errors",
 )
 PRESERVED_ASSIGNMENT_FIELDS = (
     "person_id",
@@ -92,6 +93,11 @@ def metadata_from_face(face: Dict[str, Any], image_path: str) -> Dict[str, Any]:
         metadata["quality_flags"] = str(face["quality_flags"])
     if face.get("landmarks") is not None:
         metadata["landmarks"] = _json_dump(face["landmarks"])
+    errors = face.get("processing_errors")
+    if errors:
+        metadata["processing_errors"] = (
+            errors if isinstance(errors, str) else _json_dump(errors)
+        )
     return metadata
 
 

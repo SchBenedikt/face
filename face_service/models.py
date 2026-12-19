@@ -111,6 +111,40 @@ class SearchHit:
 
 
 @dataclass(frozen=True)
+class SearchPage:
+    """One page of search hits plus completeness metadata."""
+
+    hits: tuple[SearchHit, ...] = ()
+    offset: int = 0
+    limit: int = 0
+    has_more: bool = False
+    complete: bool = False
+    candidate_cap_reached: bool = False
+    scanned_candidates: int = 0
+    collection_size: int = 0
+    error: str | None = None
+
+    def metadata(self) -> dict[str, Any]:
+        return {
+            "offset": self.offset,
+            "limit": self.limit,
+            "returned": len(self.hits),
+            "has_more": self.has_more,
+            "complete": self.complete,
+            "candidate_cap_reached": self.candidate_cap_reached,
+            "scanned_candidates": self.scanned_candidates,
+            "collection_size": self.collection_size,
+            "error": self.error,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "hits": [hit.to_dict() for hit in self.hits],
+            "page": self.metadata(),
+        }
+
+
+@dataclass(frozen=True)
 class FaceRecord:
     """A stored face as returned by listing/lookup calls (no embedding)."""
 

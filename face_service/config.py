@@ -40,6 +40,8 @@ class FaceServiceConfig:
     similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD
     default_limit: int = 10
     max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
+    max_concurrent_requests: int = 4
+    allowed_roots: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.similarity_threshold) <= 1.0:
@@ -48,13 +50,41 @@ class FaceServiceConfig:
             raise ValueError("default_limit must be at least 1")
         if int(self.max_image_bytes) < 1:
             raise ValueError("max_image_bytes must be at least 1")
+        if int(self.max_concurrent_requests) < 1:
+            raise ValueError("max_concurrent_requests must be at least 1")
+        object.__setattr__(
+            self,
+            "allowed_roots",
+            tuple(Path(root).expanduser() for root in (self.allowed_roots or ())),
+        )
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> FaceServiceConfig:
-        """Build a config from ``FACE_DATA_DIR`` (and nothing else needs env)."""
+        """Build a config from the ``FACE_*`` environment variables.
+
+        Supported: ``FACE_DATA_DIR``, ``FACE_SERVICE_MAX_IMAGE_BYTES``,
+        ``FACE_SERVICE_MAX_CONCURRENT`` and ``FACE_SERVICE_ALLOWED_ROOTS``
+        (``os.pathsep``-separated directories).
+        """
         values = os.environ if environ is None else environ
         raw = (values.get("FACE_DATA_DIR") or "").strip()
-        return cls(data_dir=Path(raw).expanduser() if raw else None)
+        kwargs: dict[str, object] = {
+            "data_dir": Path(raw).expanduser() if raw else None,
+        }
+        raw_bytes = (values.get("FACE_SERVICE_MAX_IMAGE_BYTES") or "").strip()
+        if raw_bytes:
+            kwargs["max_image_bytes"] = int(raw_bytes)
+        raw_concurrency = (values.get("FACE_SERVICE_MAX_CONCURRENT") or "").strip()
+        if raw_concurrency:
+            kwargs["max_concurrent_requests"] = int(raw_concurrency)
+        raw_roots = (values.get("FACE_SERVICE_ALLOWED_ROOTS") or "").strip()
+        if raw_roots:
+            kwargs["allowed_roots"] = tuple(
+                Path(part.strip()).expanduser()
+                for part in raw_roots.split(os.pathsep)
+                if part.strip()
+            )
+        return cls(**kwargs)  # type: ignore[arg-type]
 
     def resolve_data_dir(self) -> Path:
         """Return the effective data directory (absolute)."""
