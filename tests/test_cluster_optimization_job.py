@@ -5,11 +5,14 @@ import time
 
 from face_core.cluster_optimization_job import (
     ClusterOptimizationJobManager,
+    ClusterOptimizationScheduler,
     CHECKPOINT_FILENAME,
     JOB_STATUS_FILENAME,
     REPORT_FILENAME,
+    is_periodic_optimization_due,
     load_checkpoint,
     load_last_report,
+    maybe_start_periodic_optimization,
 )
 
 
@@ -88,6 +91,9 @@ def test_background_optimization_reports_progress_checkpoint_and_rolls_back(tmp_
     checkpoint = load_checkpoint(store)
     assert len(checkpoint["actions"]) == 1
     assert checkpoint["completed"] is True
+    deadline = time.time() + 2.0
+    while not (tmp_path / JOB_STATUS_FILENAME).is_file() and time.time() < deadline:
+        time.sleep(0.01)
     assert (tmp_path / CHECKPOINT_FILENAME).is_file()
     assert (tmp_path / JOB_STATUS_FILENAME).is_file()
     report = load_last_report(store)
@@ -100,6 +106,45 @@ def test_background_optimization_reports_progress_checkpoint_and_rolls_back(tmp_
     assert store.rolled_back
     assert store.rolled_back[0][1] == "tester"
     assert load_checkpoint(store)["actions"] == []
+
+
+def test_periodic_optimization_respects_interval_and_mode(tmp_path, monkeypatch):
+    import face_core.settings_store as settings_store
+    from face_core.cluster_optimization_job import cluster_optimization_jobs
+
+    monkeypatch.setattr(settings_store.config, "DATA_DIR", tmp_path)
+    store = FakeStore(tmp_path)
+    manager = ClusterOptimizationJobManager()
+
+    assert is_periodic_optimization_due(store, 1) is True
+    assert maybe_start_periodic_optimization(
+        store, mode="off", interval_hours=1, manager=manager
+    ) is None
+
+    job = maybe_start_periodic_optimization(
+        store, mode="review", interval_hours=1, manager=manager
+    )
+    assert job is not None
+    status = _wait_for_state(manager, store)
+    assert status["state"] == "done"
+    assert status["actions_applied"] == 0
+    assert is_periodic_optimization_due(store, 1) is False
+    assert is_periodic_optimization_due(store, 1, now=time.time() + 3601) is True
+    assert maybe_start_periodic_optimization(
+        store, mode="auto", interval_hours=1, manager=manager
+    ) is None
+
+    saved, errors = settings_store.save_settings({
+        "cluster_optimization": "review",
+        "cluster_optimization_interval_hours": 2,
+    })
+    assert saved, errors
+    scheduler = ClusterOptimizationScheduler(check_interval_seconds=0.05)
+    due_store = FakeStore(tmp_path / "scheduler")
+    started = scheduler.tick(due_store)
+    assert started is not None
+    status = _wait_for_state(cluster_optimization_jobs, due_store)
+    assert status["state"] == "done"
 
 
 def test_job_without_auto_applies_no_actions(tmp_path):

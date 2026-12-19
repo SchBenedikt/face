@@ -327,3 +327,142 @@ class ClusterOptimizationJobManager:
 
 
 cluster_optimization_jobs = ClusterOptimizationJobManager()
+
+
+def _parse_iso_timestamp(value: Any) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def last_optimization_finished_at(store: Any) -> Optional[float]:
+    """Return the Unix timestamp of the last finished optimization, if known."""
+    timestamps: List[float] = []
+    report = load_last_report(store)
+    if report:
+        finished = _parse_iso_timestamp(report.get("completed_at"))
+        if finished is not None:
+            timestamps.append(finished)
+    status = _read_json(_path(store, JOB_STATUS_FILENAME))
+    if status:
+        finished = _parse_iso_timestamp(status.get("finished_at"))
+        if finished is not None:
+            timestamps.append(finished)
+    return max(timestamps) if timestamps else None
+
+
+def is_periodic_optimization_due(
+    store: Any,
+    interval_hours: float = 24,
+    *,
+    now: Optional[float] = None,
+) -> bool:
+    """Check whether the configured periodic optimization interval has elapsed."""
+    last_finished = last_optimization_finished_at(store)
+    if last_finished is None:
+        return True
+    current = time.time() if now is None else now
+    return current - last_finished >= max(1.0, float(interval_hours) * 3600.0)
+
+
+def maybe_start_periodic_optimization(
+    store: Any,
+    *,
+    mode: str,
+    interval_hours: float = 24,
+    policy: Any = None,
+    runner: Optional[Callable[..., Dict[str, Any]]] = None,
+    now: Optional[float] = None,
+    manager: Optional[ClusterOptimizationJobManager] = None,
+) -> Optional[ClusterOptimizationJob]:
+    """Start a background optimization run when enabled and due.
+
+    ``mode`` is the ``cluster_optimization`` setting: ``off`` does nothing,
+    ``review`` records proposals, ``auto`` also applies validated duplicate
+    merges of unprotected groups. The last finished run is respected so a
+    frequently restarted app does not rerun optimization on every start.
+    """
+    normalized = str(mode or "off").strip().lower()
+    if normalized not in {"review", "auto"}:
+        return None
+    active_manager = manager or cluster_optimization_jobs
+    existing = active_manager.get(store)
+    if existing is not None and existing.status().get("state") in {
+        "starting", "running", "cancelling"
+    }:
+        return existing
+    if not is_periodic_optimization_due(store, interval_hours, now=now):
+        return None
+    return active_manager.start(
+        store,
+        policy=policy,
+        apply_auto=(normalized == "auto"),
+        apply_unassigned=False,
+        reevaluate_unassigned=True,
+        resume=False,
+        runner=runner,
+    )
+
+
+class ClusterOptimizationScheduler:
+    """Poll the settings and start periodic background optimization when due."""
+
+    def __init__(self, check_interval_seconds: float = 60.0) -> None:
+        self.check_interval_seconds = max(0.05, float(check_interval_seconds))
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._store: Any = None
+
+    def ensure_started(self, store: Any) -> None:
+        with self._lock:
+            self._store = store
+            if self._thread is not None and self._thread.is_alive():
+                self._wake.set()
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._loop, name="face-cluster-optimizer-scheduler", daemon=True
+            )
+            self._thread.start()
+
+    def tick(self, store: Any, *, now: Optional[float] = None) -> Optional[ClusterOptimizationJob]:
+        """One scheduler check; returns a started job or ``None``."""
+        try:
+            from face_core.settings_store import load_settings
+
+            settings = load_settings()
+        except Exception:  # noqa: BLE001 - settings must not stop the app
+            return None
+        mode = str(settings.get("cluster_optimization", "off")).lower()
+        if mode not in {"review", "auto"}:
+            return None
+        interval = float(settings.get("cluster_optimization_interval_hours", 24) or 24)
+        return maybe_start_periodic_optimization(
+            store, mode=mode, interval_hours=interval, now=now
+        )
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            store = self._store
+            if store is not None:
+                try:
+                    self.tick(store)
+                except Exception:  # noqa: BLE001 - keep scheduler alive
+                    pass
+            self._wake.wait(self.check_interval_seconds)
+            self._wake.clear()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+
+
+cluster_optimization_scheduler = ClusterOptimizationScheduler()

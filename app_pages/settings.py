@@ -561,6 +561,18 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "checkpointed and reversible."
                 ),
             )
+            cluster_optimization_interval_hours = st.number_input(
+                "Cluster optimization interval (hours)",
+                min_value=1,
+                max_value=168,
+                value=int(current_settings.get("cluster_optimization_interval_hours", 24) or 24),
+                step=1,
+                help=(
+                    "While the app is open, a background pass starts when this many "
+                    "hours have passed since the last finished optimization. "
+                    "Off mode never starts automatically."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -610,6 +622,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "tiled_detection": tiled_detection,
             "incremental_assignment": incremental_assignment,
             "cluster_optimization": cluster_optimization,
+            "cluster_optimization_interval_hours": cluster_optimization_interval_hours,
             "recognition_profile": recognition_profile,
         })
         if saved:
