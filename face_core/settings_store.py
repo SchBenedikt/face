@@ -39,6 +39,7 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
     "tiled_detection": ("auto", str, 0, 0),
     "incremental_assignment": ("off", str, 0, 0),
     "cluster_optimization": ("off", str, 0, 0),
+    "cluster_optimization_interval_hours": (24, int, 1, 168),
     "recognition_profile": (DEFAULT_PROFILE, str, 0, 0),
 }
 

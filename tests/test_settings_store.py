@@ -47,6 +47,7 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "tiled_detection": "auto",
         "incremental_assignment": "off",
         "cluster_optimization": "off",
+        "cluster_optimization_interval_hours": 24,
         "recognition_profile": "maximum_accuracy",
     }
 

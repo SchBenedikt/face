@@ -462,6 +462,13 @@ def main():
         st.info("Check that the data directory exists and is writable.")
         st.stop()
 
+    try:
+        from face_core.cluster_optimization_job import cluster_optimization_scheduler
+
+        cluster_optimization_scheduler.ensure_started(st.session_state.get("vector_store"))
+    except Exception as exc:  # noqa: BLE001 - periodic optimization must not stop the app
+        logger.warning("Cluster optimization scheduler not started: %s", exc)
+
     st.title("Face Search", icon=":material/face:")
 
     # Messages from a processing run that deliberately triggered a rerun so the

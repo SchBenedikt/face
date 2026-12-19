@@ -32,6 +32,8 @@ unvalidated defaults, ambiguous faces remain unassigned).
 optimization pass that records proposals, and `auto` additionally applies
 validated high-confidence duplicate merges for groups without manually
 confirmed faces. All automatic actions are checkpointed and reversible.
+`cluster_optimization_interval_hours` sets the periodic interval in hours
+(default 24, range 1-168); it only applies when the mode is `review` or `auto`.
 Changing the model (Buffalo_L vs ArcFace), detector
 backend or tiled detection requires re-indexing all folders – the app guides
 you with a backup and warnings (see section 6 in [USER-GUIDE.md](USER-GUIDE.md)).

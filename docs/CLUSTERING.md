@@ -155,6 +155,10 @@ for existing named-person profiles:
   and the store API. The setting `cluster_optimization` defaults to `off`
   (`review` records proposals in the background, `auto` also merges
   validated unprotected duplicate groups).
+- **Periodic runs:** while the app is open, a scheduler checks the setting and
+  starts a background pass when `cluster_optimization_interval_hours`
+  (default 24, range 1-168) has elapsed since the last finished run. The
+  setting is off by default, so no periodic work starts without explicit opt-in.
 
 The synthetic benchmark in `scripts/benchmark_cluster_optimization.py` is
 recorded in [EVALUATION.md](EVALUATION.md).
