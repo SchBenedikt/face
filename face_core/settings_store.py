@@ -19,6 +19,11 @@ from face_core.model_registry import (
     grouping_threshold_for,
     model_choices,
 )
+from face_core.recognition_policy import (
+    DEFAULT_PROFILE,
+    get_policy,
+    profile_choices,
+)
 SETTINGS_FILENAME = "settings.json"
 
 # name: (default, type, minimum, maximum)
@@ -31,11 +36,13 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
         str(getattr(config, "FACE_RECOGNITION_MODEL", "cnn")), str, 0, 0
     ),
     "detector_backend": ("auto", str, 0, 0),
+    "recognition_profile": (DEFAULT_PROFILE, str, 0, 0),
 }
 
 CHOICES: Dict[str, Tuple[str, ...]] = {
     "embedding_model": model_choices(),
     "detection_model": ("hog", "cnn"),
+    "recognition_profile": profile_choices(),
     "detector_backend": (
         "auto",
         "retinaface",
@@ -73,7 +80,9 @@ def _coerce(name: str, raw: Any) -> Any:
     if isinstance(raw, bool):
         raise ValueError("Boolean values are not allowed")
     if kind is str:
-        value = str(raw).strip().lower()
+        value = str(raw).strip().lower().replace(" ", "_").replace("-", "_")
+        if name == "recognition_profile" and value == "maximum":
+            value = "maximum_accuracy"
         allowed = CHOICES.get(name)
         if allowed and value not in allowed:
             raise ValueError(f"must be one of {', '.join(allowed)}")
@@ -269,9 +278,22 @@ def active_grouping_threshold() -> float:
         except ValueError:
             pass
     model = active_embedding_model().lower()
-    return grouping_threshold_for(
+    base_threshold = grouping_threshold_for(
         model, float(config.FACE_GROUPING_THRESHOLD)
     )
+    policy = get_policy(load_settings().get("recognition_profile", DEFAULT_PROFILE))
+    return policy.grouping_threshold(base_threshold)
+
+
+def active_grouping_margin() -> float:
+    """Return the ambiguity margin for the selected recognition profile."""
+    policy = get_policy(load_settings().get("recognition_profile", DEFAULT_PROFILE))
+    return float(policy.grouping_margin)
+
+
+def active_recognition_policy():
+    """Return the active :class:`RecognitionPolicy` from saved settings."""
+    return get_policy(load_settings().get("recognition_profile", DEFAULT_PROFILE))
 
 
 def save_settings(values: Dict[str, Any]) -> Tuple[bool, Dict[str, str]]:

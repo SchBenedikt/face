@@ -12,6 +12,7 @@ from face_core.identity_feedback import FEEDBACK_FILENAME
 from face_core.model_registry import get_model_spec, supported_model_names
 from face_core.privacy_data import delete_local_biometric_data
 from face_core.quality_backfill import backfill_quality_metadata
+from face_core.recognition_policy import get_policy, profile_choices
 from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
     active_embedding_model,
@@ -199,6 +200,27 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "Quality is a reliability hint for review and reference selection, "
                     "not a measure of identity confidence. Old rows are not discarded."
                 )
+        if store is not None:
+            if st.button("Compute refinement report", key="compute_refinement_report"):
+                with st.spinner("Collecting identity refinement hints…"):
+                    st.session_state.refinement_report = store.get_refinement_report()
+            report = st.session_state.get("refinement_report")
+            if report:
+                if report.get("error"):
+                    st.error(f"Could not compute refinement report: {report['error']}")
+                else:
+                    st.write(
+                        f"**Refinement hints:** {report.get('unnamed_faces', 0)} unnamed face(s) · "
+                        f"{report.get('merge_proposals', 0)} group merge proposal(s) · "
+                        f"{report.get('split_proposals', 0)} split proposal(s) · "
+                        f"{report.get('duplicate_people', 0)} duplicate named person(s) · "
+                        f"{report.get('unscored_quality_faces', 0)} unscored quality face(s) · "
+                        f"{report.get('low_quality_faces', 0)} low-quality face(s)"
+                    )
+                    st.caption(
+                        "These are review hints only. Confirm merges and splits in Review groups "
+                        "or People; nothing is changed automatically."
+                    )
 
     with st.expander("Embedding model change backup", expanded=False):
         st.caption(
@@ -277,6 +299,17 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             f"Currently saved: {float(current_settings['similarity_threshold']):.2f} "
             f"({float(current_settings['similarity_threshold']) * 100:.0f}%)"
         )
+        profile_options = list(profile_choices())
+        current_profile = current_settings.get("recognition_profile", "balanced")
+        recognition_profile = st.selectbox(
+            "Recognition profile",
+            options=profile_options,
+            index=profile_options.index(current_profile) if current_profile in profile_options else 0,
+            format_func=lambda value: get_policy(value).display_name,
+            key="settings_recognition_profile",
+            help="Profiles adjust grouping thresholds and margins. They never switch the model silently. Maximum Accuracy uses the validated primary model with conservative settings, not an unvalidated ensemble.",
+        )
+        st.caption(get_policy(recognition_profile).description)
         with st.expander("Advanced settings", expanded=False):
             st.caption("Adjust processing limits and the optional fallback detector.")
             max_results = st.number_input(
@@ -356,6 +389,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "batch_size": batch_size,
             "detection_model": detection_model,
             "detector_backend": detector_backend,
+            "recognition_profile": recognition_profile,
         })
         if saved:
             engine = st.session_state.get("face_engine")
@@ -425,6 +459,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         else:
             st.write("**Active detector:** DeepFace with RetinaFace/MTCNN fallback")
         st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
+        st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', 'balanced')).display_name}")
         st.write("**Vector Database:** ChromaDB")
 
     with col2:

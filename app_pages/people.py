@@ -6,7 +6,12 @@ from typing import List
 
 import streamlit as st
 
-from face_core.settings_store import active_embedding_model, active_grouping_threshold
+from face_core.settings_store import (
+    active_embedding_model,
+    active_grouping_margin,
+    active_grouping_threshold,
+    active_recognition_policy,
+)
 from face_core.ui_cache import face_thumbnail
 
 
@@ -114,7 +119,10 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         face_count = st.session_state.vector_store.collection.count()
     except Exception:  # noqa: BLE001 - the page still shows a readable error
         face_count = 0
-    cache_key = f"{active_embedding_model()}:{threshold:.2f}:{face_count}"
+    cache_key = (
+        f"{active_embedding_model()}:{threshold:.2f}:"
+        f"{active_grouping_margin():.2f}:{active_recognition_policy().name}:{face_count}"
+    )
     if (
         st.session_state.get("person_groups_cache") is None
         or st.session_state.get("person_groups_cache_key") != cache_key
@@ -529,6 +537,82 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
         with col3:
             avg_faces = total_assigned_faces / len(persons) if persons else 0
             st.metric("Average faces per person", f"{avg_faces:.1f}")
+
+        store = st.session_state.vector_store
+        merge_notice = st.session_state.pop("people_merge_notice", None)
+        if merge_notice:
+            st.success(merge_notice)
+        proposals = store.get_person_merge_proposals()
+        if proposals:
+            with st.expander(
+                f"Possible duplicate people: {len(proposals)}", expanded=False
+            ):
+                st.caption(
+                    "These named people have similar multi-prototype profiles. "
+                    "Compare the faces before merging; nothing changes without confirmation."
+                )
+                for proposal_index, proposal in enumerate(proposals):
+                    left_id = proposal["left_person_id"]
+                    right_id = proposal["right_person_id"]
+                    left_name = proposal["left_name"]
+                    right_name = proposal["right_name"]
+                    st.markdown(
+                        f"**{left_name}** ({proposal['left_face_count']} faces) and "
+                        f"**{right_name}** ({proposal['right_face_count']} faces) — "
+                        f"profile similarity {proposal['similarity']:.0%}."
+                    )
+                    confirm_key = f"confirm_merge_person_{left_id}_{right_id}"
+                    if st.session_state.get(confirm_key):
+                        source_id, target_id = st.session_state[confirm_key]
+                        source_name = left_name if source_id == left_id else right_name
+                        target_name = right_name if source_id == left_id else left_name
+                        st.warning(
+                            f"Merge **{source_name}** into **{target_name}**? "
+                            "All faces of the source person get the target person's name. "
+                            "The faces stay in the library; the merge is recorded in assignment history."
+                        )
+                        confirm_col, cancel_col = st.columns(2)
+                        if confirm_col.button(
+                            "Confirm merge",
+                            key=f"confirm_merge_person_yes_{left_id}_{right_id}",
+                            type="primary",
+                        ):
+                            outcome = store.merge_persons(
+                                source_id, target_id, actor=authenticated_actor()
+                            )
+                            st.session_state.pop(confirm_key, None)
+                            if outcome.get("success"):
+                                invalidate_persons_cache()
+                                invalidate_gallery_cache()
+                                st.session_state.person_groups_cache = None
+                                st.session_state.people_merge_notice = (
+                                    f"Merged {outcome['merged_faces']} face(s) into "
+                                    f"{outcome.get('target_name', target_name)}."
+                                )
+                            else:
+                                st.error(outcome.get("error", "Could not merge the people."))
+                            st.rerun()
+                        if cancel_col.button(
+                            "Cancel",
+                            key=f"confirm_merge_person_no_{left_id}_{right_id}",
+                        ):
+                            st.session_state.pop(confirm_key, None)
+                            st.rerun()
+                    else:
+                        merge_col1, merge_col2 = st.columns(2)
+                        if merge_col1.button(
+                            f"Keep {left_name}, merge {right_name} into it",
+                            key=f"merge_person_right_into_left_{proposal_index}_{left_id}_{right_id}",
+                        ):
+                            st.session_state[confirm_key] = (right_id, left_id)
+                            st.rerun()
+                        if merge_col2.button(
+                            f"Keep {right_name}, merge {left_name} into it",
+                            key=f"merge_person_left_into_right_{proposal_index}_{left_id}_{right_id}",
+                        ):
+                            st.session_state[confirm_key] = (left_id, right_id)
+                            st.rerun()
+                    st.markdown("---")
 
         st.markdown("---")
 

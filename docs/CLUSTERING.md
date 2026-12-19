@@ -64,6 +64,16 @@ is also supported by the benchmark when the optional `hdbscan` package is
 present, but it was not installed for this run. These numbers are one local
 run (CPU) and show behavior on synthetic data only.
 
+## Duplicate named-person proposals
+
+`FaceVectorStore.get_person_merge_proposals` compares multi-prototype models of
+named people in both directions. A pair is proposed only when the lower of
+the two directional best-prototype scores reaches the grouping threshold and
+no learned different-person feedback connects the two people. The **People**
+page shows these proposals and requires two-step confirmation before calling
+`merge_persons`, which moves all faces to the target name and records the
+merge in assignment history. Names and faces are never deleted.
+
 ## Not implemented yet
 
 A background clustering/refinement job with progress and cancellation is not

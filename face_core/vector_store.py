@@ -53,6 +53,7 @@ from face_core.identity_feedback import (
 from face_core.settings_store import (
     active_embedding_pipeline_metadata,
     active_embedding_pipeline_version,
+    active_grouping_margin,
     active_grouping_threshold,
 )
 from face_core.similarity import (
@@ -2200,6 +2201,202 @@ class FaceVectorStore:
             logger.warning(f"Could not build person profile: {exc}")
             return empty
 
+    def get_person_merge_proposals(
+        self,
+        threshold: Optional[float] = None,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Suggest named people who may be the same identity.
+
+        Uses multi-prototype models in both directions and stays conservative:
+        the lower of the two directional best-prototype scores must reach the
+        grouping threshold. Pairs with learned different-person feedback are
+        skipped. Proposals never merge automatically.
+        """
+        if threshold is None:
+            threshold = active_grouping_threshold()
+        try:
+            models = self._person_prototypes()
+            if len(models) < 2:
+                return []
+            rows = self.get_all_faces_metadata()
+            person_for_face: Dict[str, str] = {}
+            person_faces: Dict[str, List[str]] = {}
+            names: Dict[str, str] = {}
+            for row in rows:
+                metadata = row.get("metadata") or {}
+                person_id = str(metadata.get("person_id") or "").strip()
+                if not person_id:
+                    continue
+                face_id = str(row.get("face_id") or "")
+                if face_id:
+                    person_for_face[face_id] = person_id
+                    person_faces.setdefault(person_id, []).append(face_id)
+                if person_id not in names:
+                    full_name = str(metadata.get("full_name") or "").strip()
+                    if not full_name:
+                        full_name = " ".join(
+                            part for part in (
+                                str(metadata.get("first_name") or "").strip(),
+                                str(metadata.get("last_name") or "").strip(),
+                            ) if part
+                        )
+                    names[person_id] = full_name or "Unknown person"
+            feedback = load_feedback(self._identity_feedback_path)
+            forbidden_people: set[Tuple[str, str]] = set()
+            for first, second in feedback.get("different") or []:
+                first_person = person_for_face.get(str(first))
+                second_person = person_for_face.get(str(second))
+                if first_person and second_person and first_person != second_person:
+                    pair = (first_person, second_person)
+                    forbidden_people.add(pair if pair[0] < pair[1] else pair[1::-1])
+
+            person_ids = sorted(models)
+            centroids = np.stack([models[pid]["centroid"] for pid in person_ids])
+            centroid_similarities = centroids @ centroids.T
+            lower = max(0.0, float(threshold) - 0.10)
+            candidates: List[Tuple[float, int, int]] = []
+            for left in range(len(person_ids) - 1):
+                for right in range(left + 1, len(person_ids)):
+                    if centroid_similarities[left, right] < lower:
+                        continue
+                    if (person_ids[left], person_ids[right]) in forbidden_people:
+                        continue
+                    candidates.append(
+                        (float(centroid_similarities[left, right]), left, right)
+                    )
+            candidates.sort(reverse=True)
+            proposals: List[Dict[str, Any]] = []
+            for centroid_similarity, left, right in candidates[:2000]:
+                left_id, right_id = person_ids[left], person_ids[right]
+                left_model, right_model = models[left_id], models[right_id]
+                left_to_right = max(
+                    match_person(vector, right_model["prototypes"], right_model["centroid"])["score"]
+                    for vector in left_model["prototypes"]
+                )
+                right_to_left = max(
+                    match_person(vector, left_model["prototypes"], left_model["centroid"])["score"]
+                    for vector in right_model["prototypes"]
+                )
+                similarity = min(left_to_right, right_to_left)
+                if similarity < float(threshold):
+                    continue
+                proposals.append({
+                    "left_person_id": left_id,
+                    "right_person_id": right_id,
+                    "left_name": names.get(left_id, "Unknown person"),
+                    "right_name": names.get(right_id, "Unknown person"),
+                    "left_face_count": len(person_faces.get(left_id, [])),
+                    "right_face_count": len(person_faces.get(right_id, [])),
+                    "similarity": float(similarity),
+                    "centroid_similarity": float(centroid_similarity),
+                    "reason": "multi-prototype profiles are similar in both directions",
+                })
+            proposals.sort(key=lambda item: -item["similarity"])
+            return proposals[: int(limit)]
+        except Exception as exc:  # noqa: BLE001 - proposals are optional UI hints
+            logger.warning(f"Could not build person merge proposals: {exc}")
+            return []
+
+    def merge_persons(
+        self,
+        source_person_id: str,
+        target_person_id: str,
+        *,
+        actor: str = "local-user",
+    ) -> Dict[str, Any]:
+        """Reassign every face of one named person to another named person.
+
+        This is an explicit user action. Assignment history records the merge
+        with actor and timestamp. Faces and embeddings are not deleted.
+        """
+        source_person_id = str(source_person_id or "").strip()
+        target_person_id = str(target_person_id or "").strip()
+        if not source_person_id or not target_person_id or source_person_id == target_person_id:
+            return {"success": False, "error": "Choose two different named people.", "merged_faces": 0}
+        target_faces = self.get_faces_by_person_id(target_person_id)
+        source_faces = self.get_faces_by_person_id(source_person_id)
+        if not target_faces:
+            return {"success": False, "error": "Target person was not found.", "merged_faces": 0}
+        if not source_faces:
+            return {"success": False, "error": "Source person has no faces.", "merged_faces": 0}
+        target_metadata = target_faces[0].get("metadata") or {}
+        target_fields = {
+            field: str(target_metadata.get(field) or "")
+            for field in _PERSON_METADATA_FIELDS
+        }
+        target_name = target_fields.get("full_name") or " ".join(
+            part for part in (
+                target_fields.get("first_name", ""),
+                target_fields.get("last_name", ""),
+            ) if part
+        )
+        merged = 0
+        now = datetime.now().isoformat()
+        for face in source_faces:
+            face_id = str(face.get("face_id") or "")
+            metadata = face.get("metadata") or {}
+            if not face_id:
+                continue
+            try:
+                history = json.loads(metadata.get("assignment_history", "[]"))
+            except (TypeError, ValueError):
+                history = []
+            if not isinstance(history, list):
+                history = []
+            history.append({
+                "action": "merged_person",
+                "actor": str(actor or "local-user")[:254],
+                "at": now,
+                "from_person_id": source_person_id,
+                "from_name": metadata.get("full_name", ""),
+                "to_person_id": target_person_id,
+                "to_name": target_name,
+                "reviewed": True,
+            })
+            update = {
+                **target_fields,
+                "assignment_history": json.dumps(history, ensure_ascii=False),
+                "name_assigned_at": now,
+            }
+            if self.update_face_metadata(face_id, update):
+                merged += 1
+        if merged:
+            self.invalidate_stats_cache()
+        return {
+            "success": merged > 0,
+            "merged_faces": merged,
+            "source_person_id": source_person_id,
+            "target_person_id": target_person_id,
+            "target_name": target_name,
+            "error": None if merged else "Could not update faces.",
+        }
+
+    def get_refinement_report(
+        self, threshold: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Collect actionable refinement counts for the current library."""
+        groups_result = self.get_face_groups(threshold=threshold, min_size=1)
+        if groups_result.get("error"):
+            return {"error": groups_result["error"]}
+        quality = self.get_quality_summary()
+        person_proposals = self.get_person_merge_proposals(threshold=threshold)
+        try:
+            named_people = len(self.get_all_persons())
+        except Exception:  # noqa: BLE001
+            named_people = 0
+        return {
+            "unnamed_faces": int(groups_result.get("unnamed_faces", 0)),
+            "unnamed_groups": len(groups_result.get("groups") or []),
+            "merge_proposals": len(groups_result.get("merge_proposals") or []),
+            "split_proposals": len(groups_result.get("split_proposals") or []),
+            "duplicate_people": len(person_proposals),
+            "named_people": named_people,
+            "unscored_quality_faces": int(quality.get("unscored_faces", 0)),
+            "low_quality_faces": int(quality.get("low_quality_faces", 0)),
+            "person_merge_proposals": person_proposals,
+        }
+
     def _person_centroids(
         self, exclude_person_id: Optional[str] = None
     ) -> Dict[str, np.ndarray]:
@@ -2262,7 +2459,7 @@ class FaceVectorStore:
     def get_face_groups(
         self,
         threshold: float | None = None,
-        margin: float = FACE_GROUPING_MARGIN,
+        margin: float | None = None,
         min_size: int = 1,
         core_min_size: int = DEFAULT_CORE_MIN_SIZE,
     ) -> Dict[str, Any]:
@@ -2280,6 +2477,8 @@ class FaceVectorStore:
         """
         if threshold is None:
             threshold = active_grouping_threshold()
+        if margin is None:
+            margin = active_grouping_margin()
         empty: Dict[str, Any] = {
             'groups': [],
             'unnamed_faces': 0,
