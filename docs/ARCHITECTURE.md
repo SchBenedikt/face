@@ -44,6 +44,7 @@ local ChromaDB collection and indexed image paths.
   different-people constraints.
 - **`face_core/evaluation_metrics.py`** – reusable verification, retrieval
   and clustering metrics.
+- **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy, Custom).
 - **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
   resumable quality-metadata backfill and its background job manager with
   progress, speed/ETA, cancellation and persisted status.

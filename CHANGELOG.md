@@ -8,6 +8,9 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Recognition profiles:** Settings offers Fast, Balanced, Maximum Accuracy and Custom profiles. Profiles adjust grouping thresholds and margins conservatively; Maximum Accuracy uses the validated primary model with strict margins and does not claim an unvalidated model ensemble.
+- **Duplicate named-person review and merge:** People suggests named people with similar multi-prototype profiles in both directions, honors different-person feedback, and lets the user confirm a reversible merge with assignment-history records and two-step confirmation.
+- **Refinement report:** Settings summarizes unnamed faces, group merge/split proposals, duplicate named people and quality gaps on demand.
 - **Background refinement job:** **Settings → Recognition model profile and face-quality diagnostics** can start a background quality backfill, show live processed/total, updated, remaining, speed and ETA, and cancel it. Status persists to `refinement_job.json`; a new run resumes by skipping already-scored faces.
 - **Broader dataset evaluation scripts:** `scripts/evaluate_pair_datasets.py` supports AgeDB, CALFW/CPLFW (LFW-style protocols), IJB-C template CSV pairs and a generic JSON/CSV manifest. `scripts/evaluate_wider_detection.py` evaluates face-detection recall on local WIDER FACE annotation files. `scripts/compare_clustering_results.py` scores exported cluster results from other tools with the same metrics and truth file.
 - **SFace model support and detector backend setting:** SFace (128-dimensional ONNX) is in the registry as engine/API-only with demo measurements. Pipeline identity and metadata now use the model's registry dimension. Settings can choose a primary DeepFace detector backend (`auto`, RetinaFace, MTCNN, OpenCV, YuNet, CenterFace, SSD); a fixed backend changes the pipeline identity. SCRFD is not part of the installed runtime.

@@ -44,6 +44,7 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "batch_size": 16,
         "detection_model": "cnn",
         "detector_backend": "auto",
+        "recognition_profile": "balanced",
     }
 
 
@@ -80,3 +81,28 @@ def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
     assert saved, errors
     assert "-det-" not in settings_store.active_embedding_pipeline_version()
     assert settings_store.active_detector_backends()[0] == "retinaface"
+
+
+def test_recognition_profiles_change_grouping_policy(isolated_settings):
+    assert settings_store.load_settings()["recognition_profile"] == "balanced"
+    balanced_threshold = settings_store.active_grouping_threshold()
+    balanced_margin = settings_store.active_grouping_margin()
+    assert balanced_margin == 0.04
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "maximum_accuracy"})
+    assert saved, errors
+    assert settings_store.load_settings()["recognition_profile"] == "maximum_accuracy"
+    assert settings_store.active_grouping_threshold() == (balanced_threshold + 0.02)
+    assert settings_store.active_grouping_margin() == 0.05
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "Maximum Accuracy"})
+    assert saved, errors
+    assert settings_store.load_settings()["recognition_profile"] == "maximum_accuracy"
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "fast"})
+    assert saved, errors
+    assert settings_store.active_grouping_margin() == 0.03
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "invalid"})
+    assert not saved
+    assert "recognition_profile" in errors
