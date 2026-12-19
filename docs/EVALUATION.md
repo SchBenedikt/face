@@ -67,6 +67,61 @@ Repeat them on the target machine with
 `.venv/bin/python scripts/benchmark_vector_search.py`. Search covers only images
 indexed in this application's database; it does not search the public web.
 
+## Face-grouping algorithm comparison (synthetic benchmark)
+
+Immich uses an incremental DBSCAN-derived k-nearest-neighbour grouping: each
+new face checks its nearest already-seen faces (`minFaces` default 3,
+`maxDistance` default 0.6 cosine distance), joins an existing matching person
+or becomes a core of a new person; results depend on queue/incremental order.
+This project's previous algorithm used a greedy centroid loop with a
+300-cluster merge cap, which fragmented large collections and could not merge
+beyond 300 groups.
+
+The current algorithm (`face_core/face_grouping.py`) combines both ideas:
+
+1. **Blocked vectorised centroid assignment** – deterministic, batches of
+   512 faces, margin check to avoid ambiguous joins, memory stays bounded.
+2. **Bounded-memory union-find centroid merge** – merges close clusters with
+   block-wise distance evaluation instead of an O(K²) matrix, raising the
+   merge capacity from 300 to 12,000 clusters.
+3. **DBSCAN-style core refinement** (`core_min_size=3`) – a cluster with at
+   least 3 faces is a core; small/ambiguous clusters may move to the nearest
+   clear core if they are unambiguously close, but small clusters never
+   attract or chain other faces. Set `core_min_size=1` to disable this step.
+
+Synthetic benchmark (`python scripts/benchmark_grouping.py`, seed 7, 1,520
+faces from 200 synthetic identities, 15 lookalike pairs, 80 noise faces,
+fixed `threshold=0.55`). **The embeddings are synthetic, not photos**; this
+shows relative behavior and runtime, not real-world accuracy:
+
+| Algorithm | Time | Clusters | Purity | Precision | Recall | F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy centroid (300 merge cap) | 0.04 s | 608 | 1.000 | 1.000 | 0.621 | 0.766 |
+| hybrid (`core_min_size=3`, default) | 0.06 s | 503 | 1.000 | 1.000 | 0.752 | 0.859 |
+| hybrid (`core_min_size=1`, refinement off) | 0.05 s | 609 | 1.000 | 1.000 | 0.621 | 0.766 |
+| Immich-style sequential kNN (`min_faces=3`) | 0.53 s | 814 | 1.000 | 1.000 | 0.420 | 0.592 |
+
+The hybrid algorithm keeps 100% pairwise precision on this set (no identity
+mixing), recovers more same-person faces than the legacy version (F1 0.859 vs
+0.766) and is about 9x faster than the sequential kNN variant on this data.
+An O(K²) full matrix was not used: it scales poorly with thousands of
+clusters, while the bounded-memory merge is linear in blocks.
+
+Scaling of the hybrid algorithm on harsher synthetic sets (same generator,
+8 faces per identity, `threshold=0.55`):
+
+| Faces | Identities | Time | Groups |
+| ---: | ---: | ---: | ---: |
+| 4,800 | 600 | 0.29 s | 1,210 |
+| 12,000 | 1,500 | 1.05 s | 3,017 |
+| 24,000 | 3,000 | 2.80 s | 6,063 |
+
+Times are one local run (Linux aarch64, CPU only) and include grouping only,
+not face detection or image loading. The UI renders groups in pages (10–100
+groups per page) so thousands of groups do not load thousands of thumbnails.
+Real accuracy still depends on the face model, thresholds and image quality;
+see the LFW/CFP diagnostics above and review groups manually.
+
 ## Further diagnostics
 
 - Larger CFP diagnostic: 50 same + 50 different pairs from each of the 10

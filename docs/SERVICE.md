@@ -66,7 +66,7 @@ Complete runnable example:
 | `list_persons()` / `get_person(person_id)` / `faces_of_person(person_id)` | Person directory and their faces |
 | `search_by_name(query)` | Faces by (partial) assigned person name |
 | `candidates_for_person(person_id, ...)` | Still-unassigned faces similar to this person (review candidates) |
-| `suggest_face_groups(threshold=None, min_size=1, limit=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign. A face without a similar unnamed face is a cluster of size one; pass `min_size=2` to return only repeated faces |
+| `suggest_face_groups(threshold=None, min_size=1, limit=None, core_min_size=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign. A face without a similar unnamed face is a cluster of size one; pass `min_size=2` to return only repeated faces. `core_min_size` controls the DBSCAN-style density refinement (default 3; 1 disables it) |
 | `FaceService.cluster_embeddings(embeddings, threshold=0.35)` | Stateless clustering of arbitrary embedding vectors (greedy centroid, pure Python) |
 | `assign_name(face_id, full_name, actor=...)` / `remove_name(...)` / `delete_face(face_id)` | Maintenance |
 | `stats()` / `health()` | Counters / readiness + pipeline compatibility |
@@ -127,7 +127,7 @@ only).
 | `GET /persons` / `GET /persons/{person_id}` | – | person directory (404 unknown) |
 | `GET /persons/{person_id}/faces` | – | `{"person": …, "faces": […]}` |
 | `GET /persons/{person_id}/candidates?limit=&min_similarity=` | query | `{"hits": […]}` unassigned similar faces |
-| `GET /faces/groups?threshold=&min_size=&limit=` | query | `{"clusters": [FaceCluster, …]}` (largest first) |
+| `GET /faces/groups?threshold=&min_size=&limit=&core_min_size=` | query | `{"clusters": [FaceCluster, …]}` (largest first); `core_min_size` defaults to 3 density refinement |
 | `POST /cluster/embeddings` | JSON `{"embeddings": [[…]], "threshold": 0.35}` | `{"clusters": [{cluster_id, indices, size}]}` |
 | `GET /faces?limit=&offset=&sort_by=&descending=` | query | `{"faces": [FaceRecord, …]}` |
 | `GET /faces/{face_id}` | – | `FaceRecord` (404 unknown) |

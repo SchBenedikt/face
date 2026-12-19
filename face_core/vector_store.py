@@ -27,7 +27,11 @@ from face_core.config import (
     FACE_AUTO_ASSIGN_THRESHOLD,
     FACE_AUTO_ASSIGN_AMBIGUITY_MARGIN,
 )
-from face_core.face_grouping import centroid_of, group_embeddings
+from face_core.face_grouping import (
+    DEFAULT_CORE_MIN_SIZE,
+    centroid_of,
+    group_embeddings,
+)
 from face_core.image_provenance import read_image_provenance
 from face_core.settings_store import (
     active_embedding_pipeline_metadata,
@@ -1990,6 +1994,7 @@ class FaceVectorStore:
         threshold: float | None = None,
         margin: float = FACE_GROUPING_MARGIN,
         min_size: int = 1,
+        core_min_size: int = DEFAULT_CORE_MIN_SIZE,
     ) -> Dict[str, Any]:
         """Group unnamed faces into reviewed identity suggestions.
 
@@ -2052,37 +2057,51 @@ class FaceVectorStore:
                 for person_id, vectors in person_vectors.items()
             }
             clusters = group_embeddings(
-                unnamed_ids, unnamed_embeddings, threshold=threshold, margin=margin
+                unnamed_ids,
+                unnamed_embeddings,
+                threshold=threshold,
+                margin=margin,
+                core_min_size=core_min_size,
             )
+            clusters = [
+                cluster for cluster in clusters
+                if len(cluster['face_ids']) >= min_size
+            ]
+
+            # One vectorised similarity pass against all named-person centroids
+            # instead of one Python loop per group and person.
+            person_suggestions: List[Optional[Dict[str, Any]]] = [None] * len(clusters)
+            if person_centroids and clusters:
+                person_ids = list(person_centroids)
+                person_matrix = np.stack(
+                    [person_centroids[person_id] for person_id in person_ids]
+                ).astype(np.float32)
+                cluster_matrix = np.stack(
+                    [cluster['centroid'] for cluster in clusters]
+                ).astype(np.float32)
+                similarities = cluster_matrix @ person_matrix.T
+                best_indices = np.argmax(similarities, axis=1)
+                for row_index, best_index in enumerate(best_indices):
+                    best_similarity = float(similarities[row_index, int(best_index)])
+                    if best_similarity < threshold:
+                        continue
+                    best_person_id = person_ids[int(best_index)]
+                    metadata = person_metadata.get(best_person_id, {})
+                    name = metadata.get('full_name') or ' '.join(
+                        part for part in (
+                            metadata.get('first_name', ''),
+                            metadata.get('last_name', ''),
+                        ) if part
+                    )
+                    person_suggestions[row_index] = {
+                        'person_id': best_person_id,
+                        'full_name': name or 'Unknown person',
+                        'similarity': best_similarity,
+                    }
 
             groups = []
-            for cluster in clusters:
-                if len(cluster['face_ids']) < min_size:
-                    continue
-
-                suggestion = None
-                if person_centroids:
-                    best_person_id, best_similarity = max(
-                        (
-                            (person_id, float(np.dot(cluster['centroid'], centroid)))
-                            for person_id, centroid in person_centroids.items()
-                        ),
-                        key=lambda item: item[1],
-                    )
-                    if best_similarity >= threshold:
-                        metadata = person_metadata.get(best_person_id, {})
-                        name = metadata.get('full_name') or ' '.join(
-                            part for part in (
-                                metadata.get('first_name', ''),
-                                metadata.get('last_name', ''),
-                            ) if part
-                        )
-                        suggestion = {
-                            'person_id': best_person_id,
-                            'full_name': name or 'Unknown person',
-                            'similarity': best_similarity,
-                        }
-
+            for cluster_index, cluster in enumerate(clusters):
+                suggestion = person_suggestions[cluster_index]
                 groups.append({
                     'face_ids': cluster['face_ids'],
                     'faces': [

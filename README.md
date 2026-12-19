@@ -6,12 +6,14 @@
 ![Streamlit](https://img.shields.io/badge/Streamlit-1.49%2B-red.svg)
 ![Docker](https://img.shields.io/badge/Docker-GHCR-blue.svg)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
+[![PyPI](https://img.shields.io/pypi/v/smart-face-recognition.svg)](https://pypi.org/project/smart-face-recognition/)
 [![CI](https://github.com/SchBenedikt/face/actions/workflows/ci.yml/badge.svg)](https://github.com/SchBenedikt/face/actions/workflows/ci.yml)
 
 **Find people in your own photo collection again – completely local on your
 device, no cloud, no account.**
 
 [⚡ Quick start](#-quick-start-in-1-minute) •
+[📦 PyPI package & integration](#-pypi-package-smart-face-recognition) •
 [📖 User guide](docs/USER-GUIDE.md) •
 [🛠️ Installation](docs/INSTALLATION.md) •
 [🔐 Security](SECURITY.md) •
@@ -89,10 +91,15 @@ above were taken in this demo mode.
   crops), cosine ranking and an adjustable threshold (presets: Balanced /
   High Precision / High Recall; default 0.40)
 - **Import & index images** – locally by upload/folder, or via an authorized
-  web import (with authorization confirmation, `robots.txt`, per-host
-  limits and a provenance record per image)
+  web import (authorization confirmation, `robots.txt`, public-host checks,
+  per-image provenance, redirects and CDN images, **all images** or a fixed
+  limit per hostname)
 - **Manage people** – assign names, and turn similar unnamed faces into
-  reviewed group suggestions (never auto-assigned without review)
+  reviewed group suggestions using a density-aware hybrid grouping algorithm
+  (blocked vectorised centroid clustering, bounded-memory merge, DBSCAN-like
+  core refinement) that stays fast and memory-bounded on large collections.
+  Review groups are paginated so thousands of groups load quickly. Never
+  auto-assigned without review
 - **Library & organization** – search, filter, CSV/ZIP export and restore,
   duplicate detection with preview list and recovery archive
 - **Backups & migration** – versioned portable ZIPs (images and embeddings
@@ -112,29 +119,111 @@ above were taken in this demo mode.
 Details, model switching and deletion rights:
 [User guide](docs/USER-GUIDE.md).
 
-## 🔌 For other applications: library & HTTP service
+## 📦 PyPI package `smart-face-recognition`
 
-The tuned pipeline (Buffalo_L, threshold 0.40, pipeline versioning) is also
-available as a **reusable building block** – other applications do not need
-to fine-tune a face model themselves. Like Immich or Nextcloud Recognize,
-the “intelligence” runs centrally and your app simply calls it:
+The package on [PyPI](https://pypi.org/project/smart-face-recognition/) is the
+**reusable face pipeline** behind this app. You do not need to train or tune a
+model yourself: install it and call it from your own Python code, from any
+language over HTTP, from Immich as its ML backend, or from a Nextcloud app.
+
+What is included:
+
+- **Python library** `face_service` – tuned Buffalo_L pipeline (RetinaFace
+  detection, aligned embeddings, cosine ranking, versioned pipeline metadata),
+  index/search by image/bytes/embedding, person directory, name assignment,
+  and unnamed-face grouping (`suggest_face_groups` / `cluster_unnamed_faces`).
+  Embeddings never leave the API; results are metadata and scores only.
+- **HTTP REST service** `face-search-service` – the same operations for PHP,
+  JavaScript, Go and other stacks, including OpenAPI docs at `/docs`.
+- **Immich-compatible ML endpoints** – `GET /ping`, `GET /`, and `POST /predict`
+  (facial recognition with Immich's multipart format and response schema).
+- **Entry point `face-search`** – setup/start/doctor helpers on top of the
+  package (`face-search start`, `face-search doctor`).
+
+Install (Python 3.11 or 3.12):
+
+```bash
+# library only
+pip install smart-face-recognition
+
+# library + HTTP service (FastAPI/uvicorn)
+pip install "smart-face-recognition[service]"
+
+# optional Playwright Chromium only needed for the web-import UI
+python -m playwright install chromium
+```
+
+The full Streamlit user interface is in this repository (`./scripts/setup.sh`
++ `./scripts/start.sh`) and in the Docker image; the PyPI package focuses on
+embedding the pipeline and running the service in your own application.
+
+### Use as a Python library
 
 ```python
 from face_service import FaceService
 
-faces = FaceService()
-faces.index_directory("holiday-photos")
-hits = faces.search_by_image("portrait.jpg", limit=5)  # ranked, no embeddings returned
-groups = faces.suggest_face_groups(limit=20)           # cluster unnamed faces
-persons = faces.list_persons()                         # person directory + search by name
+faces = FaceService.from_env()             # uses $FACE_DATA_DIR or ./data
+faces.index_directory("holiday-photos")   # or index_image / index_image_bytes
+hits = faces.search_by_image("portrait.jpg", limit=5)
+groups = faces.suggest_face_groups(limit=20)   # reviewed clusters, no auto-assign
+persons = faces.list_persons()
+matches = faces.search_by_name("Alex")
 ```
 
-Or as an **HTTP service** for any language:
-`face-search-service --port 8000`
-(Docker: `docker compose --profile api up face-service`).
-Examples, endpoints & security: [docs/SERVICE.md](docs/SERVICE.md) ·
-[`examples/embed_in_your_app.py`](examples/embed_in_your_app.py) ·
+`FaceServiceConfig(data_dir=..., similarity_threshold=0.40, default_limit=10)`
+configures paths and defaults. Full method list and data-safety notes:
+[docs/SERVICE.md](docs/SERVICE.md) · runnable example:
+[`examples/embed_in_your_app.py`](examples/embed_in_your_app.py).
+
+### Use as an HTTP service (any language)
+
+```bash
+face-search-service --port 8000
+# or with Docker Compose from this repository:
+docker compose --profile api up face-service
+```
+
+Examples:
+
+```bash
+curl http://127.0.0.1:8000/health
+curl -F file=@portrait.jpg -F limit=5 http://127.0.0.1:8000/search/image
+curl -X POST http://127.0.0.1:8000/index/image -F file=@photo.jpg
+curl "http://127.0.0.1:8000/faces/groups?min_size=2&core_min_size=3"
+curl "http://127.0.0.1:8000/search/name?q=Alex"
+```
+
+The service binds to `127.0.0.1` by default. With `FACE_SERVICE_TOKEN=<secret>`,
+every endpoint except `/health` requires `Authorization: Bearer <secret>`. Put
+TLS and an identity proxy in front before exposing it to a network. Endpoint
+table, request/response shapes and error codes:
+[docs/SERVICE.md](docs/SERVICE.md) · client example:
 [`examples/http_client.py`](examples/http_client.py).
+
+### Integrate with Immich
+
+Point Immich's machine-learning URL at this service:
+
+```bash
+IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:8000
+```
+
+`/predict` accepts Immich's facial-recognition form and returns Immich's
+expected embeddings/bounding boxes; Immich keeps its own database and grouping.
+Only facial recognition is implemented (CLIP/OCR return HTTP 422). Details and
+security notes: [docs/SERVICE.md](docs/SERVICE.md#immich-machine-learning-compatibility).
+
+### Integrate with Nextcloud apps
+
+A Nextcloud app (PHP, Python or JavaScript backend) can call the REST service
+from a controller or background job: upload/index files with
+`POST /index/image` or `POST /index/images`, search with `POST /search/image`,
+show unnamed clusters with `GET /faces/groups?min_size=1` (paginated per
+`limit`) and save confirmed names with `PUT /faces/{face_id}/name`. A
+ready-to-adapt PHP client is included:
+[`examples/nextcloud_face_client.php`](examples/nextcloud_face_client.php).
+The mapping and deployment notes are in
+[docs/SERVICE.md](docs/SERVICE.md#embedding-in-nextcloud-apps-and-other-products).
 
 ## 🔐 Privacy & security (important!)
 
@@ -183,7 +272,13 @@ make test             # regression suite (tests/)
 make check            # artifact guard (no private/generated files in Git)
 make demo             # seed synthetic demo data (see above)
 make run              # start the app (or ./scripts/start.sh)
+.venv/bin/python scripts/benchmark_grouping.py   # grouping algorithm comparison/scaling
 ```
+
+Repository layout: `face_core/` (pipeline, vector store, grouping, scraper,
+safety checks), `app_pages/` (Streamlit pages), `face_service/` (library + HTTP
+service), `scripts/` (launchers, bootstrap, evaluation/benchmark scripts),
+`examples/` (library, HTTP and Nextcloud PHP clients), `tests/`.
 
 Or `pip install -e ".[dev]"` (see `pyproject.toml`). CI runs on Python 3.11
 and 3.12 plus a Docker build; tagged releases publish a Docker image to
@@ -201,7 +296,7 @@ Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 | [docs/SERVICE.md](docs/SERVICE.md) | Library (`face_service`) & HTTP service for other applications, incl. examples |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables, port, OIDC login, hardware |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
-| [docs/EVALUATION.md](docs/EVALUATION.md) | Measurements for models, thresholds and vector search |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | Measurements for models, thresholds, vector search and grouping algorithms |
 | [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
 | [docs/FEATURES.md](docs/FEATURES.md) | Feature status & limits in detail |
 | [docs/TESTING-GUIDE.md](docs/TESTING-GUIDE.md) | Test scope and CI |

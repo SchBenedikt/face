@@ -86,3 +86,25 @@ def test_every_page_renders_without_exception(seeded_data):
         assert not at.exception, (
             f"page {page_id} raised: {[str(element.value) for element in at.exception]}"
         )
+
+
+def test_web_import_all_images_checkbox_passes_no_limit(seeded_data):
+    scraper = FakeScraper()
+    at = AppTest.from_file(APP_FILE, default_timeout=120)
+    at.run()
+    at.session_state["image_scraper"] = scraper
+
+    at.sidebar.selectbox[0].set_value("web_import").run()
+    at.text_area[0].set_value("https://example.com/gallery")
+    next(
+        checkbox for checkbox in at.checkbox
+        if "authorized" in checkbox.label.lower()
+    ).set_value(True)
+    next(
+        checkbox for checkbox in at.checkbox
+        if "all images" in checkbox.label.lower()
+    ).set_value(True)
+    next(button for button in at.button if "Start Scraping" in button.label).click().run()
+
+    assert not at.exception, [str(element.value) for element in at.exception]
+    assert scraper.calls == [(["https://example.com/gallery"], 0, True)]

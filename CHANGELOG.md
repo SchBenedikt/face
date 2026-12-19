@@ -4,6 +4,57 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] – 2026-12-19
+
+### Added
+
+- **Density-aware hybrid face grouping** (unifies Immich-style core-density
+  ideas with deterministic centroid clustering): blocked vectorised centroid
+  assignment, bounded-memory union-find merge (capacity 300 → 12,000 clusters,
+  no O(K²) matrix) and DBSCAN-style core refinement (`core_min_size=3`,
+  optional `core_min_size` parameter in the library and
+  `GET /faces/groups`). On the reproducible synthetic benchmark in
+  `scripts/benchmark_grouping.py` it keeps 100% precision and improves recall
+  from 0.621 to 0.752 (F1 0.766 → 0.859) over the legacy algorithm, and groups
+  24,000 synthetic faces in about 2.8 s.
+- **Paginated Review groups** in the UI (10–100 groups per page) so large
+  collections do not load thousands of thumbnails at once.
+- **Vectorised person suggestions** for unnamed groups (one matrix product
+  against all named persons instead of per-group Python loops).
+- **Web import: download all images** – new "Download all images (no limit)"
+  option (and `max_images=0` / `max_images_per_site=0` in the API) crawls every
+  discovered page instead of stopping at 50 pages or 500 images. The safety
+  request budget is per-host paced and raised to 5,000 requests.
+- **Web import robustness:** follows validated redirects for robots.txt and
+  image downloads, accepts CDN/subdomain image hosts (public-IP checked),
+  accepts extensionless image URLs (Content-Type fallback), discovers direct
+  image links on pages, downloads direct image URLs without starting a
+  browser, handles 4xx robots.txt as "no restrictions" per RFC 9309 and
+  reports temporary robots.txt errors clearly. Page subresources load from
+  public hosts so JavaScript galleries work; navigation still stays within
+  the approved host/subdomains and robots.txt. Per-URL results now show
+  found/downloaded/skipped counts and the exact error reason.
+- **README rewrite** for the PyPI package `smart-face-recognition`: what is
+  included (library, HTTP service, Immich `/predict`, `face-search` entry
+  point), installation, Python/HTTP/Immich/Nextcloud integration examples,
+  repository layout and benchmark instructions.
+- **Grouping documentation:** algorithm comparison and scaling results in
+  `docs/EVALUATION.md`; `docs/SERVICE.md` documents `core_min_size`.
+
+### Changed
+
+- Review groups page, person-grouping store and service API updated for the
+  new grouping algorithm; existing default behavior remains compatible.
+- `face_core/scraper_safety.py`: request budget exposes `remaining()`.
+
+### Fixed
+
+- **Web import failed on many real sites** because robots.txt check failed on
+  403/404/redirects, images on subdomains/CDNs were rejected, image redirects
+  were not followed, extensionless image URLs were filtered out, and page
+  crawling stopped after 50 pages/500 images. Also improved the Playwright
+  missing-browser error message.
+
 ## [1.3.0] – 2026-12-19
 
 ### Added
@@ -253,6 +304,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.4.0]: https://github.com/SchBenedikt/face/releases/tag/v1.4.0
 [1.3.0]: https://github.com/SchBenedikt/face/releases/tag/v1.3.0
 [1.2.1]: https://github.com/SchBenedikt/face/releases/tag/v1.2.1
 [1.2.0]: https://github.com/SchBenedikt/face/releases/tag/v1.2.0
