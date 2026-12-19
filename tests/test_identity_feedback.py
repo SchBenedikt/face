@@ -182,6 +182,45 @@ def test_store_grouping_learns_from_persisted_feedback(tmp_path):
     assert store.clear_identity_feedback() is True
 
 
+def test_store_grouping_exposes_merge_and_split_proposals(tmp_path):
+    store = FaceVectorStore(
+        db_path=str(tmp_path / "face-vectors"),
+        collection_name="proposal-test",
+    )
+    basis = _basis()
+    a0 = basis[0]
+    embeddings = {
+        "A0": a0,
+        "A1": _variation(a0, 0.80, basis[2]),
+        "N0": _variation(a0, 0.66, basis[3]),
+    }
+    for face_id, embedding in embeddings.items():
+        store.add_face_embedding(face_id, embedding, {
+            "face_id": face_id,
+            "image_path": f"/synthetic/{face_id}.jpg",
+            "location": "10,210,210,10",
+        })
+
+    result = store.get_face_groups(threshold=0.68, min_size=1)
+
+    assert not result.get("error"), result
+    assert "merge_proposals" in result
+    assert "split_proposals" in result
+    # N0 is below 0.68 but close enough to A0 to be a merge hint.
+    assert any(
+        set(proposal["left_face_ids"] + proposal["right_face_ids"]) == {"A0", "A1", "N0"}
+        for proposal in result["merge_proposals"]
+    )
+
+    # A cannot-link constraint removes the merge hint.
+    store.record_identity_feedback("different", ["A0", "N0"], actor="tester")
+    after_feedback = store.get_face_groups(threshold=0.68, min_size=1)
+    assert not any(
+        set(proposal["left_face_ids"] + proposal["right_face_ids"]) == {"A0", "A1", "N0"}
+        for proposal in after_feedback["merge_proposals"]
+    )
+
+
 def test_store_blocks_person_suggestion_for_marked_different_person(tmp_path):
     store = _make_store(tmp_path)
     store.add_face_embedding("N0", _basis()[0], {

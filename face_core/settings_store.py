@@ -13,6 +13,12 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import face_core.config as config
+from face_core.model_registry import (
+    default_similarity_threshold,
+    embedding_dimension_for,
+    grouping_threshold_for,
+    model_choices,
+)
 SETTINGS_FILENAME = "settings.json"
 
 # name: (default, type, minimum, maximum)
@@ -24,22 +30,32 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
     "detection_model": (
         str(getattr(config, "FACE_RECOGNITION_MODEL", "cnn")), str, 0, 0
     ),
+    "detector_backend": ("auto", str, 0, 0),
 }
 
 CHOICES: Dict[str, Tuple[str, ...]] = {
-    "embedding_model": ("buffalo_l", "arcface"),
+    "embedding_model": model_choices(),
     "detection_model": ("hog", "cnn"),
+    "detector_backend": (
+        "auto",
+        "retinaface",
+        "mtcnn",
+        "opencv",
+        "yunet",
+        "centerface",
+        "ssd",
+    ),
 }
 
+# Backwards-compatible per-model threshold views derived from the registry.
 _MODEL_DEFAULT_THRESHOLDS = {
-    "facenet512": 0.65,
-    "buffalo_l": 0.40,
-    "arcface": 0.40,
+    model_id: default_similarity_threshold(model_id)
+    for model_id in ("buffalo_l", "arcface", "facenet512", "sface")
 }
 
 _MODEL_GROUPING_THRESHOLDS = {
-    "buffalo_l": 0.35,
-    "arcface": 0.55,
+    model_id: grouping_threshold_for(model_id)
+    for model_id in ("buffalo_l", "arcface", "sface")
 }
 
 
@@ -127,9 +143,18 @@ def load_settings() -> Dict[str, Any]:
     return values
 
 
+def active_detector_backends() -> list[str]:
+    """Return the ordered DeepFace detector backends for current settings."""
+    selected = str(load_settings().get("detector_backend", "auto")).lower()
+    if selected in CHOICES["detector_backend"] and selected != "auto":
+        return [selected]
+    return list(getattr(config, "FACE_DETECTION_BACKENDS", ["retinaface", "mtcnn", "opencv"]))
+
+
 def active_embedding_pipeline_version(
     model_name: str | None = None,
     detection_model: str | None = None,
+    detector_backend: str | None = None,
 ) -> str:
     """Return the pipeline id for the detector this installation will use.
 
@@ -142,6 +167,13 @@ def active_embedding_pipeline_version(
     base_version = str(config.EMBEDDING_PIPELINE_VERSION)
     if model != str(config.FACE_EMBEDDING_MODEL).lower():
         base_version = f"{base_version}-{model}"
+    selected_detector = str(
+        detector_backend
+        if detector_backend is not None
+        else load_settings().get("detector_backend", "auto")
+    ).lower()
+    if selected_detector in CHOICES["detector_backend"] and selected_detector != "auto":
+        base_version = f"{base_version}-det-{selected_detector}"
     try:
         deepface_version = package_version("deepface")
     except PackageNotFoundError:
@@ -150,7 +182,8 @@ def active_embedding_pipeline_version(
     # vector contract, in addition to the model and image preprocessing ID.
     # Bump the schema suffix when Chroma metadata or vector storage semantics
     # change. This keeps same-shaped embeddings from silently crossing schemas.
-    base_version = f"{base_version}-deepface-{deepface_version}-dim512-l2norm-v1-index-schema-v1"
+    dimension = embedding_dimension_for(model, int(config.EMBEDDING_DIMENSION))
+    base_version = f"{base_version}-deepface-{deepface_version}-dim{dimension}-l2norm-v1-index-schema-v1"
     try:
         import face_recognition  # noqa: F401 - availability selects the path
     except Exception:  # noqa: BLE001 - optional dlib stack may be unavailable
@@ -171,14 +204,18 @@ def active_embedding_model() -> str:
     selected = str(load_settings().get(
         "embedding_model", config.FACE_EMBEDDING_MODEL
     )).lower()
-    return {"buffalo_l": "Buffalo_L", "arcface": "ArcFace"}.get(
-        selected, str(config.FACE_EMBEDDING_MODEL)
-    )
+    return {
+        "buffalo_l": "Buffalo_L",
+        "arcface": "ArcFace",
+        "facenet512": "Facenet512",
+        "sface": "SFace",
+    }.get(selected, str(config.FACE_EMBEDDING_MODEL))
 
 
 def active_embedding_pipeline_metadata(
     model_name: str | None = None,
     detection_model: str | None = None,
+    detector_backend: str | None = None,
 ) -> Dict[str, Any]:
     """Return scalar fields that describe the active vector/index contract."""
     model = str(model_name or active_embedding_model())
@@ -198,13 +235,23 @@ def active_embedding_pipeline_metadata(
         dlib_detector = detector
     except Exception:  # noqa: BLE001 - optional dependency
         dlib_detector = "unavailable"
+    detector = str(
+        detector_backend
+        if detector_backend is not None
+        else load_settings().get("detector_backend", "auto")
+    ).lower()
+    if detector not in CHOICES["detector_backend"]:
+        detector = "auto"
     return {
         "embedding_model_family": "DeepFace",
         "embedding_model": model,
         "embedding_model_version": installed_deepface_version,
-        "embedding_dimension": int(config.EMBEDDING_DIMENSION),
+        "embedding_dimension": embedding_dimension_for(
+            model, int(config.EMBEDDING_DIMENSION)
+        ),
         "embedding_preprocessing_version": str(config.EMBEDDING_PIPELINE_VERSION),
         "embedding_normalization": "l2",
+        "face_detector_backend": detector,
         "face_detector_pipeline": "DeepFace:RetinaFace/MTCNN/OpenCV",
         "face_detector_fallback": f"face_recognition:{dlib_detector};OpenCV:Haar",
         "index_schema_version": "face-index-v1",
@@ -222,7 +269,9 @@ def active_grouping_threshold() -> float:
         except ValueError:
             pass
     model = active_embedding_model().lower()
-    return _MODEL_GROUPING_THRESHOLDS.get(model, float(config.FACE_GROUPING_THRESHOLD))
+    return grouping_threshold_for(
+        model, float(config.FACE_GROUPING_THRESHOLD)
+    )
 
 
 def save_settings(values: Dict[str, Any]) -> Tuple[bool, Dict[str, str]]:

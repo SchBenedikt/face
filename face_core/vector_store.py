@@ -31,8 +31,17 @@ from face_core.face_grouping import (
     DEFAULT_CORE_MIN_SIZE,
     centroid_of,
     group_embeddings,
+    propose_cluster_merges,
+    propose_cluster_splits,
 )
 from face_core.image_provenance import read_image_provenance
+from face_core.identity_matching import (
+    DEFAULT_MAX_PROTOTYPES,
+    match_person,
+    match_person_matrix,
+    select_prototypes,
+)
+from face_core.face_quality import quality_weight
 from face_core.identity_feedback import (
     clear_feedback,
     feedback_path_for_db,
@@ -945,6 +954,48 @@ class FaceVectorStore:
             logger.error(f"Error updating face metadata {face_id}: {e}")
             return False
     
+    def update_faces_metadata_batch(
+        self, updates: Dict[str, Dict[str, Any]]
+    ) -> int:
+        """Merge new metadata fields into many faces in chunks.
+
+        Existing metadata is preserved; only the supplied keys change. Returns
+        the number of rows updated. Useful for backfilling optional fields like
+        quality scores without re-embedding faces.
+        """
+        if not updates:
+            return 0
+        updated = 0
+        ids = list(updates)
+        now = datetime.now().isoformat()
+        try:
+            for start in range(0, len(ids), 500):
+                chunk_ids = ids[start:start + 500]
+                rows = self.collection.get(ids=chunk_ids, include=["metadatas"])
+                row_ids = rows.get("ids") or []
+                metadatas = rows.get("metadatas") or []
+                merged_ids: List[str] = []
+                merged_metadatas: List[Dict[str, Any]] = []
+                for row_id, metadata in zip(row_ids, metadatas):
+                    change = updates.get(str(row_id))
+                    if not change:
+                        continue
+                    merged_ids.append(str(row_id))
+                    merged_metadatas.append({
+                        **(metadata or {}),
+                        **change,
+                        "updated_at": now,
+                    })
+                if merged_ids:
+                    self.collection.update(
+                        ids=merged_ids, metadatas=merged_metadatas
+                    )
+                    updated += len(merged_ids)
+            return updated
+        except Exception as exc:  # noqa: BLE001 - batch update must report failure
+            logger.error(f"Error updating face metadata batch: {exc}")
+            return updated
+
     def delete_face(self, face_id: str) -> bool:
         """
         Delete a face from the vector store
@@ -1121,6 +1172,67 @@ class FaceVectorStore:
         except Exception as e:
             logger.error(f"Error getting collection stats: {e}")
             return {"error": str(e)}
+
+    def get_quality_summary(self) -> Dict[str, Any]:
+        """Summarize stored face-quality metadata without touching embeddings.
+
+        Older rows without ``quality_score`` are counted as unscored and are
+        never treated as low quality. The scores are reliability heuristics,
+        not identity probabilities.
+        """
+        summary: Dict[str, Any] = {
+            "total_faces": 0,
+            "scored_faces": 0,
+            "unscored_faces": 0,
+            "low_quality_faces": 0,
+            "average_quality": None,
+            "flag_counts": {},
+        }
+        try:
+            total = self.collection.count()
+            summary["total_faces"] = int(total)
+            if total == 0:
+                return summary
+            score_total = 0.0
+            flag_counts: Dict[str, int] = {}
+            offset = 0
+            chunk_size = 2000
+            while offset < total:
+                chunk = self.collection.get(
+                    limit=min(chunk_size, total - offset),
+                    offset=offset,
+                    include=["metadatas"],
+                )
+                for metadata in chunk.get("metadatas") or []:
+                    metadata = metadata or {}
+                    score = metadata.get("quality_score")
+                    try:
+                        value = float(score)
+                    except (TypeError, ValueError):
+                        summary["unscored_faces"] += 1
+                        continue
+                    if not np.isfinite(value):
+                        summary["unscored_faces"] += 1
+                        continue
+                    value = max(0.0, min(1.0, value))
+                    summary["scored_faces"] += 1
+                    score_total += value
+                    if value < 0.35:
+                        summary["low_quality_faces"] += 1
+                    flags = str(metadata.get("quality_flags") or "")
+                    for flag in flags.replace("[", "").replace("]", "").replace("'", "").split(","):
+                        flag = flag.strip()
+                        if flag:
+                            flag_counts[flag] = flag_counts.get(flag, 0) + 1
+                offset += chunk_size
+            if summary["scored_faces"]:
+                summary["average_quality"] = score_total / summary["scored_faces"]
+            summary["flag_counts"] = flag_counts
+            return summary
+        except Exception as exc:  # noqa: BLE001 - diagnostics must stay optional
+            logger.warning(f"Could not summarize face quality: {exc}")
+            summary["error"] = str(exc)
+            return summary
 
     def _check_cache_reset_marker(self):
         """Check if cache should be reset due to cleanup operations"""
@@ -1591,7 +1703,9 @@ class FaceVectorStore:
             matches = self.search_similar_faces(
                 original["embedding"], n_results=100, min_similarity=similarity_threshold
             )
-            other_person_centroids = self._person_centroids(exclude_person_id=assigned_person_id)
+            other_people = self._person_prototypes(
+                exclude_person_id=assigned_person_id
+            )
             suggestions = []
             skipped_ambiguous = 0
             for match in matches:
@@ -1610,10 +1724,14 @@ class FaceVectorStore:
                 except Exception as exc:  # noqa: BLE001 - suggestions remain available
                     logger.debug("Could not inspect suggestion %s: %s", candidate_id, exc)
                 ambiguous = False
-                if candidate_embedding is not None and other_person_centroids:
+                if candidate_embedding is not None and other_people:
                     other_best = max(
-                        float(np.dot(candidate_embedding, centroid))
-                        for centroid in other_person_centroids.values()
+                        match_person(
+                            candidate_embedding,
+                            person_model.get("prototypes") or [],
+                            person_model.get("centroid"),
+                        )["score"]
+                        for person_model in other_people.values()
                     )
                     ambiguous = other_best >= float(match.get("similarity", 0)) - ambiguity_margin
                 if ambiguous:
@@ -1961,13 +2079,16 @@ class FaceVectorStore:
             logger.error(f"Full traceback: {traceback.format_exc()}")
             return []
 
-    def _person_centroids(
-        self, exclude_person_id: Optional[str] = None
-    ) -> Dict[str, np.ndarray]:
-        """Return one unit-length centroid per named person.
+    def _person_prototypes(
+        self,
+        exclude_person_id: Optional[str] = None,
+        max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Return multi-prototype models for every named person.
 
-        Used by the auto-assignment ambiguity check and by the group page to
-        suggest an existing person for a new identity cluster.
+        Each person is represented by diverse, quality-weighted reference
+        faces plus their centroid. Old rows without a stored quality score use
+        weight 1.0, so existing databases work without reindexing.
         """
         try:
             if not self.get_embedding_pipeline_status()["compatible"]:
@@ -1980,23 +2101,115 @@ class FaceVectorStore:
             if embeddings is None:
                 embeddings = []
             vectors: Dict[str, List[np.ndarray]] = {}
-            for embedding, metadata in zip(
-                embeddings, rows.get('metadatas') or []
+            face_ids_by_person: Dict[str, List[str]] = {}
+            qualities_by_person: Dict[str, List[float]] = {}
+            metadata_by_person: Dict[str, Dict[str, Any]] = {}
+            for face_id, embedding, metadata in zip(
+                rows.get('ids') or [], embeddings, rows.get('metadatas') or []
             ):
                 metadata = metadata or {}
                 person_id = str(metadata.get('person_id') or '').strip()
                 if not person_id or person_id == exclude_person_id:
                     continue
                 vector = normalise_embedding(embedding)
-                if np.any(vector):
-                    vectors.setdefault(person_id, []).append(vector)
-            return {
-                person_id: centroid_of(person_vectors)
-                for person_id, person_vectors in vectors.items()
-            }
+                if not np.any(vector):
+                    continue
+                vectors.setdefault(person_id, []).append(vector)
+                face_ids_by_person.setdefault(person_id, []).append(str(face_id))
+                qualities_by_person.setdefault(person_id, []).append(
+                    quality_weight(metadata.get('quality_score'))
+                )
+                metadata_by_person.setdefault(person_id, metadata)
+            models: Dict[str, Dict[str, Any]] = {}
+            for person_id, person_vectors in vectors.items():
+                face_ids = face_ids_by_person[person_id]
+                qualities = qualities_by_person[person_id]
+                selected = select_prototypes(
+                    face_ids,
+                    person_vectors,
+                    qualities,
+                    max_prototypes=max_prototypes,
+                )
+                prototypes = [person_vectors[index] for index in selected]
+                models[person_id] = {
+                    'centroid': centroid_of(person_vectors),
+                    'prototypes': prototypes,
+                    'prototype_face_ids': [face_ids[index] for index in selected],
+                    'prototype_qualities': [qualities[index] for index in selected],
+                    'metadata': metadata_by_person.get(person_id, {}),
+                }
+            return models
         except Exception as exc:  # noqa: BLE001 - grouping must stay optional
-            logger.warning(f"Could not build person centroids: {exc}")
+            logger.warning(f"Could not build person prototypes: {exc}")
             return {}
+
+    def get_person_profile(
+        self,
+        person_id: str,
+        max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+    ) -> Dict[str, Any]:
+        """Return the selected reference faces (prototypes) for one person.
+
+        Only face IDs, quality scores and counts are returned; embeddings stay
+        inside the store. Old rows without quality metadata use weight 1.0.
+        """
+        empty = {
+            "person_id": str(person_id),
+            "face_count": 0,
+            "prototype_face_ids": [],
+            "prototype_qualities": [],
+        }
+        try:
+            if not self.get_embedding_pipeline_status()["compatible"]:
+                return empty
+            rows = self.collection.get(
+                where={"person_id": str(person_id)},
+                include=["embeddings", "metadatas"],
+            )
+            ids = rows.get("ids") or []
+            embeddings = rows.get("embeddings")
+            if embeddings is None:
+                embeddings = []
+            metadatas = rows.get("metadatas") or []
+            face_ids: List[str] = []
+            vectors: List[np.ndarray] = []
+            qualities: List[float] = []
+            raw_qualities: List[Any] = []
+            for face_id, embedding, metadata in zip(ids, embeddings, metadatas):
+                vector = normalise_embedding(embedding)
+                if not np.any(vector):
+                    continue
+                metadata = metadata or {}
+                face_ids.append(str(face_id))
+                vectors.append(vector)
+                qualities.append(quality_weight(metadata.get("quality_score")))
+                raw_qualities.append(metadata.get("quality_score"))
+            selected = select_prototypes(
+                face_ids,
+                vectors,
+                qualities,
+                max_prototypes=max_prototypes,
+            )
+            return {
+                "person_id": str(person_id),
+                "face_count": len(face_ids),
+                "prototype_face_ids": [face_ids[index] for index in selected],
+                "prototype_qualities": [raw_qualities[index] for index in selected],
+            }
+        except Exception as exc:  # noqa: BLE001 - profile display must stay optional
+            logger.warning(f"Could not build person profile: {exc}")
+            return empty
+
+    def _person_centroids(
+        self, exclude_person_id: Optional[str] = None
+    ) -> Dict[str, np.ndarray]:
+        """Return one unit-length centroid per named person."""
+        return {
+            person_id: model['centroid']
+            for person_id, model in self._person_prototypes(
+                exclude_person_id=exclude_person_id
+            ).items()
+        }
 
     def get_identity_feedback(self) -> Dict[str, Any]:
         """Return learned same-person / different-people constraints."""
@@ -2074,6 +2287,8 @@ class FaceVectorStore:
             'singletons': 0,
             'threshold': threshold,
             'margin': margin,
+            'merge_proposals': [],
+            'split_proposals': [],
         }
         try:
             status = self.get_embedding_pipeline_status()
@@ -2119,10 +2334,7 @@ class FaceVectorStore:
                     metadata_by_id[key] = metadata
                     embedding_by_id[key] = vector
 
-            person_centroids = {
-                person_id: centroid_of(vectors)
-                for person_id, vectors in person_vectors.items()
-            }
+            person_models = self._person_prototypes()
             clusters = group_embeddings(
                 unnamed_ids,
                 unnamed_embeddings,
@@ -2149,18 +2361,16 @@ class FaceVectorStore:
                 for first, second in same_constraints:
                     feedback_must.setdefault(first, set()).add(second)
                     feedback_must.setdefault(second, set()).add(first)
-            if person_centroids and clusters:
-                person_ids = list(person_centroids)
-                person_index = {
-                    person_id: index for index, person_id in enumerate(person_ids)
-                }
-                person_matrix = np.stack(
-                    [person_centroids[person_id] for person_id in person_ids]
-                ).astype(np.float32)
+            if person_models and clusters:
                 cluster_matrix = np.stack(
                     [cluster['centroid'] for cluster in clusters]
                 ).astype(np.float32)
-                similarities = cluster_matrix @ person_matrix.T
+                person_ids, similarities = match_person_matrix(
+                    cluster_matrix, person_models
+                )
+                person_index = {
+                    person_id: index for index, person_id in enumerate(person_ids)
+                }
                 best_indices = np.argmax(similarities, axis=1)
                 for row_index, cluster in enumerate(clusters):
                     selected_index: Optional[int] = None
@@ -2223,6 +2433,7 @@ class FaceVectorStore:
                         {
                             'face_id': face_id,
                             'metadata': metadata_by_id.get(face_id, {}),
+                            'quality_score': metadata_by_id.get(face_id, {}).get('quality_score'),
                             'group_similarity': float(np.dot(
                                 embedding_by_id[face_id], cluster['centroid']
                             )),
@@ -2235,12 +2446,27 @@ class FaceVectorStore:
                     'suggested_person': suggestion,
                 })
 
+            merge_proposals = propose_cluster_merges(
+                clusters, threshold, forbidden_pairs=different_constraints
+            )
+            for proposal in merge_proposals:
+                left_index = proposal['left_index']
+                right_index = proposal['right_index']
+                if 0 <= left_index < len(groups) and 0 <= right_index < len(groups):
+                    proposal['left_face_ids'] = list(groups[left_index]['face_ids'])
+                    proposal['right_face_ids'] = list(groups[right_index]['face_ids'])
+                    proposal['left_thumbnail'] = groups[left_index]['faces'][0] if groups[left_index]['faces'] else None
+                    proposal['right_thumbnail'] = groups[right_index]['faces'][0] if groups[right_index]['faces'] else None
+            split_proposals = propose_cluster_splits(groups, threshold)
+
             grouped_faces = sum(group['size'] for group in groups)
             empty.update({
                 'groups': groups,
                 'unnamed_faces': len(unnamed_ids),
                 'grouped_faces': grouped_faces,
                 'singletons': len(unnamed_ids) - grouped_faces,
+                'merge_proposals': merge_proposals,
+                'split_proposals': split_proposals,
             })
             return empty
 

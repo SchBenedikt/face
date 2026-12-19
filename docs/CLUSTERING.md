@@ -1,0 +1,71 @@
+# Identity clustering and matching
+
+Identity suggestions are derived from unit-length face embeddings. They are
+review suggestions and never assign names automatically.
+
+## Current pipeline
+
+1. **Hybrid clustering** (`face_core/face_grouping.py`):
+   - blocked vectorised centroid assignment in deterministic face-id order;
+   - bounded-memory union-find merge of close centroids;
+   - DBSCAN-style core refinement (`core_min_size=3`) so small clusters do
+     not chain two identities together.
+2. **Learned constraints** (`face_core/identity_feedback.py`):
+   - **same person** feedback is a must-link constraint;
+   - **not the same people** feedback is a cannot-link constraint;
+   - the latest decision for a face pair wins, and cannot-link wins when a
+     must-link merge would violate it;
+   - constraints are applied during assignment, cluster merge, density
+     refinement and final must-link merging, and they also block or prefer
+     named-person suggestions.
+3. **Multi-prototype person suggestions** (`face_core/identity_matching.py`):
+   - up to five diverse, quality-weighted reference faces per named person;
+   - blended score from top-1, top-k mean and centroid similarity;
+   - old rows without quality metadata use weight 1.0, so no reindex is
+     needed.
+4. **Review proposals** (`propose_cluster_merges`, `propose_cluster_splits`):
+   - merge proposals list group pairs whose centroids are close but below
+     the merge threshold (within 0.08 below it) and that have no
+     different-person feedback;
+   - split proposals flag the weakest member of a multi-face group when its
+     similarity to the group center is at least 0.10 below the threshold;
+   - proposals are ranking hints. They change nothing until the user confirms
+     them in **Review groups**, which stores normal same-person or
+     different-people feedback.
+
+## Quality-aware references
+
+Face crops get a local quality profile (`face_core/face_quality.py`):
+size, sharpness, exposure, contrast and detector confidence. The score is a
+reliability signal, not identity confidence. It is stored as scalar metadata
+(`quality_score`, `detection_confidence`, `quality_flags`) and used to pick
+reliable prototypes. Poor faces stay in the library and can still be matched
+or reviewed. Missing quality metadata on older rows can be backfilled from
+source images and stored boxes without re-embedding (`scripts/refine_quality.py`
+or **Settings → Recognition model profile and face-quality diagnostics**).
+
+## Measured grouping baseline (synthetic)
+
+`python scripts/benchmark_grouping.py` (seed 7, 1,520 synthetic faces from
+200 identities, 15 lookalike pairs, 80 noise faces, threshold 0.55; synthetic
+embeddings are not photos):
+
+| Algorithm | Time | Clusters | Precision | Recall | F1 | B-Cubed F1 | ARI | Fragmentation (split identities) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy centroid | 0.05 s | 608 | 1.000 | 0.621 | 0.766 | 0.819 | 0.772 | 0.521 |
+| hybrid (default) | 0.06 s | 503 | 1.000 | 0.752 | 0.859 | 0.886 | 0.862 | 0.386 |
+| hybrid (refinement off) | 0.05 s | 609 | 1.000 | 0.621 | 0.766 | 0.818 | 0.771 | 0.521 |
+| Immich-style sequential kNN | 0.48 s | 814 | 1.000 | 0.420 | 0.592 | 0.679 | 0.572 | 0.657 |
+| agglomerative average (scikit-learn, optional) | 0.62 s | 862 | 1.000 | 0.366 | 0.536 | 0.645 | 0.524 | 0.682 |
+
+All variants had zero false-merge clusters on this set. The agglomerative
+baseline needs scikit-learn and is skipped when it is not installed. HDBSCAN
+is also supported by the benchmark when the optional `hdbscan` package is
+present, but it was not installed for this run. These numbers are one local
+run (CPU) and show behavior on synthetic data only.
+
+## Not implemented yet
+
+A background clustering/refinement job with progress and cancellation is not
+implemented. Grouping is recomputed on demand in a vectorised pass; review
+proposals, learned feedback and manual naming/undo are the current controls.

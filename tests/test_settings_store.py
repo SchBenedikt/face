@@ -43,6 +43,7 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "max_results": 7,
         "batch_size": 16,
         "detection_model": "cnn",
+        "detector_backend": "auto",
     }
 
 
@@ -56,3 +57,26 @@ def test_invalid_values_are_rejected_without_touching_the_file(isolated_settings
     assert not saved
     assert set(errors) == {"similarity_threshold", "max_results", "batch_size"}
     assert json.loads(isolated_settings.read_text(encoding="utf-8"))["similarity_threshold"] == 0.5
+
+
+def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
+    isolated_settings,
+):
+    saved, errors = settings_store.save_settings({"detector_backend": "yunet"})
+    assert saved, errors
+    assert settings_store.load_settings()["detector_backend"] == "yunet"
+    yunet_version = settings_store.active_embedding_pipeline_version()
+    assert "-det-yunet-" in yunet_version
+    assert settings_store.active_detector_backends() == ["yunet"]
+    metadata = settings_store.active_embedding_pipeline_metadata()
+    assert metadata["face_detector_backend"] == "yunet"
+
+    saved, errors = settings_store.save_settings({"detector_backend": "scrfd"})
+    assert not saved
+    assert "detector_backend" in errors
+    assert settings_store.load_settings()["detector_backend"] == "yunet"
+
+    saved, errors = settings_store.save_settings({"detector_backend": "auto"})
+    assert saved, errors
+    assert "-det-" not in settings_store.active_embedding_pipeline_version()
+    assert settings_store.active_detector_backends()[0] == "retinaface"

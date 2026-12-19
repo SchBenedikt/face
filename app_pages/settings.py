@@ -9,7 +9,10 @@ import streamlit as st
 from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
 from face_core.duplicate_detector import duplicate_detector
 from face_core.identity_feedback import FEEDBACK_FILENAME
+from face_core.model_registry import get_model_spec, supported_model_names
 from face_core.privacy_data import delete_local_biometric_data
+from face_core.quality_backfill import backfill_quality_metadata
+from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
     active_embedding_model,
     active_embedding_pipeline_version,
@@ -79,6 +82,123 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         st.success(flash)
 
     current_settings = load_settings()
+
+    with st.expander("Recognition model profile and face-quality diagnostics", expanded=False):
+        active_name = active_embedding_model()
+        try:
+            spec = get_model_spec(active_name)
+        except ValueError:
+            spec = None
+        if spec is not None:
+            st.markdown(f"**Active model:** {spec.display_name} (`{spec.model_id}`)")
+            st.caption(
+                f"Version: {spec.version} · Dimensions: {spec.embedding_dimension} · "
+                f"Input: {spec.input_size[0]}x{spec.input_size[1]} · "
+                f"Normalization: {spec.normalization} · Alignment: {spec.alignment}"
+            )
+            st.caption(
+                f"Starting thresholds: search {spec.similarity_threshold:.2f}, "
+                f"grouping {spec.grouping_threshold:.2f}. Scores are ranking signals, "
+                "not identity probabilities."
+            )
+            if spec.notes:
+                st.caption(spec.notes)
+            st.caption(f"License: {spec.license}")
+            st.caption(f"Source: {spec.source}")
+        st.caption(
+            "Registered models: " + ", ".join(supported_model_names())
+            + ". Models not in this list were not evaluated here."
+        )
+        if st.button("Analyze stored face quality", key="analyze_face_quality"):
+            st.session_state.face_quality_summary = (
+                store.get_quality_summary() if store is not None else {"error": "Vector database is not available."}
+            )
+        if store is not None:
+            st.caption(
+                "Older index rows have no quality score. A backfill reads the source "
+                "images and stored face boxes without re-embedding faces. Run it in "
+                "batches of 500 faces; each run resumes where the last one stopped."
+            )
+            if st.button("Backfill quality for up to 500 old faces", key="backfill_quality_batch"):
+                with st.spinner("Reading source images and computing quality hints…"):
+                    outcome = backfill_quality_metadata(store, limit=500)
+                    st.session_state.face_quality_summary = store.get_quality_summary()
+                st.session_state.face_quality_backfill = outcome
+        backfill_result = st.session_state.get("face_quality_backfill")
+        if backfill_result:
+            st.info(
+                f"Quality backfill updated {backfill_result.get('updated_faces', 0)} of "
+                f"{backfill_result.get('processed_faces', 0)} processed face(s). "
+                f"Remaining unscored: {backfill_result.get('remaining_unscored', 0)}. "
+                f"Skipped missing images: {backfill_result.get('skipped_missing_image', 0)}."
+            )
+        if store is not None:
+            job_status = refinement_jobs.status(store)
+            job_running = bool(job_status and job_status.get("state") in {"starting", "running", "cancelling"})
+            job_col_start, job_col_cancel, job_col_refresh = st.columns(3)
+            if job_col_start.button(
+                "Start background refinement",
+                key="start_background_refinement",
+                disabled=job_running,
+                help="Processes all unscored faces in the background. You can keep using the app; a new run resumes after a stop.",
+            ):
+                refinement_jobs.start(store)
+                st.rerun()
+            if job_col_cancel.button(
+                "Cancel background job",
+                key="cancel_background_refinement",
+                disabled=not job_running,
+            ):
+                refinement_jobs.cancel(store)
+                st.rerun()
+            if job_col_refresh.button(
+                "Refresh job status", key="refresh_background_refinement"
+            ):
+                st.rerun()
+            if job_status:
+                state = str(job_status.get("state", "unknown"))
+                st.progress(float(job_status.get("progress", 0.0)), text=f"Background refinement: {state}")
+                eta = job_status.get("eta_seconds")
+                eta_text = f"{float(eta):.1f} s" if isinstance(eta, (int, float)) else "n/a"
+                st.caption(
+                    f"Processed {job_status.get('processed', 0)} of {job_status.get('total', 0)} · "
+                    f"Updated {job_status.get('updated', 0)} · "
+                    f"Remaining unscored {job_status.get('remaining_unscored', 0)} · "
+                    f"Speed {job_status.get('faces_per_second', 0)} faces/s · ETA {eta_text}"
+                )
+                if job_status.get("error"):
+                    st.error(f"Background refinement failed: {job_status['error']}")
+                elif not job_running:
+                    st.caption(
+                        "The job is finished or stopped. Starting again skips faces that already have "
+                        "quality metadata, so it resumes safely."
+                    )
+        quality = st.session_state.get("face_quality_summary")
+        if quality:
+            if quality.get("error"):
+                st.error(f"Could not analyze face quality: {quality['error']}")
+            else:
+                scored = int(quality.get("scored_faces", 0))
+                average = quality.get("average_quality")
+                st.write(
+                    f"**Scored faces:** {scored} of {quality.get('total_faces', 0)} · "
+                    f"**Unscored (old index):** {quality.get('unscored_faces', 0)} · "
+                    f"**Low quality (<35%):** {quality.get('low_quality_faces', 0)}"
+                )
+                if average is not None:
+                    st.write(f"**Average quality score:** {float(average):.0%}")
+                flag_counts = quality.get("flag_counts") or {}
+                if flag_counts:
+                    st.caption(
+                        "Flags: " + ", ".join(
+                            f"{name} {count}"
+                            for name, count in sorted(flag_counts.items())
+                        )
+                    )
+                st.caption(
+                    "Quality is a reliability hint for review and reference selection, "
+                    "not a measure of identity confidence. Old rows are not discarded."
+                )
 
     with st.expander("Embedding model change backup", expanded=False):
         st.caption(
@@ -181,6 +301,16 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 index=1 if current_settings["detection_model"] == "cnn" else 0,
                 help="HOG is faster; CNN may detect more faces. This applies only when face_recognition is installed.",
             )
+            detector_backend = st.selectbox(
+                "Primary DeepFace face detector",
+                options=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"],
+                index=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"].index(current_settings.get("detector_backend", "auto")),
+                help=(
+                    "Auto tries RetinaFace, MTCNN and OpenCV in order. A fixed detector "
+                    "changes the pipeline identity and requires reindexing. SCRFD is not "
+                    "part of the installed DeepFace runtime."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -188,6 +318,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         requested_pipeline = active_embedding_pipeline_version(
             model_name=embedding_model.lower(),
             detection_model=detection_model,
+            detector_backend=detector_backend,
         )
         pipeline_change = (
             store is not None
@@ -224,12 +355,14 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "max_results": max_results,
             "batch_size": batch_size,
             "detection_model": detection_model,
+            "detector_backend": detector_backend,
         })
         if saved:
             engine = st.session_state.get("face_engine")
             if engine is not None:
                 engine.primary_model = embedding_model
                 engine.set_detection_model(detection_model)
+                engine.set_detector_backend(detector_backend)
             store = st.session_state.get("vector_store")
             if store is not None:
                 store.refresh_embedding_pipeline_version()
@@ -291,6 +424,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             st.write(f"**dlib-Fallback:** {active_model.upper()}")
         else:
             st.write("**Active detector:** DeepFace with RetinaFace/MTCNN fallback")
+        st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
         st.write("**Vector Database:** ChromaDB")
 
     with col2:

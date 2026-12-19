@@ -160,11 +160,19 @@ def process_images_fast(update_existing=False):
                     location = face_data["location"]
                     location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
                     
-                    metadatas.append({
+                    metadata = {
                         "image_path": result["image_path"],
                         "location": location_str,
                         "face_id": face_data["face_id"]
-                    })
+                    }
+                    if face_data.get("quality_score") is not None:
+                        metadata["quality_score"] = float(face_data["quality_score"])
+                    detection_confidence = face_data.get("detection_confidence")
+                    if detection_confidence is not None:
+                        metadata["detection_confidence"] = float(detection_confidence)
+                    if face_data.get("quality_flags"):
+                        metadata["quality_flags"] = str(face_data["quality_flags"])
+                    metadatas.append(metadata)
                     
             elif "error" in result:
                 batch_errors += 1
@@ -312,11 +320,19 @@ def process_images_streamlit(
                         location = face_data["location"]
                         location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
                         
-                        metadatas.append({
+                        metadata = {
                             "image_path": result["image_path"],
                             "location": location_str,
                             "face_id": face_data["face_id"]
-                        })
+                        }
+                        if face_data.get("quality_score") is not None:
+                            metadata["quality_score"] = float(face_data["quality_score"])
+                        detection_confidence = face_data.get("detection_confidence")
+                        if detection_confidence is not None:
+                            metadata["detection_confidence"] = float(detection_confidence)
+                        if face_data.get("quality_flags"):
+                            metadata["quality_flags"] = str(face_data["quality_flags"])
+                        metadatas.append(metadata)
                         
                 elif "error" in result:
                     batch_errors += 1

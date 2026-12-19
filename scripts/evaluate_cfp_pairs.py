@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 
 from face_core.config import FACE_EMBEDDING_MODEL
+from face_core.evaluation_metrics import verification_metrics
 from face_core.face_recognition_engine import FaceRecognitionEngine
 from face_core.utils import load_and_preprocess_image
 
@@ -132,34 +133,7 @@ def _metrics(
     threshold: float,
     thresholds: tuple[float, ...],
 ) -> dict[str, Any]:
-    from sklearn.metrics import roc_auc_score, roc_curve
-
-    fpr, tpr, roc_thresholds = roc_curve(labels, scores, pos_label=True)
-    fnr = 1.0 - tpr
-    eer_index = int(np.argmin(np.abs(fpr - fnr)))
-    accepted = scores >= threshold
-    same = labels
-    different = ~labels
-    return {
-        "pairs_scored": len(scores),
-        "same_pairs_scored": int(np.count_nonzero(same)),
-        "different_pairs_scored": int(np.count_nonzero(different)),
-        "auc": float(roc_auc_score(labels, scores)),
-        "eer": float((fpr[eer_index] + fnr[eer_index]) / 2.0),
-        "eer_threshold": float(roc_thresholds[eer_index]),
-        "threshold": float(threshold),
-        "accuracy_at_threshold": float(np.mean(accepted == labels)),
-        "true_accept_rate_at_threshold": float(np.mean(accepted[same])) if np.any(same) else None,
-        "false_accept_rate_at_threshold": float(np.mean(accepted[different])) if np.any(different) else None,
-        "threshold_sweep": {
-            f"{candidate:.2f}": {
-                "accuracy": float(np.mean((scores >= candidate) == labels)),
-                "true_accept_rate": float(np.mean(scores[same] >= candidate)) if np.any(same) else None,
-                "false_accept_rate": float(np.mean(scores[different] >= candidate)) if np.any(different) else None,
-            }
-            for candidate in thresholds
-        },
-    }
+    return verification_metrics(labels, scores, threshold, thresholds)
 
 
 def evaluate(
@@ -282,7 +256,7 @@ def evaluate(
             right = vectors.get(profile, {}).get(model)
             if left is None or right is None or left.shape != right.shape:
                 continue
-            score = float(np.clip(np.dot(left, right), 0.0, 1.0))
+            score = float(np.clip(np.dot(left, right), -1.0, 1.0))
             scored.append((same, score, fold))
 
         if not scored:

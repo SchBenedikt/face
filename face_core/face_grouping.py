@@ -638,3 +638,108 @@ def group_embeddings(
         )
     )
     return groups
+
+
+# --- Review proposals -------------------------------------------------------
+# Clustering keeps uncertain cases apart. These helpers surface near-threshold
+# pairs and weak members as explicit review proposals; they never change names
+# or clusters on their own.
+MAX_MERGE_PROPOSALS = 25
+MAX_SPLIT_PROPOSALS = 25
+MERGE_PROPOSAL_LOWER_MARGIN = 0.08
+SPLIT_OUTLIER_MARGIN = 0.10
+
+
+def propose_cluster_merges(
+    clusters: Sequence[Dict[str, Any]],
+    threshold: float,
+    forbidden_pairs: ConstraintPairs | None = None,
+    max_proposals: int = MAX_MERGE_PROPOSALS,
+) -> List[Dict[str, Any]]:
+    """Return near-threshold cluster pairs worth a manual review.
+
+    A pair is proposed when its centroid similarity lies just below the merge
+    threshold (at least ``threshold - 0.08``). Pairs containing a user-marked
+    different-person constraint are skipped. Proposals are sorted by
+    similarity and never merge anything by themselves.
+    """
+    count = len(clusters)
+    if count < 2 or max_proposals <= 0:
+        return []
+    forbidden = _forbidden_index(_normalise_constraint_pairs(forbidden_pairs))
+    centroids: List[np.ndarray] = []
+    for cluster in clusters:
+        vector = normalise_embedding(cluster.get("centroid", []))
+        if not np.any(vector):
+            return []
+        centroids.append(vector)
+    if len({vector.shape[0] for vector in centroids}) != 1:
+        return []
+    lower = max(0.0, float(threshold) - MERGE_PROPOSAL_LOWER_MARGIN)
+    upper = min(0.999, float(threshold) + MERGE_MARGIN)
+    matrix = np.stack(centroids).astype(np.float32)
+    member_ids = [set(str(face_id) for face_id in cluster.get("face_ids", [])) for cluster in clusters]
+    blocked = [set() for _ in range(count)]
+    if forbidden:
+        for index, ids in enumerate(member_ids):
+            blocked[index] = set().union(*(forbidden.get(face_id, set()) for face_id in ids)) if ids else set()
+
+    proposals: List[Dict[str, Any]] = []
+    for left in range(count - 1):
+        similarities = matrix[left] @ matrix[left + 1:].T
+        candidates = np.where((similarities >= lower) & (similarities < upper))[0]
+        for offset in candidates.tolist():
+            right = left + 1 + offset
+            if forbidden and ((member_ids[left] & blocked[right]) or (member_ids[right] & blocked[left])):
+                continue
+            proposals.append({
+                "left_index": left,
+                "right_index": right,
+                "left_face_ids": list(clusters[left].get("face_ids", [])),
+                "right_face_ids": list(clusters[right].get("face_ids", [])),
+                "similarity": float(similarities[offset]),
+                "reason": "centroids are close but below the merge threshold",
+            })
+    proposals.sort(key=lambda item: (-item["similarity"], item["left_index"], item["right_index"]))
+    return proposals[:max_proposals]
+
+
+def propose_cluster_splits(
+    groups: Sequence[Dict[str, Any]],
+    threshold: float,
+    max_proposals: int = MAX_SPLIT_PROPOSALS,
+) -> List[Dict[str, Any]]:
+    """Return weak members of multi-face groups that may be a different person.
+
+    The weakest face of each group size >= 2 is proposed only when its
+    similarity to the group center is clearly below the grouping threshold
+    (``threshold - 0.10``). One proposal per group is returned so the review
+    list stays focused.
+    """
+    proposals: List[Dict[str, Any]] = []
+    cutoff = max(0.0, float(threshold) - SPLIT_OUTLIER_MARGIN)
+    for group_index, group in enumerate(groups):
+        faces = group.get("faces") or []
+        if len(faces) < 2:
+            continue
+        weakest = min(
+            faces,
+            key=lambda face: float(face.get("group_similarity", 0.0)),
+        )
+        similarity = float(weakest.get("group_similarity", 0.0))
+        if similarity >= cutoff:
+            continue
+        proposals.append({
+            "group_index": group_index,
+            "face_id": str(weakest.get("face_id", "")),
+            "other_face_ids": [
+                str(face.get("face_id", ""))
+                for face in faces
+                if face.get("face_id") != weakest.get("face_id")
+            ],
+            "similarity": similarity,
+            "mean_similarity": float(group.get("mean_similarity", 0.0)),
+            "reason": "weakest face is clearly below the grouping threshold",
+        })
+    proposals.sort(key=lambda item: (item["similarity"], item["group_index"]))
+    return proposals[:max_proposals]

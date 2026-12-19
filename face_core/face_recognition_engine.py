@@ -34,7 +34,13 @@ from face_core.config import (
     MIN_FACE_SIZE,
     IMAGES_DIR, EMBEDDINGS_DIR, BATCH_SIZE, MAX_WORKERS
 )
-from face_core.settings_store import active_embedding_model, load_settings
+from face_core.settings_store import (
+    active_detector_backends,
+    active_embedding_model,
+    load_settings,
+)
+from face_core.face_quality import assess_face_quality
+from face_core.model_registry import normalization_for
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -71,7 +77,13 @@ class FaceRecognitionEngine:
                 self.detection_model = saved_model
         except Exception as exc:  # noqa: BLE001 - a broken settings file must not block startup
             logger.warning(f"Could not load detection model setting: {exc}")
-        self.detection_backends = getattr(config, 'FACE_DETECTION_BACKENDS', ["opencv", "mtcnn", "retinaface"])
+        try:
+            self.detection_backends = active_detector_backends()
+        except Exception as exc:  # noqa: BLE001 - broken settings must not block startup
+            logger.warning(f"Could not load detector backend setting: {exc}")
+            self.detection_backends = getattr(
+                config, 'FACE_DETECTION_BACKENDS', ["retinaface", "mtcnn", "opencv"]
+            )
         self.model_cache = {}  # Cache for model loading
         self._aligned_face_crops = OrderedDict()
         self._aligned_face_crops_lock = RLock()
@@ -82,6 +94,21 @@ class FaceRecognitionEngine:
         if model not in ("hog", "cnn"):
             raise ValueError("detection model must be 'hog' or 'cnn'")
         self.detection_model = model
+
+    def set_detector_backend(self, backend: str) -> None:
+        """Apply a saved DeepFace detector backend (or ``auto``)."""
+        backend = str(backend).strip().lower()
+        if backend not in (
+            "auto", "retinaface", "mtcnn", "opencv", "yunet",
+            "centerface", "ssd",
+        ):
+            raise ValueError("unsupported detector backend")
+        if backend == "auto":
+            self.detection_backends = list(
+                getattr(config, 'FACE_DETECTION_BACKENDS', ["retinaface", "mtcnn", "opencv"])
+            )
+        else:
+            self.detection_backends = [backend]
         
     def detect_faces(self, image: np.ndarray) -> List[Tuple[int, int, int, int]]:
         """
@@ -101,23 +128,27 @@ class FaceRecognitionEngine:
             # different embeddings depending on the machine's dependencies.
             deepface_faces = self._detect_faces_with_deepface(image)
             if deepface_faces:
-                candidate_locations = [location for location, _ in deepface_faces]
+                candidate_locations = [location for location, _, _ in deepface_faces]
                 valid_locations = self._filter_valid_faces(
                     candidate_locations, image.shape[:2], allow_full_frame=True
                 )
                 if valid_locations:
                     valid_set = set(valid_locations)
                     crops = {}
-                    for location, crop in deepface_faces:
-                        if crop is None:
-                            continue
+                    confidences = {}
+                    for location, crop, confidence in deepface_faces:
                         normalized = self._filter_valid_faces(
                             [location], image.shape[:2], allow_full_frame=True
                         )
-                        if normalized and normalized[0] in valid_set:
+                        if not normalized or normalized[0] not in valid_set:
+                            continue
+                        confidences[normalized[0]] = confidence
+                        if crop is not None:
                             crops[normalized[0]] = crop
-                    if crops:
-                        self._remember_aligned_face_crops(image, crops)
+                    if crops or confidences:
+                        self._remember_aligned_face_crops(
+                            image, crops, confidences
+                        )
                     return valid_locations
                 logger.debug("DeepFace detections were all filtered; trying fallback detectors")
 
@@ -184,8 +215,8 @@ class FaceRecognitionEngine:
 
     def _detect_faces_with_deepface(
         self, image: np.ndarray
-    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]]:
-        """Return boxes and DeepFace's aligned RGB crops for detected faces."""
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]]:
+        """Return boxes, aligned RGB crops and detector confidence per face."""
         extract_faces = getattr(DeepFace, "extract_faces", None)
         if not callable(extract_faces):
             return []
@@ -230,7 +261,7 @@ class FaceRecognitionEngine:
                             face_crop = None
                         else:
                             face_crop = np.ascontiguousarray(face_crop)
-                        locations.append((location, face_crop))
+                        locations.append((location, face_crop, confidence))
                 if locations:
                     logger.debug(
                         "DeepFace/%s detected %d face(s)", backend, len(locations)
@@ -245,11 +276,16 @@ class FaceRecognitionEngine:
         self,
         image: np.ndarray,
         crops: Dict[Tuple[int, int, int, int], np.ndarray],
+        confidences: Optional[Dict[Tuple[int, int, int, int], Optional[float]]] = None,
     ) -> None:
-        """Cache aligned crops without retaining full source images in memory."""
+        """Cache aligned crops/scores without retaining full source images."""
         image_key = id(image)
         with self._aligned_face_crops_lock:
-            self._aligned_face_crops[image_key] = (weakref_ref(image), dict(crops))
+            self._aligned_face_crops[image_key] = (
+                weakref_ref(image),
+                dict(crops),
+                dict(confidences or {}),
+            )
             self._aligned_face_crops.move_to_end(image_key)
             while len(self._aligned_face_crops) > 8:
                 self._aligned_face_crops.popitem(last=False)
@@ -267,6 +303,30 @@ class FaceRecognitionEngine:
                 return None
             self._aligned_face_crops.move_to_end(image_key)
             return cached[1].get(tuple(location))
+
+    def get_detection_confidence(
+        self, image: np.ndarray, location: Tuple[int, int, int, int]
+    ) -> Optional[float]:
+        """Return the primary detector's confidence for a cached face box."""
+        image_key = id(image)
+        with self._aligned_face_crops_lock:
+            cached = self._aligned_face_crops.get(image_key)
+            if cached is None or cached[0]() is not image:
+                return None
+            return cached[2].get(tuple(location))
+
+    def detect_faces_with_scores(
+        self, image: np.ndarray
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[float]]]:
+        """Return detected boxes with detector confidence where available.
+
+        Fallback detectors (dlib/Haar) do not expose a confidence; their
+        entries have ``None`` instead of an invented placeholder score.
+        """
+        return [
+            (location, self.get_detection_confidence(image, location))
+            for location in self.detect_faces(image)
+        ]
     
     def _filter_valid_faces(
         self,
@@ -482,10 +542,9 @@ class FaceRecognitionEngine:
                 model_name=model_name, 
                 enforce_detection=False,
                 detector_backend='skip',
-                # Keep DeepFace's model-compatible default preprocessing.
-                # ArcFace-specific normalization must not be applied to other
-                # model families such as Buffalo_L or Facenet512.
-                normalization='base'
+                # Each model receives the normalization defined in the model
+                # registry; model-specific scaling must never be mixed.
+                normalization=normalization_for(model_name, 'base'),
             )
             
             if isinstance(embedding, list) and len(embedding) > 0:
@@ -736,11 +795,25 @@ class FaceRecognitionEngine:
                     embedding = self.extract_face_embedding(image, face_location)
                     
                     if embedding is not None:
+                        detection_confidence = self.get_detection_confidence(
+                            image, face_location
+                        )
+                        face_crop = self.get_face_crop(image, face_location)
+                        top, right, bottom, left = face_location
+                        quality = assess_face_quality(
+                            face_crop,
+                            detection_confidence=detection_confidence,
+                            face_box_size=(right - left, bottom - top),
+                        )
                         faces_data.append({
                             "face_id": build_face_id(image_path, i),
                             "location": face_location,
                             "embedding": embedding,
-                            "embedding_size": len(embedding)
+                            "embedding_size": len(embedding),
+                            "detection_confidence": detection_confidence,
+                            "quality": quality,
+                            "quality_score": quality["quality_score"],
+                            "quality_flags": ",".join(quality["flags"]),
                         })
                         logger.debug(f"Successfully extracted embedding for face {i+1}")
                     else:

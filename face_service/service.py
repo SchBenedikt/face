@@ -201,9 +201,20 @@ class FaceService:
             )
             face_ids.append(str(face["face_id"]))
             embeddings.append(face["embedding"])
-            metadatas.append(
-                {"image_path": image_path_str, "location": location_str, "face_id": str(face["face_id"])}
-            )
+            metadata = {
+                "image_path": image_path_str,
+                "location": location_str,
+                "face_id": str(face["face_id"]),
+            }
+            if face.get("quality_score") is not None:
+                metadata["quality_score"] = float(face["quality_score"])
+            if face.get("detection_confidence") is not None:
+                metadata["detection_confidence"] = float(
+                    face["detection_confidence"]
+                )
+            if face.get("quality_flags"):
+                metadata["quality_flags"] = str(face["quality_flags"])
+            metadatas.append(metadata)
         added = self._ensure_store().add_face_embeddings_batch(face_ids, embeddings, metadatas)
         indexed = int(added) if isinstance(added, int) else len(face_ids)
         return IndexResult(image_path_str, faces_detected=detected, faces_indexed=indexed)
@@ -267,8 +278,15 @@ class FaceService:
         array = self._load_array(source)
         height, width = (int(array.shape[0]), int(array.shape[1])) if hasattr(array, "shape") else (0, 0)
         engine = self._ensure_engine()
+        detector_with_scores = getattr(engine, "detect_faces_with_scores", None)
+        if callable(detector_with_scores):
+            detections = detector_with_scores(array) or []
+        else:
+            detections = [
+                (location, None) for location in (engine.detect_faces(array) or [])
+            ]
         faces = []
-        for location in engine.detect_faces(array) or []:
+        for location, confidence in detections:
             box = FaceBox.parse(location)
             if box is None:
                 continue
@@ -276,12 +294,18 @@ class FaceService:
             if embedding is None:
                 continue
             vector = np.asarray(embedding, dtype=np.float32).ravel()
+            score = 1.0
+            if confidence is not None:
+                try:
+                    candidate = float(confidence)
+                    if math.isfinite(candidate):
+                        score = max(0.0, min(1.0, candidate))
+                except (TypeError, ValueError):
+                    score = 1.0
             faces.append({
                 "box": box,
                 "embedding": [float(value) for value in vector],
-                # The detector already applies its own confidence threshold;
-                # no per-face confidence is exposed to the service layer.
-                "score": 1.0,
+                "score": score,
             })
         return {"width": width, "height": height, "faces": faces}
 
