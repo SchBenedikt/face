@@ -222,6 +222,39 @@ flagged as outliers. These are synthetic embeddings and one local run. They
 show the intended behavior on this protocol, not real-photo accuracy; the
 optimizer's automatic mode remains off by default.
 
+## End-to-end demo collection evaluation
+
+`python scripts/evaluate_demo_cluster_optimization.py` builds a temporary demo
+photo collection from drawn synthetic portraits (same style as
+`scripts/demo_data.py`), indexes it in a temporary `FaceVectorStore` and runs
+the real optimizer. Default run: 20 demo identities (6 faces each) split into
+42 fragmented clusters, 4 lookalike pairs, 2 low-quality faces, 1 manually
+confirmed protected identity and 6 unassigned faces (4 near known identities,
+2 random noise). The same benchmark policy (proposal 0.62, auto-merge 0.76)
+is used.
+
+| State | Clusters | Pairwise precision | Pairwise recall | Pairwise F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| initial fragmented demo | 41 | 1.000 | 0.402 | 0.573 | 0.674 | 0.563 | 0.952 | 0 |
+| optimized demo | 21 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0 |
+
+Performance and safety statistics from the same run:
+
+| Measurement | Result |
+| --- | --- |
+| Optimizer runtime for 128 faces | 4.967 s (25.8 faces/s, single local CPU run) |
+| Peak traced Python memory | 5.02 MiB |
+| Candidate pairs versus all cluster pairs | 40 versus 820 (95.1% fewer) |
+| Merge proposals / automatic merges applied | 22 / 20 |
+| Outlier proposals / split proposals | 2 / 2 (review only) |
+| Protected manual identity preserved | yes; 2 faces unchanged |
+| Unassigned suggestions | 3 of 6 examined; 3 near known faces matched, 0 of 2 noise faces suggested |
+| Rollback | restored every assignment; 1.35 s |
+
+These numbers are one reproducible synthetic demo run, not real-photo or
+Immich accuracy. Use `scripts/evaluate_demo_cluster_optimization.py --output report.json`
+to save the full JSON report, or pass smaller `--identities` for a quick run.
+
 ## Local dataset and comparison tools
 
 No external datasets are bundled. These scripts evaluate local files you
