@@ -13,6 +13,65 @@ guarantee for another photo collection and no proof of identity.
 - **AUC** summarizes discrimination across all thresholds; **EER** is the
   point where false-accept and false-reject rates are equal.
 
+## Evaluation at a glance
+
+The tables below are reproducible diagnostic measurements. They show where
+the current pipeline improves on simpler baselines under the same test
+protocol. They do not prove superiority on every real photo collection and
+do not claim a live comparison with Immich.
+
+### Headline measured improvements
+
+| Area | Baseline / starting point | Current measured result |
+| --- | --- | --- |
+| Face retrieval (LFW sample, 299 images, 62 identities) | - | Top-1 99.7% (1 error), Top-5 99.7% with Buffalo_L |
+| Base verification safety (LFW pairs, threshold 0.40) | - | 87.2% same-person recall; 0 of 43,975 different-person pairs accepted |
+| Incremental identity assignment (synthetic stream) | Legacy centroid F1 0.965, 31 wrong assignments | Adaptive multi-prototype F1 0.995, 1 wrong assignment (96.8% fewer); false accepts 6.7% -> 0.2% |
+| Incremental assignment speed (synthetic stream) | Fixed multi-prototype scan 4.19 s | 0.98 s with indexed candidates (about 4.3x faster) |
+| Face grouping (synthetic, 1,520 faces) | Legacy centroid F1 0.766; sequential kNN F1 0.592 | Hybrid grouping F1 0.859 with 100% pairwise precision |
+| Continuous cluster optimization (synthetic, 1,200 faces) | Existing hybrid F1 0.949 with 7 false-merge clusters | Optimized F1 0.977 with 0 false merges; fragmentation 1.000 -> 0.080 |
+| Indexed candidate search (same 1,200-face benchmark) | 44,850 possible cluster pairs | 174 candidate pairs (99.6% fewer); 0.15 s runtime |
+| End-to-end demo collection (128 faces, real store) | Fragmented F1 0.573, recall 0.402, fragmentation 0.952 | F1 1.000, recall 1.000, fragmentation 0.000, 0 false merges |
+| Demo optimizer efficiency | 820 possible cluster pairs | 40 candidate pairs (95.1% fewer); 4.967 s; 5.02 MiB peak traced memory |
+| Safety checks on the demo run | Manual identity could be merged; rollback unavailable | Manual identity preserved; 0 of 2 noise faces suggested; rollback restored every assignment in 1.35 s |
+| Vector search latency (synthetic 512-d vectors) | - | p50/p95: 8.6/13.1 ms at 1k, 25.3/33.7 ms at 10k, 166.4/189.3 ms at 100k vectors |
+| Grouping scaling (synthetic, hybrid) | - | 24,000 faces grouped in 3.41 s on one local CPU run |
+
+### Quality and safety by design
+
+- **Conservative defaults:** incremental auto-assignment and continuous
+  cluster optimization are off by default (`off`). A user must opt in.
+- **Manual identities are protected:** automatic optimization does not merge
+  groups with manually confirmed faces (`allow_manual_auto_merge=False`).
+- **Permanent feedback:** user-confirmed same/different pairs are respected;
+  different-person feedback blocks merges.
+- **Reversible changes:** every automatic optimizer action is checkpointed
+  and can be rolled back while it is still the latest edit.
+- **Uncertain cases stay suggestions:** outliers, splits, ambiguous matches
+  and noise remain review proposals instead of automatic changes.
+- **Quality-aware prototypes:** low-quality faces do not become prototypes
+  while a reliable face exists; quality scores are reliability heuristics,
+  not identity probabilities.
+- **No exhaustive all-pairs work:** candidate searches use indexed vector
+  lookups and bounded comparisons; see the 95.1%-99.6% candidate reductions
+  above.
+
+### Reproduce the headline numbers
+
+```bash
+.venv/bin/python scripts/evaluate_face_search.py --lfw-people --max-images 300 --seed 2026
+.venv/bin/python scripts/benchmark_grouping.py
+.venv/bin/python scripts/benchmark_incremental_assignment.py
+.venv/bin/python scripts/benchmark_cluster_optimization.py
+.venv/bin/python scripts/evaluate_demo_cluster_optimization.py
+.venv/bin/python scripts/benchmark_vector_search.py
+```
+
+Synthetic benchmarks measure relative behavior, runtime and safety rules on
+controlled data. Public-dataset diagnostics use local dataset copies and are
+not bundled. Always review matches manually; do not use them as identity
+proof or for high-stakes decisions.
+
 ## Expanded evaluation framework
 
 `face_core/evaluation_metrics.py` provides reusable metrics used by the

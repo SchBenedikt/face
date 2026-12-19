@@ -27,6 +27,13 @@ device, no cloud, no account.**
 > yourself. It does **not** search the public web and it is **not** proof of
 > identity: similar faces can produce false positives. Technical measurements
 > are documented in [docs/EVALUATION.md](docs/EVALUATION.md).
+>
+> **Measured highlights** on the documented test protocols: LFW-sample Top-1
+> retrieval 99.7% (1 error in 299 images); incremental identity assignment F1
+> 0.995 versus 0.965 for the centroid baseline with 1 vs 31 wrong assignments;
+> demo cluster optimization F1 0.573 -> 1.000 with 0 false merges, a protected
+> manual identity and full rollback. See the evaluation dashboard for
+> baselines, runtimes, memory and limits.
 
 ![Face library with seeded demo portraits](docs/screenshots/demo-face-library.png)
 
@@ -303,7 +310,7 @@ Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 | [docs/SERVICE.md](docs/SERVICE.md) | Library (`face_service`) & HTTP service for other applications, incl. examples |
 | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Environment variables, port, OIDC login, hardware |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
-| [docs/EVALUATION.md](docs/EVALUATION.md) | Measurements for models, thresholds, vector search and grouping algorithms |
+| [docs/EVALUATION.md](docs/EVALUATION.md) | Evaluation dashboard: headline statistics, baselines, runtimes, memory, safety and limits |
 | [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
 | [docs/FEATURES.md](docs/FEATURES.md) | Feature status & limits in detail |
 | [docs/TESTING-GUIDE.md](docs/TESTING-GUIDE.md) | Test scope and CI |
