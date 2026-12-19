@@ -27,13 +27,13 @@ from typing import Any
 
 import numpy as np
 
-from config import FACE_EMBEDDING_MODEL
-from face_recognition_engine import FaceRecognitionEngine
-from utils import load_and_preprocess_image
+from face_core.config import FACE_EMBEDDING_MODEL
+from face_core.face_recognition_engine import FaceRecognitionEngine
+from face_core.utils import load_and_preprocess_image
 
 
 def _cache_signature(dataset_root: Path, models: tuple[str, ...]) -> str:
-    from settings_store import active_embedding_pipeline_version
+    from face_core.settings_store import active_embedding_pipeline_version
 
     values = {
         "dataset_root": str(dataset_root.resolve()),

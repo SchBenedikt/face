@@ -1,6 +1,6 @@
 """Face detection and embedding extraction for local similarity search."""
 # Set up environment before importing other modules to prevent threading issues
-from setup_env import setup_environment
+from face_core.setup_env import setup_environment
 setup_environment()
 
 import warnings
@@ -27,14 +27,14 @@ from threading import RLock
 import pickle
 from weakref import ref as weakref_ref
 
-from utils import load_and_preprocess_image
-import config
-from config import (
+from face_core.utils import load_and_preprocess_image
+import face_core.config as config
+from face_core.config import (
     FACE_RECOGNITION_MODEL, FACE_RECOGNITION_TOLERANCE, 
     MIN_FACE_SIZE,
     IMAGES_DIR, EMBEDDINGS_DIR, BATCH_SIZE, MAX_WORKERS
 )
-from settings_store import active_embedding_model, load_settings
+from face_core.settings_store import active_embedding_model, load_settings
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

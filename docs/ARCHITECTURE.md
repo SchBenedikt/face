@@ -27,21 +27,24 @@ local ChromaDB collection and indexed image paths.
   intake, batch indexing, authorized web imports.
 - **`app_pages/settings.py`**, **`app_pages/database_statistics.py`** –
   pipeline settings, privacy controls, index diagnostics.
-- **`face_recognition_engine.py`** – face detection, aligned crops,
+- **`face_core/`** – library package with configuration, engine, vector
+  store, grouping, privacy, duplicate and scraper modules.
+- **`face_core/face_recognition_engine.py`** – face detection, aligned crops,
   Buffalo_L embeddings.
-- **`vector_store.py`** – ChromaDB management and similarity search.
-- **`image_quality_manager.py`** – image quality checks used by cleanup
+- **`face_core/vector_store.py`** – ChromaDB management and similarity search.
+- **`face_core/image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
 - **`scripts/fast_process.py`** – batch processing as a command-line tool.
 - **`scripts/bootstrap.py`** – cross-platform setup/start/doctor (used by
-  `setup.sh|bat|ps1`, `start.*`, `doctor.*` and the `face-search` console
-  from `pyproject.toml`). Standard library only.
+  the `scripts/setup.*`, `scripts/start.*` and `scripts/doctor.*` launchers
+  and the `face-search` console from `pyproject.toml`). Standard library only.
 - **`scripts/demo_data.py`** – seeds clearly synthetic demo portraits and
   index rows so anybody can explore the UI (see README “demo mode”).
 - **`face_service/`** – embeddable library + optional HTTP service for other
   applications: `FaceService` (`service.py`) wraps engine + store behind
   stable DTOs (`models.py`, without embeddings), `http_api.py` offers the
-  same operations via REST (FastAPI extra `service`), `__main__.py` starts
+  same operations via REST (FastAPI extra `service`), `immich_api.py` adds the
+  Immich-compatible `/predict` and `/ping` endpoints, `__main__.py` starts
   the service. Details: [SERVICE.md](SERVICE.md).
 
 ## Models and search
@@ -65,7 +68,7 @@ local ChromaDB collection and indexed image paths.
 Every index carries model family/name/version, detector settings,
 preprocessing version, the 512-dimensional L2 contract and the index
 schema version. Changing detection, alignment or preprocessing creates a
-new pipeline version (`EMBEDDING_PIPELINE_VERSION` in `config.py`); older
+new pipeline version (`EMBEDDING_PIPELINE_VERSION` in `face_core/config.py`); older
 vectors are excluded from similarity results until their source images are
 reprocessed (**Batch Face Processing → Update All Images** per folder).
 

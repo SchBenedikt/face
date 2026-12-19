@@ -3,7 +3,7 @@
 # Sets everything up automatically on first run (like ./setup.sh), then starts.
 # Usage: ./start.sh [--port 8501]   – stop with Ctrl+C
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 PYTHON=""
 for candidate in python3.12 python3.11 python3 python; do

@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from vector_store import FaceVectorStore
+from face_core.vector_store import FaceVectorStore
 
 logging.getLogger("vector_store").setLevel(logging.WARNING)
 

@@ -16,8 +16,8 @@ from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 
-from similarity import normalise_embedding
-from config import FACE_GROUPING_MARGIN, FACE_GROUPING_THRESHOLD
+from face_core.similarity import normalise_embedding
+from face_core.config import FACE_GROUPING_MARGIN, FACE_GROUPING_THRESHOLD
 
 DEFAULT_GROUPING_THRESHOLD = FACE_GROUPING_THRESHOLD
 DEFAULT_GROUPING_MARGIN = FACE_GROUPING_MARGIN

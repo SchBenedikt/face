@@ -46,13 +46,13 @@ def seeded_data():
     """Create synthetic images, scraped images and a real ChromaDB collection."""
     from PIL import Image
 
-    from config import (
+    from face_core.config import (
         COLLECTION_NAME,
         IMAGES_DIR,
         SCRAPED_DIR,
         VECTOR_DB_PATH,
     )
-    from settings_store import active_embedding_pipeline_version
+    from face_core.settings_store import active_embedding_pipeline_version
 
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     SCRAPED_DIR.mkdir(parents=True, exist_ok=True)

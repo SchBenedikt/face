@@ -1,6 +1,6 @@
 # Development/test dependencies. Install with:
 #   pip install -r requirements-dev.txt
-#   (or run the automated setup with: ./setup.sh --dev)
+#   (or run the automated setup with: ./scripts/setup.sh --dev)
 -r requirements.txt
 pytest>=8
 # Optional HTTP service extra, tested in CI (tests/test_face_service.py):

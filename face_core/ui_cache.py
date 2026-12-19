@@ -16,7 +16,7 @@ from typing import Optional, Tuple, Union
 
 import streamlit as st
 
-from utils import (
+from face_core.utils import (
     normalise_box_size,
     encode_face_thumbnail,
     encode_image_thumbnail,

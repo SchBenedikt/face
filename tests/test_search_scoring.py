@@ -3,7 +3,7 @@ import io
 
 import pytest
 
-from search_scoring import format_similarity, top_score_gap
+from face_core.search_scoring import format_similarity, top_score_gap
 
 
 def test_top_score_gap_uses_the_two_highest_scores():
@@ -81,7 +81,7 @@ def test_search_results_csv_export_contains_rank_and_score():
 
 
 def test_collection_stats_count_named_faces(seeded_data):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore()
     stats = store.get_collection_stats(force_refresh=True)

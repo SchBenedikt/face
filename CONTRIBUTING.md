@@ -15,8 +15,8 @@ all code, comments, UI text and documentation in English.**
 ```bash
 git clone https://github.com/SchBenedikt/face.git
 cd face
-./setup.sh --dev        # .venv + runtime and test dependencies (Windows: setup.bat --dev)
-./start.sh              # start the app
+./scripts/setup.sh --dev        # .venv + runtime and test dependencies (Windows: scripts\setup.bat --dev)
+./scripts/start.sh              # start the app
 ```
 
 Manual equivalent:
@@ -36,7 +36,7 @@ Alternatively as an installable package with extras: `pip install -e ".[dev]"`
 ```bash
 make test        # regression suite (tests/) – synthetic data, no real photos
 make check       # repository artifact guard (no DBs/logs/.env in Git)
-./doctor.sh --imports   # optional: verify the installation completely
+./scripts/doctor.sh --imports   # optional: verify the installation completely
 ```
 
 GitHub Actions runs on push/pull-request against `main`: artifact guard +

@@ -104,7 +104,7 @@ class FaceService:
             with self._init_lock:
                 if self._engine is None:
                     self._apply_data_dir_env()
-                    from face_recognition_engine import FaceRecognitionEngine
+                    from face_core.face_recognition_engine import FaceRecognitionEngine
 
                     self._engine = FaceRecognitionEngine()
         return self._engine
@@ -114,7 +114,7 @@ class FaceService:
             with self._init_lock:
                 if self._store is None:
                     self._apply_data_dir_env()
-                    from vector_store import get_shared_vector_store
+                    from face_core.vector_store import get_shared_vector_store
 
                     data_dir = self.config.resolve_data_dir()
                     for sub in ("images", "embeddings", "scraped"):
@@ -139,7 +139,7 @@ class FaceService:
             if self._image_loader is not None:
                 array = self._image_loader(path)
             else:
-                from utils import load_and_preprocess_image
+                from face_core.utils import load_and_preprocess_image
 
                 array = load_and_preprocess_image(path)
             if array is None:
@@ -217,7 +217,7 @@ class FaceService:
         root = Path(directory).expanduser()
         if not root.is_dir():
             raise FaceServiceError(f"directory not found: {root}")
-        from utils import IMAGE_EXTENSIONS
+        from face_core.utils import IMAGE_EXTENSIONS
 
         iterator = root.rglob("*") if recursive else root.glob("*")
         paths = sorted(

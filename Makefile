@@ -1,6 +1,6 @@
 # Handy shortcuts for local use (Linux/macOS). Windows users: use
-# setup.bat/start.bat/setup.ps1/start.ps1, or Docker – see README.md.
-# On Linux/macOS the quickest path is simply:  ./setup.sh && ./start.sh
+# scripts\setup.bat/start.bat/setup.ps1/start.ps1, or Docker – see README.md.
+# On Linux/macOS the quickest path is simply:  ./scripts/setup.sh && ./scripts/start.sh
 
 PY := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 STREAMLIT := $(if $(wildcard .venv/bin/streamlit),.venv/bin/streamlit,$(PY) -m streamlit)
@@ -8,13 +8,13 @@ STREAMLIT := $(if $(wildcard .venv/bin/streamlit),.venv/bin/streamlit,$(PY) -m s
 .PHONY: setup run doctor demo test check docker-build docker-up docker-down help
 
 setup: ## Automated setup: .venv, dependencies, data dirs (idempotent)
-	./setup.sh
+	./scripts/setup.sh
 
 run: ## Start the app (auto-setup on first run) on http://127.0.0.1:8501
-	./start.sh
+	./scripts/start.sh
 
 doctor: ## Check the installation and explain any problems
-	./doctor.sh
+	./scripts/doctor.sh
 
 demo: ## Seed synthetic demo portraits (no personal photos needed)
 	$(PY) scripts/demo_data.py

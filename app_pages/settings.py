@@ -6,17 +6,17 @@ from pathlib import Path
 import numpy as np
 import streamlit as st
 
-from config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
-from duplicate_detector import duplicate_detector
-from privacy_data import delete_local_biometric_data
-from settings_store import (
+from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
+from face_core.duplicate_detector import duplicate_detector
+from face_core.privacy_data import delete_local_biometric_data
+from face_core.settings_store import (
     active_embedding_model,
     active_embedding_pipeline_version,
     load_settings,
     save_settings,
     settings_path,
 )
-from utils import get_image_files
+from face_core.utils import get_image_files
 
 
 def render_settings_page(import_errors, show_embedding_pipeline_status, create_pipeline_change_backup, invalidate_persons_cache, invalidate_gallery_cache):

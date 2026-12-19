@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Set
 import logging
-from config import DATA_DIR
+from face_core.config import DATA_DIR
 
 logger = logging.getLogger(__name__)
 

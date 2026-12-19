@@ -11,7 +11,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from utils import load_and_preprocess_image, load_uploaded_image
+from face_core.utils import load_and_preprocess_image, load_uploaded_image
 
 
 def _exif_rotated_jpeg() -> bytes:

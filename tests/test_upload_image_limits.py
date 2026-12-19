@@ -7,7 +7,7 @@ import zlib
 
 from PIL import Image
 
-from utils import load_uploaded_image
+from face_core.utils import load_uploaded_image
 
 
 class UploadedImage(BytesIO):

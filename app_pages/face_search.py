@@ -11,8 +11,8 @@ from app_pages.search_results import (
     display_search_performance,
     display_search_results,
 )
-from settings_store import active_embedding_model, load_settings
-from utils import create_thumbnail, load_uploaded_image
+from face_core.settings_store import active_embedding_model, load_settings
+from face_core.utils import create_thumbnail, load_uploaded_image
 
 logger = logging.getLogger(__name__)
 

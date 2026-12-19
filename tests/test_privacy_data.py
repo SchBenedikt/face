@@ -5,9 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from privacy_data import delete_local_biometric_data
-from duplicate_detector import SimpleDuplicateDetector
-from vector_store import FaceVectorStore
+from face_core.privacy_data import delete_local_biometric_data
+from face_core.duplicate_detector import SimpleDuplicateDetector
+from face_core.vector_store import FaceVectorStore
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STUBS_DIR = PROJECT_ROOT / "tests" / "stubs"
@@ -126,8 +126,8 @@ os.environ["FACE_DATA_DIR"] = {str(data_dir)!r}
 os.environ["ANONYMIZED_TELEMETRY"] = "False"
 
 import numpy as np
-from config import DATA_DIR, IMAGES_DIR
-from vector_store import FaceVectorStore
+from face_core.config import DATA_DIR, IMAGES_DIR
+from face_core.vector_store import FaceVectorStore
 store = FaceVectorStore()
 embedding = np.zeros(512, dtype=np.float32)
 embedding[0] = 1.0
@@ -142,7 +142,7 @@ derived = DATA_DIR / "embeddings" / "derived.npy"
 derived.parent.mkdir(parents=True, exist_ok=True)
 derived.write_bytes(b"derived data")
 
-from duplicate_detector import duplicate_detector
+from face_core.duplicate_detector import duplicate_detector
 duplicate_detector.add_file_hash(Path({str(source)!r}))
 from streamlit.testing.v1 import AppTest
 at = AppTest.from_file({str(APP_FILE)!r}, default_timeout=180)

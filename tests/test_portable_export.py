@@ -8,9 +8,9 @@ import zipfile
 import numpy as np
 import pytest
 
-from portable_export import create_face_export, restore_face_export
-from settings_store import active_embedding_pipeline_version
-from vector_store import FaceVectorStore
+from face_core.portable_export import create_face_export, restore_face_export
+from face_core.settings_store import active_embedding_pipeline_version
+from face_core.vector_store import FaceVectorStore
 
 
 def _store(path, name):

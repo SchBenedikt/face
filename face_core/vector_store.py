@@ -19,7 +19,7 @@ import threading
 from datetime import datetime
 import uuid
 
-from config import (
+from face_core.config import (
     VECTOR_DB_PATH,
     COLLECTION_NAME,
     SIMILARITY_THRESHOLD,
@@ -27,14 +27,14 @@ from config import (
     FACE_AUTO_ASSIGN_THRESHOLD,
     FACE_AUTO_ASSIGN_AMBIGUITY_MARGIN,
 )
-from face_grouping import centroid_of, group_embeddings
-from image_provenance import read_image_provenance
-from settings_store import (
+from face_core.face_grouping import centroid_of, group_embeddings
+from face_core.image_provenance import read_image_provenance
+from face_core.settings_store import (
     active_embedding_pipeline_metadata,
     active_embedding_pipeline_version,
     active_grouping_threshold,
 )
-from similarity import (
+from face_core.similarity import (
     cosine_from_chroma_distance,
     normalise_embedding,
     similarity_from_chroma_distance,

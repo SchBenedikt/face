@@ -1,8 +1,8 @@
 # Face Search – automatic setup for Windows (PowerShell).
-# Usage:  powershell -ExecutionPolicy Bypass -File .\setup.ps1 [--dev] [--no-browser]
-#         or from an existing PowerShell session:  .\setup.ps1
+# Usage:  powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1 [--dev] [--no-browser]
+#         or from an existing PowerShell session:  .\scripts\setup.ps1
 $ErrorActionPreference = "Continue"
-Set-Location -LiteralPath $PSScriptRoot
+Set-Location -LiteralPath (Join-Path $PSScriptRoot "..")
 
 $python = Get-Command py -ErrorAction SilentlyContinue
 $pythonArgs = @("-3")
@@ -16,5 +16,5 @@ if (-not $python) {
 }
 
 # bootstrap.py itself searches for a supported Python version (3.11/3.12) for the .venv.
-& $python.Source @pythonArgs (Join-Path $PSScriptRoot "scripts\bootstrap.py") setup @args
+& $python.Source @pythonArgs (Join-Path $PSScriptRoot "bootstrap.py") setup @args
 exit $LASTEXITCODE

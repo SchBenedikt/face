@@ -2,7 +2,7 @@
 rem Face Search - start on Windows (sets up automatically on first run).
 rem Usage: start.bat [--port 8501]   - stop with Ctrl+C
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 where py >nul 2>nul
 if errorlevel 1 goto :try_python

@@ -3,9 +3,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from config import THUMBNAIL_SIZE
-from ui_cache import face_thumbnail
-from utils import parse_face_location
+from face_core.config import THUMBNAIL_SIZE
+from face_core.ui_cache import face_thumbnail
+from face_core.utils import parse_face_location
 
 
 def display_face_from_metadata(metadata, show_metadata=True, compact=False):

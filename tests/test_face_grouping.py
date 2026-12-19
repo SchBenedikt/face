@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from vector_store import FaceVectorStore
+from face_core.vector_store import FaceVectorStore
 
 FACES_A = ("A0", "A1", "A2", "A3")
 FACES_B = ("B0", "B1", "B2", "B3")

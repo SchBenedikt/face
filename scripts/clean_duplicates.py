@@ -14,8 +14,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from config import IMAGES_DIR
-from image_quality_manager import clean_image_duplicates
+from face_core.config import IMAGES_DIR
+from face_core.image_quality_manager import clean_image_duplicates
 
 
 def main(argv: list[str] | None = None) -> int:

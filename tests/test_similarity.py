@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
-from settings_store import active_embedding_pipeline_version
+from face_core.settings_store import active_embedding_pipeline_version
 
-from similarity import (
+from face_core.similarity import (
     cosine_from_chroma_l2_distance,
     cosine_from_l2_distance,
     cosine_similarity,
@@ -57,7 +57,7 @@ def test_cosine_similarity_of_identical_vectors():
 
 
 def test_search_keeps_candidates_above_user_threshold_below_75_percent(tmp_path):
-    from vector_store import FaceVectorStore
+    from face_core.vector_store import FaceVectorStore
 
     store = FaceVectorStore(
         db_path=str(tmp_path / "low-score-vectors"),

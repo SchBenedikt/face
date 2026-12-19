@@ -5,11 +5,11 @@ import logging
 
 import streamlit as st
 
-from config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
-from duplicate_backup import create_duplicate_backup, restore_duplicate_backup
-from duplicate_detector import delete_duplicate_files, duplicate_detector
-from ui_cache import face_thumbnail
-from utils import get_image_files
+from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
+from face_core.duplicate_backup import create_duplicate_backup, restore_duplicate_backup
+from face_core.duplicate_detector import delete_duplicate_files, duplicate_detector
+from face_core.ui_cache import face_thumbnail
+from face_core.utils import get_image_files
 
 logger = logging.getLogger(__name__)
 

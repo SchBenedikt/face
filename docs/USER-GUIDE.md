@@ -14,7 +14,7 @@ review them yourself).
 
 - Docker: `docker compose up --build`, then open http://127.0.0.1:8501.
   (Or pull `ghcr.io/schbenedikt/face:latest` and run it directly.)
-- Setup script: `./start.sh` (Linux/macOS) or `start.bat` / `.\start.ps1`
+- Setup script: `./scripts/start.sh` (Linux/macOS) or `scripts\start.bat` / `.\scripts\start.ps1`
   (Windows). On the very first run the script sets everything up
   automatically.
 - By default the app is reachable **only on this computer** (localhost).

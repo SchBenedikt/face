@@ -19,7 +19,7 @@ except Exception:  # noqa: BLE001
     config_stub.Settings = lambda *args, **kwargs: None
     sys.modules.setdefault("chromadb.config", config_stub)
 
-from vector_store import FaceVectorStore  # noqa: E402
+from face_core.vector_store import FaceVectorStore  # noqa: E402
 
 
 def _store_without_database() -> FaceVectorStore:

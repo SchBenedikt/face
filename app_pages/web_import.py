@@ -2,8 +2,8 @@
 
 import streamlit as st
 
-from config import THUMBNAIL_SIZE
-from ui_cache import face_thumbnail
+from face_core.config import THUMBNAIL_SIZE
+from face_core.ui_cache import face_thumbnail
 
 
 def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_provenance, process_existing_images):
@@ -73,7 +73,13 @@ def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_prove
                     "be loaded. Check the missing dependency details above."
                 )
             else:
-                scrape_websites(urls, max_images, auto_process)
+                scrape_websites(
+                    urls,
+                    max_images,
+                    auto_process,
+                    run_coroutine,
+                    process_existing_images,
+                )
 
     with tab2:
         display_scraped_images(display_image_provenance, process_existing_images)

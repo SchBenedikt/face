@@ -11,9 +11,9 @@ from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 import logging
 
-from face_recognition_engine import FaceRecognitionEngine
-from old_image_scraper import advanced_scraper
-from vector_store import FaceVectorStore
+from face_core.face_recognition_engine import FaceRecognitionEngine
+from face_core.old_image_scraper import advanced_scraper
+from face_core.vector_store import FaceVectorStore
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)

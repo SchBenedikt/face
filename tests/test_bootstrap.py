@@ -157,8 +157,8 @@ def test_version_matches_pyproject():
      "setup.ps1", "start.ps1", "doctor.ps1"],
 )
 def test_platform_wrappers_exist_and_delegate_to_bootstrap(wrapper):
-    text = (ROOT / wrapper).read_text(encoding="utf-8")
-    assert "scripts/bootstrap.py" in text or "scripts\\bootstrap.py" in text
+    text = (ROOT / "scripts" / wrapper).read_text(encoding="utf-8")
+    assert "bootstrap.py" in text
 
 
 def test_docker_files_exist_and_bind_localhost_only():

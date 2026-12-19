@@ -4,8 +4,8 @@ import time
 
 import streamlit as st
 
-from config import IMAGES_DIR, SCRAPED_DIR
-from utils import IMAGE_EXTENSIONS, get_image_files
+from face_core.config import IMAGES_DIR, SCRAPED_DIR
+from face_core.utils import IMAGE_EXTENSIONS, get_image_files
 
 IMAGE_SUFFIXES = tuple(sorted(IMAGE_EXTENSIONS))
 

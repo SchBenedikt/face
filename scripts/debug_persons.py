@@ -12,7 +12,7 @@ _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 
 import logging
 
-from vector_store import FaceVectorStore
+from face_core.vector_store import FaceVectorStore
 
 # Set up logging
 logging.basicConfig(level=logging.DEBUG)

@@ -12,8 +12,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
-import config
-
+import face_core.config as config
 SETTINGS_FILENAME = "settings.json"
 
 # name: (default, type, minimum, maximum)

@@ -2,7 +2,7 @@
 rem Face Search - system check for Windows.
 rem Usage: doctor.bat [--imports] [--check-port 8501]
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 where py >nul 2>nul
 if errorlevel 1 goto :try_python

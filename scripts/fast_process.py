@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 # Import fast configuration
-from fast_config import *
+from face_core.fast_config import *
 
 # Set up fast logging
 logging.basicConfig(
@@ -85,8 +85,8 @@ def process_images_fast(update_existing=False):
         return
     
     # Import face engine with fast config
-    from face_recognition_engine import FaceRecognitionEngine
-    from vector_store import FaceVectorStore
+    from face_core.face_recognition_engine import FaceRecognitionEngine
+    from face_core.vector_store import FaceVectorStore
     
     # Initialize with fast settings
     face_engine = FaceRecognitionEngine()
@@ -235,8 +235,8 @@ def process_images_streamlit(
             return {"success": False, "message": f"No images found in {target_directory}"}
         
         # Import face engine with fast config
-        from face_recognition_engine import FaceRecognitionEngine
-        from vector_store import FaceVectorStore
+        from face_core.face_recognition_engine import FaceRecognitionEngine
+        from face_core.vector_store import FaceVectorStore
         
         # Initialize with fast settings
         face_engine = FaceRecognitionEngine()
@@ -262,7 +262,7 @@ def process_images_streamlit(
         
         # Process in batches; the batch size is editable on the Settings page.
         try:
-            from settings_store import load_settings
+            from face_core.settings_store import load_settings
             batch_size = int(load_settings()["batch_size"])
         except Exception:  # noqa: BLE001 - fall back to the static config
             batch_size = BATCH_SIZE

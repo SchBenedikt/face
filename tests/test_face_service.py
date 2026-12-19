@@ -477,7 +477,7 @@ def test_shared_vector_store_is_singleton_under_concurrency(tmp_path):
     """
     import threading
 
-    from vector_store import get_shared_vector_store
+    from face_core.vector_store import get_shared_vector_store
 
     db_path = str(tmp_path / "face_vectors.db")
     results: list = []

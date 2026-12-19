@@ -6,8 +6,8 @@ from typing import List
 
 import streamlit as st
 
-from settings_store import active_embedding_model, active_grouping_threshold
-from ui_cache import face_thumbnail
+from face_core.settings_store import active_embedding_model, active_grouping_threshold
+from face_core.ui_cache import face_thumbnail
 
 
 def _assign_face_group(group, person_data, person_id, authenticated_actor):

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 # Base paths
-BASE_DIR = Path(__file__).parent
+BASE_DIR = Path(__file__).resolve().parents[1]
 
 # Optional .env in the project root. Real environment variables take
 # precedence, and a missing/unreadable file simply leaves the defaults intact.
