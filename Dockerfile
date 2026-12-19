@@ -12,6 +12,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Target platform provided by BuildKit (e.g. amd64, arm64).
+ARG TARGETARCH
+
 # System libraries needed by OpenCV / Chromium (Playwright) at runtime.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -21,11 +24,18 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Dependencies first (better layer caching).
+# Playwright's Chromium download crashes under QEMU on arm64 builds, so the
+# optional browser for web import is installed on amd64 only. The arm64 image
+# still runs the app, API and all non-browser features.
 COPY requirements.txt ./
 RUN python -m pip install --upgrade pip \
     && python -m pip install -r requirements.txt \
         "fastapi>=0.115" "uvicorn>=0.30" "python-multipart>=0.0.9" \
-    && python -m playwright install --with-deps chromium
+    && if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
+        python -m playwright install --with-deps chromium; \
+    else \
+        echo "Skipping Playwright Chromium on $TARGETARCH"; \
+    fi
 
 # Application code (see .dockerignore for local/venv/data exclusions).
 COPY . .

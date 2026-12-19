@@ -4,6 +4,16 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] – 2026-12-19
+
+### Fixed
+
+- **Multi-arch Docker publish:** the arm64 build failed during the release
+  workflow because Playwright's Chromium download crashes under QEMU. Chromium
+  is now installed only on amd64 images; the arm64 image still includes the
+  app, HTTP service and all non-browser features, but not the optional
+  Playwright browser for web import.
+
 ## [1.2.0] – 2026-12-19
 
 ### Changed
@@ -202,6 +212,7 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.2.1]: https://github.com/SchBenedikt/face/releases/tag/v1.2.1
 [1.2.0]: https://github.com/SchBenedikt/face/releases/tag/v1.2.0
 [1.1.1]: https://github.com/SchBenedikt/face/releases/tag/v1.1.1
 [1.1.0]: https://github.com/SchBenedikt/face/releases/tag/v1.1.0
