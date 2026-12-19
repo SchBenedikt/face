@@ -417,6 +417,7 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
         "detector_backend": "auto",
         "tiled_detection": "auto",
         "incremental_assignment": "off",
+        "cluster_optimization": "off",
         "recognition_profile": "maximum_accuracy",
     }
 

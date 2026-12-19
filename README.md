@@ -103,7 +103,10 @@ above were taken in this demo mode.
   Review groups are paginated so thousands of groups load quickly. Never
   auto-assigned without review; an opt-in incremental mode can assign new
   faces to existing named people using vector-search candidates, adaptive
-  thresholds and permanent user corrections (off by default)
+  thresholds and permanent user corrections (off by default). An opt-in
+  background cluster optimizer finds duplicate groups with indexed searches,
+  suggests splits/outliers, protects manual identities and checkpoints
+  reversible merges
 - **Library & organization** – search, filter, CSV/ZIP export and restore,
   duplicate detection with preview list and recovery archive
 - **Backups & migration** – versioned portable ZIPs (images and embeddings

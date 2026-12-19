@@ -200,6 +200,28 @@ produced identical decisions. These are synthetic embeddings and one local
 run; they show the intended precision/ambiguity trade-off on this synthetic
 protocol, not accuracy on real photos. Auto-assignment stays off by default.
 
+## Continuous cluster optimization benchmark (synthetic)
+
+`python scripts/benchmark_cluster_optimization.py` (seed 21, 1,200 faces from
+150 identities, 15 lookalike pairs, 256 dimensions; each identity starts as
+two fragmented clusters, giving 300 initial clusters). Candidate pairs come
+from indexed nearest-face lookup with a similarity floor (174 candidate
+pairs versus 44,850 all pairs). The benchmark policy uses proposal threshold
+0.62 and auto-merge threshold 0.76:
+
+| State | Clusters | Pairwise precision | Pairwise recall | Pairwise F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| initial fragmented (2x) | 300 | 1.000 | 0.429 | 0.600 | 0.667 | 0.599 | 1.000 | 0 |
+| existing hybrid grouping | 143 | 0.904 | 1.000 | 0.949 | 0.976 | 0.949 | 0.000 | 7 |
+| optimized (indexed auto merges) | 162 | 1.000 | 0.954 | 0.977 | 0.980 | 0.976 | 0.080 | 0 |
+
+The optimizer run took 0.15 s on this CPU for 1,200 faces (138 auto merges
+from 150 proposals). Old-face cluster membership stayed 1.000 unchanged after
+adding 30 new faces and rerunning; 20 of 20 injected unrelated faces were
+flagged as outliers. These are synthetic embeddings and one local run. They
+show the intended behavior on this protocol, not real-photo accuracy; the
+optimizer's automatic mode remains off by default.
+
 ## Local dataset and comparison tools
 
 No external datasets are bundled. These scripts evaluate local files you

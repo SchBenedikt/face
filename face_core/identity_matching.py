@@ -19,6 +19,35 @@ TOP_K = 3
 WEIGHT_TOP1 = 0.40
 WEIGHT_TOP_K = 0.35
 WEIGHT_CENTROID = 0.25
+# Low-quality faces stay in the library and can still match, but they do not
+# become reference prototypes while at least one reliable face exists.
+MIN_PROFILE_QUALITY = 0.35
+
+
+def profile_selection_indices(
+    raw_qualities: Sequence[Any],
+    *,
+    min_quality: float = MIN_PROFILE_QUALITY,
+) -> List[int]:
+    """Return indices eligible for prototype selection.
+
+    Rows without stored quality metadata stay eligible (old indexes). If no
+    face passes the quality floor, all faces stay eligible instead of losing
+    the profile completely.
+    """
+    eligible: List[int] = []
+    for index, value in enumerate(raw_qualities):
+        if value is None:
+            eligible.append(index)
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            eligible.append(index)
+            continue
+        if not np.isfinite(number) or number >= float(min_quality):
+            eligible.append(index)
+    return eligible or list(range(len(raw_qualities)))
 
 
 def _unit(vector: Any) -> np.ndarray:

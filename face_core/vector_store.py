@@ -39,6 +39,7 @@ from face_core.identity_matching import (
     DEFAULT_MAX_PROTOTYPES,
     match_person,
     match_person_matrix,
+    profile_selection_indices,
     select_prototypes,
 )
 from face_core.face_quality import quality_weight
@@ -54,6 +55,13 @@ from face_core.incremental_identity import (
     DEFAULT_POLICY as DEFAULT_INCREMENTAL_POLICY,
     IncrementalPolicy,
     select_identity,
+)
+from face_core.cluster_optimizer import (
+    DEFAULT_POLICY as DEFAULT_OPTIMIZATION_POLICY,
+    OptimizationPolicy,
+    build_cluster_profile,
+    find_candidate_pairs_indexed,
+    optimize_clusters as build_optimization_report,
 )
 from face_core.settings_store import (
     active_embedding_pipeline_metadata,
@@ -2149,6 +2157,7 @@ class FaceVectorStore:
             vectors: Dict[str, List[np.ndarray]] = {}
             face_ids_by_person: Dict[str, List[str]] = {}
             qualities_by_person: Dict[str, List[float]] = {}
+            raw_qualities_by_person: Dict[str, List[Any]] = {}
             metadata_by_person: Dict[str, Dict[str, Any]] = {}
             for face_id, embedding, metadata in zip(
                 rows.get('ids') or [], embeddings, rows.get('metadatas') or []
@@ -2165,23 +2174,31 @@ class FaceVectorStore:
                 qualities_by_person.setdefault(person_id, []).append(
                     quality_weight(metadata.get('quality_score'))
                 )
+                raw_qualities_by_person.setdefault(person_id, []).append(
+                    metadata.get('quality_score')
+                )
                 metadata_by_person.setdefault(person_id, metadata)
             models: Dict[str, Dict[str, Any]] = {}
             for person_id, person_vectors in vectors.items():
                 face_ids = face_ids_by_person[person_id]
                 qualities = qualities_by_person[person_id]
+                raw_qualities = raw_qualities_by_person[person_id]
+                eligible = profile_selection_indices(raw_qualities)
+                eligible_face_ids = [face_ids[index] for index in eligible]
+                eligible_vectors = [person_vectors[index] for index in eligible]
+                eligible_qualities = [qualities[index] for index in eligible]
                 selected = select_prototypes(
-                    face_ids,
-                    person_vectors,
-                    qualities,
+                    eligible_face_ids,
+                    eligible_vectors,
+                    eligible_qualities,
                     max_prototypes=max_prototypes,
                 )
-                prototypes = [person_vectors[index] for index in selected]
+                prototypes = [eligible_vectors[index] for index in selected]
                 models[person_id] = {
-                    'centroid': centroid_of(person_vectors),
+                    'centroid': centroid_of(eligible_vectors),
                     'prototypes': prototypes,
-                    'prototype_face_ids': [face_ids[index] for index in selected],
-                    'prototype_qualities': [qualities[index] for index in selected],
+                    'prototype_face_ids': [eligible_face_ids[index] for index in selected],
+                    'prototype_qualities': [eligible_qualities[index] for index in selected],
                     'face_ids': list(face_ids),
                     'metadata': metadata_by_person.get(person_id, {}),
                 }
@@ -2231,17 +2248,22 @@ class FaceVectorStore:
                 vectors.append(vector)
                 qualities.append(quality_weight(metadata.get("quality_score")))
                 raw_qualities.append(metadata.get("quality_score"))
+            eligible = profile_selection_indices(raw_qualities)
+            eligible_ids = [face_ids[index] for index in eligible]
+            eligible_vectors = [vectors[index] for index in eligible]
+            eligible_qualities = [qualities[index] for index in eligible]
+            eligible_raw_qualities = [raw_qualities[index] for index in eligible]
             selected = select_prototypes(
-                face_ids,
-                vectors,
-                qualities,
+                eligible_ids,
+                eligible_vectors,
+                eligible_qualities,
                 max_prototypes=max_prototypes,
             )
             return {
                 "person_id": str(person_id),
                 "face_count": len(face_ids),
-                "prototype_face_ids": [face_ids[index] for index in selected],
-                "prototype_qualities": [raw_qualities[index] for index in selected],
+                "prototype_face_ids": [eligible_ids[index] for index in selected],
+                "prototype_qualities": [eligible_raw_qualities[index] for index in selected],
             }
         except Exception as exc:  # noqa: BLE001 - profile display must stay optional
             logger.warning(f"Could not build person profile: {exc}")
@@ -2810,6 +2832,315 @@ class FaceVectorStore:
             result["success"] = False
             result["error"] = str(exc)
             return result
+
+    def optimize_clusters(
+        self,
+        *,
+        policy: Optional[OptimizationPolicy] = None,
+        apply_auto: bool = False,
+        apply_unassigned: bool = False,
+        reevaluate_unassigned: bool = True,
+        incremental_policy: Optional[IncrementalPolicy] = None,
+        secondary_resolver: Any = None,
+        candidate_neighbors: int = 48,
+        progress_callback: Any = None,
+        cancel_event: Any = None,
+        action_callback: Any = None,
+        actor: str = "cluster_optimizer",
+    ) -> Dict[str, Any]:
+        """Run continuous cluster optimization over named-person profiles.
+
+        Candidate duplicate pairs come from indexed vector searches on
+        prototype faces (plus explicit same-person feedback pairs). Manual
+        identities are protected from automatic changes unless the explicit
+        policy allows it. ``apply_auto`` merges only safe auto-merge proposals;
+        outliers, splits and uncertain merges are always returned for review.
+        """
+        active_policy = policy or DEFAULT_OPTIMIZATION_POLICY
+        result: Dict[str, Any] = {
+            "success": True,
+            "applied_auto": bool(apply_auto),
+            "applied_unassigned": bool(apply_unassigned),
+            "cancelled": False,
+            "error": None,
+            "policy": active_policy.to_dict(),
+            "report": None,
+            "applied_actions": [],
+            "unassigned_reevaluation": None,
+        }
+        try:
+            status = self.get_embedding_pipeline_status()
+            if not status["compatible"]:
+                result["success"] = False
+                result["error"] = "The index must be rebuilt with the current face pipeline."
+                return result
+            rows = self.collection.get(
+                where={"embedding_pipeline_version": self._embedding_pipeline_version},
+                include=["embeddings", "metadatas"],
+            )
+            ids = rows.get("ids") or []
+            embeddings_rows = rows.get("embeddings")
+            if embeddings_rows is None:
+                embeddings_rows = []
+            metadatas_rows = rows.get("metadatas") or []
+            total_rows = max(1, len(ids))
+            if progress_callback:
+                progress_callback(0, total_rows)
+
+            embeddings_by_id: Dict[str, np.ndarray] = {}
+            metadata_by_id: Dict[str, Dict[str, Any]] = {}
+            faces_by_person: Dict[str, List[str]] = {}
+            for face_id, embedding, metadata in zip(ids, embeddings_rows, metadatas_rows):
+                face_id = str(face_id)
+                metadata = dict(metadata or {})
+                vector = normalise_embedding(embedding)
+                if not np.any(vector):
+                    continue
+                embeddings_by_id[face_id] = vector
+                metadata_by_id[face_id] = metadata
+                person_id = str(metadata.get("person_id") or "").strip()
+                if person_id:
+                    faces_by_person.setdefault(person_id, []).append(face_id)
+            if progress_callback:
+                progress_callback(max(1, len(ids) // 2), total_rows)
+
+            profiles: Dict[str, Dict[str, Any]] = {}
+            for person_id in sorted(faces_by_person):
+                profile = build_cluster_profile(
+                    person_id,
+                    faces_by_person[person_id],
+                    embeddings_by_id,
+                    metadata_by_id,
+                    max_prototypes=active_policy.max_prototypes,
+                    min_profile_quality=active_policy.min_profile_quality,
+                )
+                if profile.get("face_ids"):
+                    profiles[person_id] = profile
+
+            def neighbor_lookup(face_id: str, embedding: np.ndarray, k: int):
+                return self.search_similar_faces(
+                    embedding,
+                    n_results=max(1, min(int(k), 500)),
+                    min_similarity=max(0.0, active_policy.proposal_threshold - 0.10),
+                )
+
+            candidate_pairs = set(find_candidate_pairs_indexed(
+                profiles,
+                neighbor_lookup,
+                max_neighbors=int(candidate_neighbors),
+            ))
+            feedback = load_feedback(self._identity_feedback_path)
+            face_to_person = {
+                face_id: str(( metadata_by_id.get(face_id) or {}).get("person_id") or "").strip()
+                for face_id in metadata_by_id
+            }
+            # Explicit same-person feedback between named people is a must-link
+            # candidate even when vector search did not retrieve the partner.
+            for pair in feedback.get("same") or []:
+                try:
+                    left_person = face_to_person.get(str(pair[0]))
+                    right_person = face_to_person.get(str(pair[1]))
+                except (TypeError, IndexError):
+                    continue
+                if left_person and right_person and left_person != right_person:
+                    candidate_pairs.add(tuple(sorted((left_person, right_person))))
+            if progress_callback:
+                progress_callback(max(1, min(len(ids), len(ids) // 2 + 1)), total_rows)
+
+            report = build_optimization_report(
+                profiles,
+                candidate_pairs=sorted(candidate_pairs),
+                feedback=feedback,
+                policy=active_policy,
+            )
+            result["report"] = report
+            applied_actions: List[Dict[str, Any]] = []
+
+            if apply_auto and report.get("auto_merges"):
+                for proposal in report["auto_merges"]:
+                    if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                        result["cancelled"] = True
+                        break
+                    left_id = str(proposal["left_cluster_id"])
+                    right_id = str(proposal["right_cluster_id"])
+                    left_faces = self.get_faces_by_person_id(left_id)
+                    right_faces = self.get_faces_by_person_id(right_id)
+                    if not left_faces or not right_faces:
+                        continue
+                    if len(left_faces) >= len(right_faces):
+                        source_id, target_id = right_id, left_id
+                    else:
+                        source_id, target_id = left_id, right_id
+                    outcome = self.merge_persons(source_id, target_id, actor=actor)
+                    if outcome.get("success"):
+                        action = {
+                            "type": "merge_persons",
+                            "source_person_id": source_id,
+                            "target_person_id": target_id,
+                            "merged_at": outcome.get("merged_at"),
+                            "merged_faces": outcome.get("merged_faces", 0),
+                            "similarity": proposal.get("similarity"),
+                            "reason": proposal.get("reason"),
+                        }
+                        applied_actions.append(action)
+                        if action_callback:
+                            try:
+                                action_callback(action)
+                            except Exception:  # noqa: BLE001
+                                pass
+
+            if reevaluate_unassigned:
+                if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                    result["cancelled"] = True
+                else:
+                    dry_run = self.assign_new_faces_incrementally(
+                        policy=incremental_policy,
+                        apply=False,
+                        secondary_resolver=secondary_resolver,
+                        actor=actor,
+                    )
+                    suggestions = [
+                        decision for decision in dry_run.get("decisions") or []
+                        if decision.get("action") == "assign"
+                    ]
+                    reevaluation = {
+                        "examined": dry_run.get("examined", 0),
+                        "planned_assignments": len(suggestions),
+                        "reason_counts": dry_run.get("reason_counts") or {},
+                        "suggestions": suggestions[: int(active_policy.max_proposals)],
+                    }
+                    if apply_unassigned and suggestions:
+                        assigned_ids = []
+                        for suggestion in suggestions:
+                            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                                result["cancelled"] = True
+                                break
+                            face_id = str(suggestion.get("face_id") or "")
+                            target_person = str(suggestion.get("person_id") or "")
+                            if not face_id or not target_person:
+                                continue
+                            target_faces = self.get_faces_by_person_id(target_person)
+                            if not target_faces:
+                                continue
+                            target_meta = target_faces[0].get("metadata") or {}
+                            person_data = {
+                                field: str(target_meta.get(field) or "")
+                                for field in (
+                                    "first_name", "middle_names", "last_name",
+                                    "birth_date", "birth_place", "notes",
+                                )
+                            }
+                            assigned_person = self.assign_person_name(
+                                face_id,
+                                person_data,
+                                person_id=target_person,
+                                allow_reassignment=False,
+                                assignment_source="incremental_identity",
+                                suggested_similarity=suggestion.get("score"),
+                                actor=actor,
+                                reviewed=False,
+                            )
+                            if assigned_person:
+                                assigned_ids.append(face_id)
+                                latest_face = self.get_face_by_id(face_id) or {}
+                                try:
+                                    history = json.loads(
+                                        (latest_face.get("metadata") or {}).get(
+                                            "assignment_history", "[]"
+                                        )
+                                    )
+                                    assigned_at = history[-1].get("at") if history else None
+                                except Exception:  # noqa: BLE001
+                                    assigned_at = None
+                                action = {
+                                    "type": "assign_face",
+                                    "face_id": face_id,
+                                    "person_id": target_person,
+                                    "assigned_at": assigned_at,
+                                    "score": suggestion.get("score"),
+                                }
+                                applied_actions.append(action)
+                                if action_callback:
+                                    try:
+                                        action_callback(action)
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                        reevaluation["assigned"] = len(assigned_ids)
+                    result["unassigned_reevaluation"] = reevaluation
+
+            result["applied_actions"] = applied_actions
+            result["summary"] = {
+                "profiles": len(profiles),
+                "candidate_pairs": len(candidate_pairs),
+                "merge_proposals": len(report.get("merge_proposals") or []),
+                "auto_merges_planned": len(report.get("auto_merges") or []),
+                "auto_merges_applied": sum(
+                    1 for item in applied_actions if item.get("type") == "merge_persons"
+                ),
+                "outlier_proposals": len(report.get("outlier_proposals") or []),
+                "split_proposals": len(report.get("split_proposals") or []),
+                "unassigned_suggestions": (
+                    (result.get("unassigned_reevaluation") or {}).get("planned_assignments", 0)
+                ),
+                "unassigned_applied": (
+                    (result.get("unassigned_reevaluation") or {}).get("assigned", 0)
+                ),
+            }
+            if progress_callback:
+                progress_callback(total_rows, total_rows)
+            return result
+        except Exception as exc:  # noqa: BLE001 - keep errors structured
+            logger.exception("Cluster optimization failed")
+            result["success"] = False
+            result["error"] = str(exc)
+            return result
+
+    def rollback_cluster_optimization(
+        self,
+        actions: List[Dict[str, Any]],
+        *,
+        actor: str = "cluster_optimizer_undo",
+    ) -> Dict[str, Any]:
+        """Undo applied optimizer actions in reverse order when still latest."""
+        undone = 0
+        skipped = 0
+        errors: List[str] = []
+        for action in reversed(actions or []):
+            action_type = str((action or {}).get("type") or "")
+            try:
+                if action_type == "merge_persons":
+                    outcome = self.undo_person_merge(
+                        str(action.get("source_person_id") or ""),
+                        str(action.get("target_person_id") or ""),
+                        str(action.get("merged_at") or ""),
+                        actor=actor,
+                    )
+                    if outcome.get("success"):
+                        undone += int(outcome.get("undone_faces", 0))
+                    skipped += int(outcome.get("skipped_faces", 0))
+                elif action_type == "assign_face":
+                    face_id = str(action.get("face_id") or "")
+                    assigned_at = str(action.get("assigned_at") or "")
+                    if face_id and assigned_at:
+                        outcome = self.undo_person_assignments(
+                            {face_id: assigned_at}, actor=actor
+                        )
+                        undone += len(outcome.get("undone") or [])
+                        skipped += len(outcome.get("skipped") or [])
+                        errors.extend(outcome.get("errors") or [])
+                    else:
+                        skipped += 1
+                elif action_type:
+                    skipped += 1
+            except Exception as exc:  # noqa: BLE001 - continue other actions
+                errors.append(f"{action_type}: {exc}")
+                skipped += 1
+        return {
+            "success": undone > 0 or not actions,
+            "undone": undone,
+            "skipped": skipped,
+            "errors": errors,
+        }
 
     def get_face_groups(
         self,
