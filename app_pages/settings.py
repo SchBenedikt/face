@@ -9,10 +9,16 @@ import streamlit as st
 from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
 from face_core.duplicate_detector import duplicate_detector
 from face_core.identity_feedback import FEEDBACK_FILENAME
+from face_core.model_integrity import (
+    manifest_path as model_weights_manifest_path,
+    record_weights_manifest,
+    verify_weights_manifest,
+    weights_directory,
+)
 from face_core.model_registry import get_model_spec, supported_model_names
 from face_core.privacy_data import delete_local_biometric_data
 from face_core.quality_backfill import backfill_quality_metadata
-from face_core.recognition_policy import get_policy, profile_choices
+from face_core.recognition_policy import DEFAULT_PROFILE, get_policy, profile_choices
 from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
     active_embedding_model,
@@ -77,6 +83,56 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         model_check = st.session_state.get("embedding_model_check")
         if model_check:
             (st.success if model_check[0] else st.error)(model_check[1])
+
+        st.caption(
+            "Local weight checksums record SHA-256 hashes of downloaded model files and "
+            "detect later changes. This is a local baseline, not an upstream signature. "
+            f"Checked folder: `{weights_directory()}`"
+        )
+        if st.button(
+            "Record or verify local model weight checksums",
+            key="check_model_weights",
+        ):
+            try:
+                if model_weights_manifest_path().is_file():
+                    st.session_state.model_weight_check = verify_weights_manifest()
+                else:
+                    st.session_state.model_weight_check = record_weights_manifest()
+            except Exception as exc:  # noqa: BLE001 - show actionable diagnostic
+                st.session_state.model_weight_check = {
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+        weight_check = st.session_state.get("model_weight_check")
+        if weight_check:
+            status = weight_check.get("status")
+            if status == "recorded":
+                st.success(
+                    f"Recorded hashes for {weight_check.get('file_count', 0)} model weight "
+                    f"file(s): {weight_check.get('manifest_path')}"
+                )
+            elif status == "ok":
+                st.success(
+                    f"Model weight files match the local baseline "
+                    f"({weight_check.get('current_files', 0)} file(s))."
+                )
+            elif status == "changed":
+                st.warning(
+                    f"Model weight files differ from the local baseline: "
+                    f"{len(weight_check.get('changed', []))} changed, "
+                    f"{len(weight_check.get('missing', []))} missing, "
+                    f"{len(weight_check.get('new', []))} new."
+                )
+                for key in ("changed", "missing", "new"):
+                    names = weight_check.get(key) or []
+                    if names:
+                        st.caption(f"**{key.title()}:** " + ", ".join(str(name) for name in names))
+            elif status == "no_manifest":
+                st.info("No local weight baseline is recorded yet. Click the button again after recording.")
+            else:
+                st.error(
+                    f"Could not verify model weights: {weight_check.get('error') or status}"
+                )
 
     flash = st.session_state.pop("settings_flash", None)
     if flash:
@@ -300,7 +356,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             f"({float(current_settings['similarity_threshold']) * 100:.0f}%)"
         )
         profile_options = list(profile_choices())
-        current_profile = current_settings.get("recognition_profile", "balanced")
+        current_profile = current_settings.get("recognition_profile", DEFAULT_PROFILE)
         recognition_profile = st.selectbox(
             "Recognition profile",
             options=profile_options,
@@ -344,6 +400,17 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "part of the installed DeepFace runtime."
                 ),
             )
+            tiled_options = ["auto", "off", "always"]
+            tiled_detection = st.selectbox(
+                "Small-face tiled detection",
+                options=tiled_options,
+                index=tiled_options.index(current_settings.get("tiled_detection", "auto")),
+                help=(
+                    "Auto retries large images with overlapping tiles when the full-frame "
+                    "pass finds no face. Always also adds tiled results to normal detections; "
+                    "off disables the retry. Tiling changes the pipeline identity."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -352,6 +419,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             model_name=embedding_model.lower(),
             detection_model=detection_model,
             detector_backend=detector_backend,
+            tiled_detection=tiled_detection,
         )
         pipeline_change = (
             store is not None
@@ -389,6 +457,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "batch_size": batch_size,
             "detection_model": detection_model,
             "detector_backend": detector_backend,
+            "tiled_detection": tiled_detection,
             "recognition_profile": recognition_profile,
         })
         if saved:
@@ -397,6 +466,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 engine.primary_model = embedding_model
                 engine.set_detection_model(detection_model)
                 engine.set_detector_backend(detector_backend)
+                engine.set_tiled_detection(tiled_detection)
             store = st.session_state.get("vector_store")
             if store is not None:
                 store.refresh_embedding_pipeline_version()
@@ -459,7 +529,8 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         else:
             st.write("**Active detector:** DeepFace with RetinaFace/MTCNN fallback")
         st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
-        st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', 'balanced')).display_name}")
+        st.write(f"**Small-face tiled detection:** {current_settings.get('tiled_detection', 'auto')}")
+        st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', DEFAULT_PROFILE)).display_name}")
         st.write("**Vector Database:** ChromaDB")
 
     with col2:

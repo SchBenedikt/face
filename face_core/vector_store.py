@@ -2344,14 +2344,20 @@ class FaceVectorStore:
                 history = []
             if not isinstance(history, list):
                 history = []
+            source_fields = {
+                field: str(metadata.get(field) or "")
+                for field in _PERSON_METADATA_FIELDS
+            }
             history.append({
                 "action": "merged_person",
                 "actor": str(actor or "local-user")[:254],
                 "at": now,
                 "from_person_id": source_person_id,
                 "from_name": metadata.get("full_name", ""),
+                "from_fields": source_fields,
                 "to_person_id": target_person_id,
                 "to_name": target_name,
+                "to_fields": target_fields,
                 "reviewed": True,
             })
             update = {
@@ -2366,11 +2372,108 @@ class FaceVectorStore:
         return {
             "success": merged > 0,
             "merged_faces": merged,
+            "merged_at": now,
             "source_person_id": source_person_id,
             "target_person_id": target_person_id,
             "target_name": target_name,
             "error": None if merged else "Could not update faces.",
         }
+
+    def undo_person_merge(
+        self,
+        source_person_id: str,
+        target_person_id: str,
+        merged_at: str,
+        *,
+        actor: str = "local-user",
+    ) -> Dict[str, Any]:
+        """Undo one confirmed person merge when it is still the latest edit.
+
+        Only faces whose latest history event is exactly that merge are
+        restored. Faces changed afterwards are skipped and reported.
+        """
+        source_person_id = str(source_person_id or "").strip()
+        target_person_id = str(target_person_id or "").strip()
+        merged_at = str(merged_at or "")
+        result: Dict[str, Any] = {
+            "success": False,
+            "undone_faces": 0,
+            "skipped_faces": 0,
+            "error": None,
+        }
+        if not source_person_id or not target_person_id or not merged_at:
+            result["error"] = "Merge reference is incomplete."
+            return result
+        target_faces = self.get_faces_by_person_id(target_person_id)
+        if not target_faces:
+            result["error"] = "Merged target person was not found."
+            return result
+        now = datetime.now().isoformat()
+        undone = 0
+        skipped = 0
+        for face in target_faces:
+            face_id = str(face.get("face_id") or "")
+            metadata = face.get("metadata") or {}
+            try:
+                history = json.loads(metadata.get("assignment_history", "[]"))
+            except (TypeError, ValueError):
+                history = []
+            if not isinstance(history, list) or not history or not face_id:
+                skipped += 1
+                continue
+            latest = history[-1]
+            from_fields = latest.get("from_fields")
+            if (
+                latest.get("action") != "merged_person"
+                or str(latest.get("at", "")) != merged_at
+                or str(latest.get("from_person_id", "")) != source_person_id
+                or str(latest.get("to_person_id", "")) != target_person_id
+                or str(metadata.get("person_id", "")) != target_person_id
+                or not isinstance(from_fields, dict)
+            ):
+                skipped += 1
+                continue
+            current_fields = {
+                field: str(metadata.get(field) or "")
+                for field in _PERSON_METADATA_FIELDS
+            }
+            restored_fields = {
+                field: str(from_fields.get(field, "") or "")
+                for field in _PERSON_METADATA_FIELDS
+            }
+            history.append({
+                "action": "undo_merge",
+                "actor": str(actor or "local-user")[:254],
+                "at": now,
+                "undo_of": merged_at,
+                "from_person_id": target_person_id,
+                "from_name": metadata.get("full_name", ""),
+                "from_fields": current_fields,
+                "to_person_id": source_person_id,
+                "to_name": restored_fields.get("full_name", ""),
+                "to_fields": restored_fields,
+                "reviewed": True,
+            })
+            update = {
+                **restored_fields,
+                "person_id": source_person_id,
+                "name_assigned_at": now,
+                "name_removed_at": "",
+                "assignment_history": json.dumps(history, ensure_ascii=False),
+            }
+            if self.update_face_metadata(face_id, update):
+                undone += 1
+            else:
+                skipped += 1
+        if undone:
+            self.invalidate_stats_cache()
+        result.update({
+            "success": undone > 0,
+            "undone_faces": undone,
+            "skipped_faces": skipped,
+            "error": None if undone else "No faces matched the latest merge event.",
+        })
+        return result
 
     def get_refinement_report(
         self, threshold: Optional[float] = None

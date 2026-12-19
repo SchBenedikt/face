@@ -19,6 +19,26 @@ requires reindexing. SCRFD is not part of the installed DeepFace runtime and
 is not claimed as supported. The engine looks up the normalization per model
 from the registry; it never hard-codes one normalization for every model.
 
+Small-face tiled detection is enabled with the setting `tiled_detection`:
+- `auto` (default) retries large images (longest side at least 1024 px) with
+  overlapping tiles only when the full-frame pass finds no face;
+- `always` adds tiled detections to normal detections;
+- `off` disables the retry.
+
+Detections from overlapping tiles are merged by box overlap (IoU >= 0.5). The
+mode is part of the pipeline identity, so switching it requires reprocessing.
+Tiled detection can recover small faces in group photos, but it is a recall
+fallback, not a replacement for a dedicated detector benchmark.
+
+## Local weight checksums
+
+**Settings** can record a local SHA-256 manifest of downloaded model weight
+files in `${FACE_DATA_DIR}/model_weights_sha256.json` and later verify it.
+The check reports changed, missing and newly added files. It is a local
+integrity baseline (first-use trust); it does not verify upstream release
+signatures and does not download model files. Set `FACE_MODEL_WEIGHTS_DIR` to
+check a folder other than the default `~/.deepface/weights`.
+
 ## Model notes
 
 - **Buffalo_L** is the default. It is strong on frontal portraits. The CFP

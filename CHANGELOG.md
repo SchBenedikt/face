@@ -8,6 +8,10 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Best-result defaults:** the default recognition profile is now **Maximum Accuracy** (conservative grouping threshold and ambiguity margin) on the validated Buffalo_L model with RetinaFace-first detector order and quality-aware multi-prototype matching. Fast, Balanced and Custom stay selectable.
+- **Small-face tiled detection:** large images (longest side >= 1024 px) with no full-frame face are retried on overlapping tiles; duplicates are merged by box overlap. The setting `tiled_detection` (`auto` default, `off`, `always`) is part of the pipeline identity, which is bumped to v8.
+- **Person merge undo:** a confirmed merge can be undone from **People** while it is the latest edit on each face; changed faces are skipped. Merge history now stores old and new person fields.
+- **Local model-weight checksums:** **Settings** can record and verify a local SHA-256 baseline of downloaded DeepFace weight files and list changed, missing or new files. This is a local integrity baseline, not an upstream signature.
 - **Recognition profiles:** Settings offers Fast, Balanced, Maximum Accuracy and Custom profiles. Profiles adjust grouping thresholds and margins conservatively; Maximum Accuracy uses the validated primary model with strict margins and does not claim an unvalidated model ensemble.
 - **Duplicate named-person review and merge:** People suggests named people with similar multi-prototype profiles in both directions, honors different-person feedback, and lets the user confirm a reversible merge with assignment-history records and two-step confirmation.
 - **Refinement report:** Settings summarizes unnamed faces, group merge/split proposals, duplicate named people and quality gaps on demand.
