@@ -27,7 +27,12 @@ recognition profile is **Maximum Accuracy** (grouping threshold +0.02 and
 ambiguity margin 0.05). `incremental_assignment` defaults to `off`; setting
 it to `auto` enables opt-in automatic assignment of new faces to existing
 named identities after processing (adaptive thresholds and ambiguity margins,
-unvalidated defaults, ambiguous faces remain unassigned). Changing the model (Buffalo_L vs ArcFace), detector
+unvalidated defaults, ambiguous faces remain unassigned).
+`cluster_optimization` defaults to `off`; `review` starts a background
+optimization pass that records proposals, and `auto` additionally applies
+validated high-confidence duplicate merges for groups without manually
+confirmed faces. All automatic actions are checkpointed and reversible.
+Changing the model (Buffalo_L vs ArcFace), detector
 backend or tiled detection requires re-indexing all folders – the app guides
 you with a backup and warnings (see section 6 in [USER-GUIDE.md](USER-GUIDE.md)).
 `FACE_MODEL_WEIGHTS_DIR` overrides the folder checked by the local weight

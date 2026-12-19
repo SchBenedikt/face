@@ -694,6 +694,7 @@ def settings_page():
         create_pipeline_change_backup=create_pipeline_change_backup,
         invalidate_persons_cache=invalidate_persons_cache,
         invalidate_gallery_cache=invalidate_gallery_cache,
+        authenticated_actor=_authenticated_actor,
     )
 
 

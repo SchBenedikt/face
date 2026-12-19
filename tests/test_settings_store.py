@@ -46,6 +46,7 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "detector_backend": "auto",
         "tiled_detection": "auto",
         "incremental_assignment": "off",
+        "cluster_optimization": "off",
         "recognition_profile": "maximum_accuracy",
     }
 
@@ -58,6 +59,17 @@ def test_incremental_assignment_is_off_by_default_and_validated(isolated_setting
     saved, errors = settings_store.save_settings({"incremental_assignment": "always"})
     assert not saved
     assert "incremental_assignment" in errors
+
+
+def test_cluster_optimization_is_off_by_default_and_validated(isolated_settings):
+    assert settings_store.load_settings()["cluster_optimization"] == "off"
+    for value in ("review", "auto"):
+        saved, errors = settings_store.save_settings({"cluster_optimization": value})
+        assert saved, errors
+        assert settings_store.load_settings()["cluster_optimization"] == value
+    saved, errors = settings_store.save_settings({"cluster_optimization": "always"})
+    assert not saved
+    assert "cluster_optimization" in errors
 
 
 def test_invalid_values_are_rejected_without_touching_the_file(isolated_settings):

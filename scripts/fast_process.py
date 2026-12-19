@@ -89,6 +89,28 @@ def _maybe_assign_incrementally(vector_store, face_ids: list[str]) -> int:
         logger.warning("Incremental assignment skipped: %s", exc)
         return 0
 
+
+def _maybe_start_cluster_optimization(vector_store) -> bool:
+    """Start background cluster optimization when the setting enables it."""
+    try:
+        from face_core.settings_store import load_settings
+
+        mode = str(load_settings().get("cluster_optimization", "off")).lower()
+        if mode not in {"review", "auto"}:
+            return False
+        from face_core.cluster_optimization_job import cluster_optimization_jobs
+
+        job = cluster_optimization_jobs.start(
+            vector_store,
+            apply_auto=(mode == "auto"),
+            apply_unassigned=False,
+            reevaluate_unassigned=True,
+        )
+        return job is not None
+    except Exception as exc:  # noqa: BLE001 - optimization must not break indexing
+        logger.warning("Background cluster optimization not started: %s", exc)
+        return False
+
 def process_images_fast(update_existing=False):
     """Fast batch processing with minimal overhead"""
     
@@ -394,6 +416,8 @@ def process_images_streamlit(
             # be outside it and must not be affected by this operation.
             stale_removed += vector_store.prune_missing_faces(target_directory)
         
+        optimization_started = _maybe_start_cluster_optimization(vector_store)
+
         # Final statistics
         total_time = time.time() - start_time
         
@@ -407,6 +431,7 @@ def process_images_streamlit(
             "failed_images": failed_images,
             "stale_removed": stale_removed,
             "incremental_assigned": total_incremental_assigned,
+            "cluster_optimization_started": optimization_started,
             "processing_time": total_time,
             "update_mode": update_existing
         }

@@ -19,6 +19,7 @@ from face_core.model_registry import get_model_spec, supported_model_names
 from face_core.privacy_data import delete_local_biometric_data
 from face_core.quality_backfill import backfill_quality_metadata
 from face_core.recognition_policy import DEFAULT_PROFILE, get_policy, profile_choices
+from face_core.cluster_optimization_job import cluster_optimization_jobs, load_checkpoint
 from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
     active_embedding_model,
@@ -30,7 +31,7 @@ from face_core.settings_store import (
 from face_core.utils import get_image_files
 
 
-def render_settings_page(import_errors, show_embedding_pipeline_status, create_pipeline_change_backup, invalidate_persons_cache, invalidate_gallery_cache):
+def render_settings_page(import_errors, show_embedding_pipeline_status, create_pipeline_change_backup, invalidate_persons_cache, invalidate_gallery_cache, authenticated_actor=lambda: "local-user"):
     """Settings and configuration page"""
 
     st.header("Settings", icon=":material/settings:")
@@ -278,6 +279,129 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                         "or People; nothing is changed automatically."
                     )
 
+    with st.expander("Continuous cluster optimization", expanded=False):
+        st.caption(
+            "Checks duplicate person groups, fragmented identities, outliers and previously "
+            "unassigned faces with indexed candidate searches and multi-prototype consistency. "
+            "Only high-confidence duplicate merges of groups without manually confirmed faces "
+            "can be applied automatically. Every automatic action is checkpointed and reversible."
+        )
+        if store is None:
+            st.info("Vector database is not available.")
+        else:
+            opt_status = cluster_optimization_jobs.status(store)
+            opt_running = bool(
+                opt_status and opt_status.get("state") in {"starting", "running", "cancelling"}
+            )
+            opt_default_auto = current_settings.get("cluster_optimization") == "auto"
+            opt_apply_auto = st.checkbox(
+                "Apply validated high-confidence duplicate merges",
+                value=opt_default_auto,
+                key="cluster_opt_apply_auto",
+                help="Manual identities stay protected and are never merged automatically.",
+            )
+            opt_apply_unassigned = st.checkbox(
+                "Also apply high-confidence unassigned matches",
+                value=False,
+                key="cluster_opt_apply_unassigned",
+                help="Uses the opt-in incremental assignment policy; ambiguous faces stay unassigned.",
+            )
+            opt_col1, opt_col2, opt_col3, opt_col4 = st.columns(4)
+            if opt_col1.button(
+                "Start background optimization",
+                key="start_cluster_optimization",
+                disabled=opt_running,
+            ):
+                cluster_optimization_jobs.start(
+                    store,
+                    apply_auto=opt_apply_auto,
+                    apply_unassigned=opt_apply_unassigned,
+                )
+                st.rerun()
+            if opt_col2.button(
+                "Run optimization now",
+                key="run_cluster_optimization_now",
+                disabled=opt_running,
+                help="Runs synchronously and stores the result in this session.",
+            ):
+                with st.spinner("Optimizing cluster proposals…"):
+                    st.session_state.cluster_optimization_result = store.optimize_clusters(
+                        apply_auto=opt_apply_auto,
+                        apply_unassigned=opt_apply_unassigned,
+                    )
+                st.rerun()
+            if opt_col3.button(
+                "Cancel optimization",
+                key="cancel_cluster_optimization",
+                disabled=not opt_running,
+            ):
+                cluster_optimization_jobs.cancel(store)
+                st.rerun()
+            if opt_col4.button("Refresh optimization status", key="refresh_cluster_optimization"):
+                st.rerun()
+            if opt_status:
+                st.progress(
+                    float(opt_status.get("progress", 0.0)),
+                    text=f"Cluster optimization: {opt_status.get('state', 'unknown')}",
+                )
+                st.caption(
+                    f"Applied actions: {opt_status.get('actions_applied', 0)} · "
+                    f"Summary: {opt_status.get('summary') or {}}"
+                )
+                if opt_status.get("error"):
+                    st.error(f"Cluster optimization failed: {opt_status['error']}")
+            manual_result = st.session_state.get("cluster_optimization_result")
+            if manual_result:
+                if manual_result.get("error"):
+                    st.error(f"Cluster optimization failed: {manual_result['error']}")
+                else:
+                    manual_summary = manual_result.get("summary") or {}
+                    st.write(
+                        f"**Last manual run:** {manual_summary.get('profiles', 0)} profile(s) · "
+                        f"{manual_summary.get('merge_proposals', 0)} merge proposal(s) · "
+                        f"{manual_summary.get('auto_merges_applied', 0)} auto merge(s) applied · "
+                        f"{manual_summary.get('split_proposals', 0)} split proposal(s) · "
+                        f"{manual_summary.get('unassigned_suggestions', 0)} unassigned suggestion(s)"
+                    )
+                    st.caption(
+                        "Review duplicate and split proposals in People and Review groups; "
+                        "nothing else is changed automatically."
+                    )
+            checkpoint = load_checkpoint(store)
+            checkpoint_actions = checkpoint.get("actions") or []
+            if checkpoint_actions:
+                st.caption(
+                    f"Checkpoint contains {len(checkpoint_actions)} reversible automatic action(s)."
+                )
+                if st.session_state.get("confirm_cluster_rollback"):
+                    st.warning(
+                        "Undo the automatic changes from the last optimization checkpoint? "
+                        "Faces changed afterwards are skipped."
+                    )
+                    roll_col1, roll_col2 = st.columns(2)
+                    if roll_col1.button("Confirm rollback", key="confirm_cluster_rollback_yes"):
+                        outcome = cluster_optimization_jobs.rollback_last(
+                            store, actor=authenticated_actor()
+                        )
+                        st.session_state.pop("confirm_cluster_rollback", None)
+                        invalidate_persons_cache()
+                        invalidate_gallery_cache()
+                        st.session_state.person_groups_cache = None
+                        if outcome.get("success"):
+                            st.success(
+                                f"Rolled back {outcome.get('undone', 0)} change(s); "
+                                f"{outcome.get('skipped', 0)} skipped."
+                            )
+                        else:
+                            st.error(f"Rollback failed: {outcome.get('errors')}")
+                        st.rerun()
+                    if roll_col2.button("Cancel", key="confirm_cluster_rollback_no"):
+                        st.session_state.pop("confirm_cluster_rollback", None)
+                        st.rerun()
+                elif st.button("Rollback last optimization", key="rollback_cluster_optimization"):
+                    st.session_state["confirm_cluster_rollback"] = True
+                    st.rerun()
+
     with st.expander("Embedding model change backup", expanded=False):
         st.caption(
             "Changing the encoder or effective detector requires a full reindex. "
@@ -424,6 +548,19 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     "because the thresholds are not externally calibrated."
                 ),
             )
+            optimization_options = ["off", "review", "auto"]
+            cluster_optimization = st.selectbox(
+                "Background cluster optimization",
+                options=optimization_options,
+                index=optimization_options.index(current_settings.get("cluster_optimization", "off")),
+                help=(
+                    "Off (default): no automatic background optimization. Review: a "
+                    "background run records duplicate, outlier and split proposals only. "
+                    "Auto: additionally merges only validated high-confidence duplicate "
+                    "groups with no manually confirmed faces. Every automatic action is "
+                    "checkpointed and reversible."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -472,6 +609,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "detector_backend": detector_backend,
             "tiled_detection": tiled_detection,
             "incremental_assignment": incremental_assignment,
+            "cluster_optimization": cluster_optimization,
             "recognition_profile": recognition_profile,
         })
         if saved:
@@ -545,6 +683,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
         st.write(f"**Small-face tiled detection:** {current_settings.get('tiled_detection', 'auto')}")
         st.write(f"**Incremental identity auto-assignment:** {current_settings.get('incremental_assignment', 'off')}")
+        st.write(f"**Background cluster optimization:** {current_settings.get('cluster_optimization', 'off')}")
         st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', DEFAULT_PROFILE)).display_name}")
         st.write("**Vector Database:** ChromaDB")
 

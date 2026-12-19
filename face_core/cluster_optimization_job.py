@@ -1,0 +1,329 @@
+"""Background cluster-optimization job with checkpoints and rollback.
+
+The job runs inside a daemon thread, reports progress, can be cancelled and
+persists its state next to the vector index as JSON. Every automatic action
+is appended to a checkpoint so the last optimization run can be rolled back.
+No embeddings or images are written to these files.
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+JOB_STATUS_FILENAME = "cluster_optimization_job.json"
+CHECKPOINT_FILENAME = "cluster_optimization_checkpoint.json"
+REPORT_FILENAME = "cluster_optimization_report.json"
+
+
+def _store_key(store: Any) -> str:
+    path = getattr(store, "db_path", "")
+    try:
+        return str(Path(path).expanduser().resolve())
+    except Exception:  # noqa: BLE001 - simple test doubles
+        return str(path)
+
+
+def _directory(store: Any) -> Optional[Path]:
+    path = getattr(store, "db_path", "")
+    if not path:
+        return None
+    try:
+        return Path(path).expanduser().resolve().parent
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _path(store: Any, filename: str) -> Optional[Path]:
+    directory = _directory(store)
+    return directory / filename if directory is not None else None
+
+
+def _atomic_write(path: Path, payload: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def _read_json(path: Optional[Path]) -> Optional[Dict[str, Any]]:
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - corrupt state is ignored
+        return None
+
+
+def load_checkpoint(store: Any) -> Dict[str, Any]:
+    data = _read_json(_path(store, CHECKPOINT_FILENAME))
+    if not data:
+        return {"version": 1, "actions": [], "completed": True}
+    if not isinstance(data.get("actions"), list):
+        data["actions"] = []
+    return data
+
+
+def save_checkpoint(store: Any, checkpoint: Dict[str, Any]) -> None:
+    path = _path(store, CHECKPOINT_FILENAME)
+    if path is None:
+        return
+    try:
+        _atomic_write(path, checkpoint)
+    except OSError:
+        pass
+
+
+def load_last_report(store: Any) -> Optional[Dict[str, Any]]:
+    return _read_json(_path(store, REPORT_FILENAME))
+
+
+class ClusterOptimizationJob:
+    """State and background runner for one optimization run."""
+
+    def __init__(
+        self,
+        store: Any,
+        *,
+        policy: Any = None,
+        apply_auto: bool = False,
+        apply_unassigned: bool = False,
+        reevaluate_unassigned: bool = True,
+        resume: bool = True,
+        runner: Optional[Callable[..., Dict[str, Any]]] = None,
+    ) -> None:
+        self.store = store
+        self.key = _store_key(store)
+        self.policy = policy
+        self.apply_auto = bool(apply_auto)
+        self.apply_unassigned = bool(apply_unassigned)
+        self.reevaluate_unassigned = bool(reevaluate_unassigned)
+        self.resume = bool(resume)
+        self._runner = runner
+        self._lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.state = "starting"
+        self.total = 0
+        self.processed = 0
+        self.actions: List[Dict[str, Any]] = []
+        self.summary: Dict[str, Any] = {}
+        self.error: Optional[str] = None
+        self.started_at = time.monotonic()
+        self.finished_at: Optional[float] = None
+        self.cancel_requested = False
+        self.checkpoint = load_checkpoint(store)
+        if self.resume and not self.checkpoint.get("completed", True):
+            self.actions = list(self.checkpoint.get("actions") or [])
+        else:
+            self.checkpoint = {
+                "version": 1,
+                "actions": [],
+                "completed": False,
+                "started_at": datetime.now().isoformat(),
+            }
+
+    def start(self) -> None:
+        self._thread = threading.Thread(
+            target=self._run, name="face-cluster-optimizer", daemon=True
+        )
+        self._thread.start()
+
+    def _progress(self, processed: int, total: int) -> None:
+        with self._lock:
+            self.processed = int(processed)
+            self.total = max(1, int(total))
+
+    def _record_action(self, action: Dict[str, Any]) -> None:
+        with self._lock:
+            self.actions.append(dict(action))
+            self.checkpoint["actions"] = list(self.actions)
+            self.checkpoint["completed"] = False
+            self.checkpoint["updated_at"] = datetime.now().isoformat()
+            save_checkpoint(self.store, self.checkpoint)
+
+    def _run(self) -> None:
+        with self._lock:
+            self.state = "running"
+        try:
+            runner = self._runner
+            if runner is None:
+                runner = lambda **kwargs: self.store.optimize_clusters(**kwargs)
+            result = runner(
+                policy=self.policy,
+                apply_auto=self.apply_auto,
+                apply_unassigned=self.apply_unassigned,
+                reevaluate_unassigned=self.reevaluate_unassigned,
+                progress_callback=self._progress,
+                cancel_event=self._cancel,
+                action_callback=self._record_action,
+            )
+            with self._lock:
+                if result.get("success") is False:
+                    self.state = "failed"
+                    self.error = str(result.get("error") or "Optimization failed")
+                elif result.get("cancelled") or self.cancel_requested:
+                    self.state = "cancelled"
+                else:
+                    self.state = "done"
+                self.summary = dict(result.get("summary") or {})
+                report = result.get("report")
+                if isinstance(report, dict):
+                    self.summary.setdefault("merge_proposals", len(report.get("merge_proposals") or []))
+                    self.summary.setdefault("outlier_proposals", len(report.get("outlier_proposals") or []))
+                    self.summary.setdefault("split_proposals", len(report.get("split_proposals") or []))
+                self.finished_at = time.monotonic()
+                # Persist a compact report without private metadata.
+                report_payload = {
+                    "completed_at": datetime.now().isoformat(),
+                    "state": self.state,
+                    "summary": self.summary,
+                    "actions": self.actions,
+                    "report": report if isinstance(report, dict) else None,
+                    "unassigned_reevaluation": result.get("unassigned_reevaluation"),
+                }
+                report_path = _path(self.store, REPORT_FILENAME)
+                if report_path is not None:
+                    try:
+                        _atomic_write(report_path, report_payload)
+                    except OSError:
+                        pass
+                self.checkpoint["actions"] = list(self.actions)
+                self.checkpoint["completed"] = self.state == "done"
+                self.checkpoint["summary"] = self.summary
+                self.checkpoint["updated_at"] = datetime.now().isoformat()
+                save_checkpoint(self.store, self.checkpoint)
+        except Exception as exc:  # noqa: BLE001 - report failure in job status
+            with self._lock:
+                self.state = "failed"
+                self.error = f"{type(exc).__name__}: {exc}"
+                self.finished_at = time.monotonic()
+        finally:
+            self._persist_status()
+
+    def _persist_status(self) -> None:
+        path = _path(self.store, JOB_STATUS_FILENAME)
+        if path is None:
+            return
+        try:
+            _atomic_write(path, self.status())
+        except OSError:
+            pass
+
+    def cancel(self) -> None:
+        with self._lock:
+            self.cancel_requested = True
+            if self.state in {"starting", "running"}:
+                self.state = "cancelling"
+        self._cancel.set()
+
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            now = self.finished_at if self.finished_at is not None else time.monotonic()
+            elapsed = max(0.0, now - self.started_at)
+            total = max(1, int(self.total))
+            progress = (
+                1.0 if self.state == "done"
+                else min(1.0, max(0.0, self.processed / total))
+            )
+            return {
+                "state": self.state,
+                "processed": self.processed,
+                "total": self.total,
+                "progress": progress,
+                "elapsed_seconds": round(elapsed, 2),
+                "cancel_requested": self.cancel_requested,
+                "actions_applied": len(self.actions),
+                "summary": dict(self.summary),
+                "error": self.error,
+                "started_at": datetime.fromtimestamp(time.time() - elapsed).isoformat(),
+                "finished_at": (
+                    datetime.fromtimestamp(
+                        time.time() - (time.monotonic() - self.finished_at)
+                    ).isoformat()
+                    if self.finished_at is not None
+                    else None
+                ),
+                "checkpoint_path": str(_path(self.store, CHECKPOINT_FILENAME) or ""),
+            }
+
+
+class ClusterOptimizationJobManager:
+    """At most one running optimization job per vector store."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, ClusterOptimizationJob] = {}
+
+    def start(
+        self,
+        store: Any,
+        *,
+        policy: Any = None,
+        apply_auto: bool = False,
+        apply_unassigned: bool = False,
+        reevaluate_unassigned: bool = True,
+        resume: bool = True,
+        runner: Optional[Callable[..., Dict[str, Any]]] = None,
+    ) -> ClusterOptimizationJob:
+        key = _store_key(store)
+        with self._lock:
+            existing = self._jobs.get(key)
+            if existing is not None and existing.status()["state"] in {
+                "starting", "running", "cancelling"
+            }:
+                return existing
+            job = ClusterOptimizationJob(
+                store,
+                policy=policy,
+                apply_auto=apply_auto,
+                apply_unassigned=apply_unassigned,
+                reevaluate_unassigned=reevaluate_unassigned,
+                resume=resume,
+                runner=runner,
+            )
+            self._jobs[key] = job
+        job.start()
+        return job
+
+    def get(self, store: Any) -> Optional[ClusterOptimizationJob]:
+        with self._lock:
+            return self._jobs.get(_store_key(store))
+
+    def status(self, store: Any) -> Optional[Dict[str, Any]]:
+        job = self.get(store)
+        if job is not None:
+            return job.status()
+        return _read_json(_path(store, JOB_STATUS_FILENAME))
+
+    def cancel(self, store: Any) -> bool:
+        job = self.get(store)
+        if job is None:
+            return False
+        job.cancel()
+        return True
+
+    def rollback_last(self, store: Any, *, actor: str = "cluster_optimizer_undo") -> Dict[str, Any]:
+        """Undo the actions stored in the latest checkpoint."""
+        checkpoint = load_checkpoint(store)
+        actions = list(checkpoint.get("actions") or [])
+        if not actions:
+            return {"success": True, "undone": 0, "skipped": 0, "errors": []}
+        outcome = store.rollback_cluster_optimization(actions, actor=actor)
+        if outcome.get("success"):
+            checkpoint["actions"] = []
+            checkpoint["completed"] = True
+            checkpoint["rolled_back_at"] = datetime.now().isoformat()
+            checkpoint["last_rollback"] = outcome
+            save_checkpoint(store, checkpoint)
+        return outcome
+
+
+cluster_optimization_jobs = ClusterOptimizationJobManager()

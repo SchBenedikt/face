@@ -116,6 +116,49 @@ because the thresholds are not externally calibrated. `scripts/benchmark_increme
 compares the architecture with the centroid and fixed multi-prototype
 baselines; see [EVALUATION.md](EVALUATION.md).
 
+## Continuous cluster optimization
+
+`face_core/cluster_optimizer.py`, `FaceVectorStore.optimize_clusters` and
+`face_core/cluster_optimization_job.py` add a continuous optimization pass
+for existing named-person profiles:
+
+- **Indexed candidate search:** duplicate groups are found through
+  vector-search hits on prototype faces plus explicit same-person feedback;
+  the optimizer never builds an all-pairs cluster matrix.
+- **Multiple references and consistency:** candidate groups are scored in
+  both directions with quality-filtered multi-prototype match scores,
+  prototype support consistency and centroid similarity.
+- **Quality and outlier checks:** low-quality faces are excluded from
+  prototype selection while at least one reliable face exists. Weak cluster
+  members, low-quality faces and inconsistent members are reported as
+  outlier/split proposals for review and are never changed automatically.
+- **Automatic merges:** only high-confidence duplicate proposals are merged
+  automatically, and only when both groups have no manually confirmed face
+  (or when the explicit policy allows it). Manual identities are protected.
+- **Permanent constraints:** different-person feedback blocks a merge;
+  same-person feedback raises a pair to a must-link proposal; conflicting
+  constraints keep the groups apart. Manual removals and reassignments are
+  learned as different-person feedback.
+- **Reevaluation:** the pass can dry-run incremental assignment for
+  previously unassigned faces and report suggestions; applying them is
+  opt-in (`apply_unassigned`).
+- **Prototype updates:** representative prototypes are rebuilt from the
+  quality-filtered faces on every profile build; profile update reports list
+  the selected prototypes, exclusions and outliers.
+- **Background job, checkpoints, reversibility:**
+  `cluster_optimization_jobs` runs one daemon job per store with progress,
+  cancellation, status and report persistence
+  (`cluster_optimization_job.json`, `cluster_optimization_report.json`).
+  Applied actions are appended to `cluster_optimization_checkpoint.json` and
+  can be rolled back while still the latest edit; faces changed afterwards
+  are skipped. Manual runs are available in **Settings**, `scripts/optimize_clusters.py`
+  and the store API. The setting `cluster_optimization` defaults to `off`
+  (`review` records proposals in the background, `auto` also merges
+  validated unprotected duplicate groups).
+
+The synthetic benchmark in `scripts/benchmark_cluster_optimization.py` is
+recorded in [EVALUATION.md](EVALUATION.md).
+
 ## Background refinement and defaults
 
 Quality metadata for older index rows can be filled in the background from

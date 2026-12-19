@@ -47,6 +47,8 @@ local ChromaDB collection and indexed image paths.
 - **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy default, Custom).
 - **`face_core/model_integrity.py`** – local SHA-256 baseline for downloaded model weight files.
 - **`face_core/incremental_identity.py`** – opt-in incremental assignment: vector-search candidate identities, quality-weighted multi-prototype scoring, adaptive thresholds/margins, permanent user-correction checks and an optional secondary resolver hook.
+- **`face_core/cluster_optimizer.py`** – indexed candidate cluster pairs, multi-prototype duplicate scoring, outlier/split checks, protected manual identities and profile updates.
+- **`face_core/cluster_optimization_job.py`** – background optimization job with progress, cancellation, persisted report, checkpointed actions and rollback.
 - **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
   resumable quality-metadata backfill and its background job manager with
   progress, speed/ETA, cancellation and persisted status.
@@ -132,6 +134,9 @@ data/
   face_vectors.db  ChromaDB directory
   identity_feedback.json  learned same/different face feedback
   refinement_job.json  last background quality-refinement status
+  cluster_optimization_job.json  last background optimization status
+  cluster_optimization_report.json  last optimization report
+  cluster_optimization_checkpoint.json  reversible automatic optimization actions
   model_weights_sha256.json  optional local model-weight checksum baseline
   settings.json  app settings
   pipeline_backups/  embedding backups before pipeline changes
