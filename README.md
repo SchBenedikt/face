@@ -88,8 +88,10 @@ above were taken in this demo mode.
 ## ✨ What the app can do
 
 - **Face search** with Buffalo_L embeddings (RetinaFace-first, aligned
-  crops), cosine ranking and an adjustable threshold (presets: Balanced /
-  High Precision / High Recall; default 0.40)
+  crops, tiled retry for small faces in large images), cosine ranking and an
+  adjustable threshold (presets: Balanced / High Precision / High Recall;
+  default 0.40). Identity grouping defaults to the conservative Maximum
+  Accuracy profile
 - **Import & index images** – locally by upload/folder, or via an authorized
   web import (authorization confirmation, `robots.txt`, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed

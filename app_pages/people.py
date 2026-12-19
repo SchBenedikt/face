@@ -542,6 +542,46 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
         merge_notice = st.session_state.pop("people_merge_notice", None)
         if merge_notice:
             st.success(merge_notice)
+        last_merge = st.session_state.get("people_last_merge")
+        if last_merge and last_merge.get("merged_at"):
+            if st.session_state.get("confirm_undo_last_merge"):
+                st.warning(
+                    f"Undo the merge of **{last_merge.get('source_name', 'source')}** into "
+                    f"**{last_merge.get('target_name', 'target')}**? Faces changed after the "
+                    "merge are skipped."
+                )
+                undo_col, cancel_col = st.columns(2)
+                if undo_col.button("Confirm undo merge", key="confirm_undo_last_merge_yes"):
+                    outcome = store.undo_person_merge(
+                        last_merge.get("source_id", ""),
+                        last_merge.get("target_id", ""),
+                        last_merge.get("merged_at", ""),
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.pop("confirm_undo_last_merge", None)
+                    if outcome.get("success"):
+                        invalidate_persons_cache()
+                        invalidate_gallery_cache()
+                        st.session_state.person_groups_cache = None
+                        st.session_state.pop("people_last_merge", None)
+                        skipped = int(outcome.get("skipped_faces", 0))
+                        message = f"Undid the merge for {outcome['undone_faces']} face(s)."
+                        if skipped:
+                            message += f" {skipped} changed face(s) were skipped."
+                        st.session_state.people_merge_notice = message
+                    else:
+                        st.error(outcome.get("error", "Could not undo the merge."))
+                    st.rerun()
+                if cancel_col.button("Cancel", key="confirm_undo_last_merge_no"):
+                    st.session_state.pop("confirm_undo_last_merge", None)
+                    st.rerun()
+            elif st.button(
+                "Undo last merge",
+                key="undo_last_person_merge",
+                help="Restore the source person for faces whose latest edit is that merge.",
+            ):
+                st.session_state["confirm_undo_last_merge"] = True
+                st.rerun()
         proposals = store.get_person_merge_proposals()
         if proposals:
             with st.expander(
@@ -585,6 +625,14 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                                 invalidate_persons_cache()
                                 invalidate_gallery_cache()
                                 st.session_state.person_groups_cache = None
+                                st.session_state.people_last_merge = {
+                                    "source_id": source_id,
+                                    "target_id": target_id,
+                                    "source_name": source_name,
+                                    "target_name": target_name,
+                                    "merged_at": outcome.get("merged_at", ""),
+                                    "merged_faces": outcome.get("merged_faces", 0),
+                                }
                                 st.session_state.people_merge_notice = (
                                     f"Merged {outcome['merged_faces']} face(s) into "
                                     f"{outcome.get('target_name', target_name)}."

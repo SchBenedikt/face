@@ -36,6 +36,7 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
         str(getattr(config, "FACE_RECOGNITION_MODEL", "cnn")), str, 0, 0
     ),
     "detector_backend": ("auto", str, 0, 0),
+    "tiled_detection": ("auto", str, 0, 0),
     "recognition_profile": (DEFAULT_PROFILE, str, 0, 0),
 }
 
@@ -52,6 +53,7 @@ CHOICES: Dict[str, Tuple[str, ...]] = {
         "centerface",
         "ssd",
     ),
+    "tiled_detection": ("auto", "off", "always"),
 }
 
 # Backwards-compatible per-model threshold views derived from the registry.
@@ -160,10 +162,17 @@ def active_detector_backends() -> list[str]:
     return list(getattr(config, "FACE_DETECTION_BACKENDS", ["retinaface", "mtcnn", "opencv"]))
 
 
+def active_tiled_detection() -> str:
+    """Return the tiled small-face detection mode (``auto``, ``off`` or ``always``)."""
+    selected = str(load_settings().get("tiled_detection", "auto")).lower()
+    return selected if selected in CHOICES["tiled_detection"] else "auto"
+
+
 def active_embedding_pipeline_version(
     model_name: str | None = None,
     detection_model: str | None = None,
     detector_backend: str | None = None,
+    tiled_detection: str | None = None,
 ) -> str:
     """Return the pipeline id for the detector this installation will use.
 
@@ -183,6 +192,15 @@ def active_embedding_pipeline_version(
     ).lower()
     if selected_detector in CHOICES["detector_backend"] and selected_detector != "auto":
         base_version = f"{base_version}-det-{selected_detector}"
+    selected_tiling = str(
+        tiled_detection
+        if tiled_detection is not None
+        else load_settings().get("tiled_detection", "auto")
+    ).lower()
+    if selected_tiling not in CHOICES["tiled_detection"]:
+        selected_tiling = "auto"
+    if selected_tiling != "off":
+        base_version = f"{base_version}-tile-{selected_tiling}"
     try:
         deepface_version = package_version("deepface")
     except PackageNotFoundError:
@@ -225,6 +243,7 @@ def active_embedding_pipeline_metadata(
     model_name: str | None = None,
     detection_model: str | None = None,
     detector_backend: str | None = None,
+    tiled_detection: str | None = None,
 ) -> Dict[str, Any]:
     """Return scalar fields that describe the active vector/index contract."""
     model = str(model_name or active_embedding_model())
@@ -251,6 +270,13 @@ def active_embedding_pipeline_metadata(
     ).lower()
     if detector not in CHOICES["detector_backend"]:
         detector = "auto"
+    tiling = str(
+        tiled_detection
+        if tiled_detection is not None
+        else load_settings().get("tiled_detection", "auto")
+    ).lower()
+    if tiling not in CHOICES["tiled_detection"]:
+        tiling = "auto"
     return {
         "embedding_model_family": "DeepFace",
         "embedding_model": model,
@@ -263,6 +289,7 @@ def active_embedding_pipeline_metadata(
         "face_detector_backend": detector,
         "face_detector_pipeline": "DeepFace:RetinaFace/MTCNN/OpenCV",
         "face_detector_fallback": f"face_recognition:{dlib_detector};OpenCV:Haar",
+        "face_detector_tiling": tiling,
         "index_schema_version": "face-index-v1",
     }
 

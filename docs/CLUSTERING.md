@@ -72,10 +72,22 @@ the two directional best-prototype scores reaches the grouping threshold and
 no learned different-person feedback connects the two people. The **People**
 page shows these proposals and requires two-step confirmation before calling
 `merge_persons`, which moves all faces to the target name and records the
-merge in assignment history. Names and faces are never deleted.
+merge, including the old and new person fields, in assignment history. Names
+and faces are never deleted. After a merge, **Undo last merge** restores the
+source person for faces whose latest history event is still that merge;
+faces changed afterwards are skipped.
 
-## Not implemented yet
+## Background refinement and defaults
 
-A background clustering/refinement job with progress and cancellation is not
-implemented. Grouping is recomputed on demand in a vectorised pass; review
-proposals, learned feedback and manual naming/undo are the current controls.
+Quality metadata for older index rows can be filled in the background from
+**Settings**: the job reports processed/total, updated, remaining, speed and
+ETA, can be cancelled, persists its status to `refinement_job.json` and
+resumes by skipping already-scored faces. Identity grouping itself is
+recomputed on demand in a vectorised pass; review proposals, learned feedback
+and manual naming/undo stay in control. Nothing assigns names automatically.
+
+The default recognition profile is **Maximum Accuracy** (conservative grouping
+threshold and ambiguity margin for the validated primary model). **Balanced**,
+**Fast** and **Custom** remain available in Settings. The default detector
+order is RetinaFace, MTCNN, OpenCV, with adaptive tiled retry for large images
+that produce no full-frame face.

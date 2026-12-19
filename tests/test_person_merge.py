@@ -69,7 +69,36 @@ def test_duplicate_people_proposal_and_confirm_merge(tmp_path):
     assert history[-1]["action"] == "merged_person"
     assert history[-1]["from_person_id"] == "person-b"
     assert history[-1]["actor"] == "tester"
+    assert history[-1]["from_fields"]["full_name"] == "Hanna Test"
     assert store.get_person_merge_proposals(threshold=0.55) == []
+
+    undo = store.undo_person_merge(
+        "person-b", "person-a", outcome["merged_at"], actor="reviewer"
+    )
+    assert undo["success"] is True
+    assert undo["undone_faces"] == 1
+    restored = store.get_face_by_id("p2_a")["metadata"]
+    assert restored["person_id"] == "person-b"
+    assert restored["full_name"] == "Hanna Test"
+    restored_history = json.loads(restored["assignment_history"])
+    assert restored_history[-1]["action"] == "undo_merge"
+    assert restored_history[-1]["actor"] == "reviewer"
+    assert store.get_faces_by_person_id("person-b")[0]["face_id"] == "p2_a"
+
+
+def test_undo_person_merge_skips_faces_changed_after_the_merge(tmp_path):
+    store = _store_with_two_similar_people(tmp_path)
+    outcome = store.merge_persons("person-b", "person-a", actor="tester")
+    assert outcome["success"] is True
+    assert store.remove_person_name("p2_a", actor="tester") is True
+
+    undo = store.undo_person_merge(
+        "person-b", "person-a", outcome["merged_at"], actor="reviewer"
+    )
+    assert undo["success"] is False
+    assert undo["undone_faces"] == 0
+    assert undo["skipped_faces"] >= 1
+    assert not store.get_face_by_id("p2_a")["metadata"].get("person_id")
 
 
 def test_cannot_link_feedback_suppresses_duplicate_people_proposal(tmp_path):

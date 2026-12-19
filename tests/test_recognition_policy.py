@@ -25,3 +25,5 @@ def test_profiles_are_conservative_and_bounded():
     assert 0.0 <= maximum.grouping_threshold(1.0) <= 1.0
     assert maximum.merge_proposal_threshold(0.35) > fast.merge_proposal_threshold(0.35)
     assert "ensemble" in maximum.description.lower()
+    assert "default" in maximum.description.lower()
+    assert DEFAULT_PROFILE == "maximum_accuracy"

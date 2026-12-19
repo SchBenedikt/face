@@ -49,8 +49,8 @@ POLICIES: Dict[str, RecognitionPolicy] = {
         name="balanced",
         display_name="Balanced",
         description=(
-            "Default: validated primary model, quality-aware prototypes, "
-            "current grouping thresholds and ambiguity margin."
+            "Validated primary model, quality-aware prototypes, "
+            "current grouping thresholds and a medium ambiguity margin."
         ),
         grouping_threshold_offset=0.0,
         grouping_margin=0.04,
@@ -62,9 +62,10 @@ POLICIES: Dict[str, RecognitionPolicy] = {
         name="maximum_accuracy",
         display_name="Maximum Accuracy",
         description=(
-            "Conservative setting for the validated primary model: slightly "
-            "stricter grouping threshold, larger ambiguity margin and stricter "
-            "duplicate-person proposals. No unvalidated model ensemble is used."
+            "Default: conservative setting for the validated primary model: "
+            "slightly stricter grouping threshold, larger ambiguity margin and "
+            "stricter duplicate-person proposals. No unvalidated model "
+            "ensemble is used."
         ),
         grouping_threshold_offset=0.02,
         grouping_margin=0.05,
@@ -88,7 +89,7 @@ POLICIES: Dict[str, RecognitionPolicy] = {
 }
 
 PROFILE_CHOICES = tuple(POLICIES)
-DEFAULT_PROFILE = "balanced"
+DEFAULT_PROFILE = "maximum_accuracy"
 
 
 def normalise_profile(name: Any) -> str:

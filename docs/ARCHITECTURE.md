@@ -44,7 +44,8 @@ local ChromaDB collection and indexed image paths.
   different-people constraints.
 - **`face_core/evaluation_metrics.py`** – reusable verification, retrieval
   and clustering metrics.
-- **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy, Custom).
+- **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy default, Custom).
+- **`face_core/model_integrity.py`** – local SHA-256 baseline for downloaded model weight files.
 - **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
   resumable quality-metadata backfill and its background job manager with
   progress, speed/ETA, cancellation and persisted status.
@@ -74,7 +75,10 @@ local ChromaDB collection and indexed image paths.
 - DeepFace detection tries RetinaFace, MTCNN and OpenCV first (aligned
   crops for embeddings); optional dlib and Haar detectors are fallbacks.
   This keeps the primary embedding path consistent across machines with
-  different optional packages.
+  different optional packages. In `auto` mode (default), large images that
+  produce no full-frame face are retried on overlapping tiles; detections are
+  merged by box overlap. The setting `tiled_detection` (`auto`, `off`,
+  `always`) is part of the pipeline identity.
 - The active pipeline produces one embedding per detected face with the
   model selected in **Settings** (contract: 512 dimensions, L2-normalized).
   Buffalo_L is the default; ArcFace is available for pose-heavy collections.
@@ -123,6 +127,7 @@ data/
   face_vectors.db  ChromaDB directory
   identity_feedback.json  learned same/different face feedback
   refinement_job.json  last background quality-refinement status
+  model_weights_sha256.json  optional local model-weight checksum baseline
   settings.json  app settings
   pipeline_backups/  embedding backups before pipeline changes
   duplicate_backups/ recovery archives of duplicate cleanup

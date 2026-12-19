@@ -37,7 +37,9 @@ def test_registry_thresholds_drive_settings(monkeypatch):
 
     monkeypatch.setattr(settings_store.config, "DATA_DIR", settings_store.config.DATA_DIR)
     assert settings_store.active_grouping_threshold() == (
-        model_registry.grouping_threshold_for("buffalo_l")
+        settings_store.active_recognition_policy().grouping_threshold(
+            model_registry.grouping_threshold_for("buffalo_l")
+        )
     )
     assert model_registry.default_similarity_threshold("facenet512") == 0.60
     assert model_registry.embedding_dimension_for("arcface") == 512

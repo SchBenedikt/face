@@ -44,7 +44,8 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "batch_size": 16,
         "detection_model": "cnn",
         "detector_backend": "auto",
-        "recognition_profile": "balanced",
+        "tiled_detection": "auto",
+        "recognition_profile": "maximum_accuracy",
     }
 
 
@@ -71,6 +72,7 @@ def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
     assert settings_store.active_detector_backends() == ["yunet"]
     metadata = settings_store.active_embedding_pipeline_metadata()
     assert metadata["face_detector_backend"] == "yunet"
+    assert metadata["face_detector_tiling"] == "auto"
 
     saved, errors = settings_store.save_settings({"detector_backend": "scrfd"})
     assert not saved
@@ -80,20 +82,37 @@ def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
     saved, errors = settings_store.save_settings({"detector_backend": "auto"})
     assert saved, errors
     assert "-det-" not in settings_store.active_embedding_pipeline_version()
+    assert "-tile-auto-" in settings_store.active_embedding_pipeline_version()
     assert settings_store.active_detector_backends()[0] == "retinaface"
 
 
-def test_recognition_profiles_change_grouping_policy(isolated_settings):
-    assert settings_store.load_settings()["recognition_profile"] == "balanced"
-    balanced_threshold = settings_store.active_grouping_threshold()
-    balanced_margin = settings_store.active_grouping_margin()
-    assert balanced_margin == 0.04
-
-    saved, errors = settings_store.save_settings({"recognition_profile": "maximum_accuracy"})
+def test_tiled_detection_is_validated_and_changes_pipeline_identity(isolated_settings):
+    saved, errors = settings_store.save_settings({"tiled_detection": "always"})
     assert saved, errors
+    assert settings_store.active_tiled_detection() == "always"
+    assert "-tile-always-" in settings_store.active_embedding_pipeline_version()
+    metadata = settings_store.active_embedding_pipeline_metadata()
+    assert metadata["face_detector_tiling"] == "always"
+
+    saved, errors = settings_store.save_settings({"tiled_detection": "off"})
+    assert saved, errors
+    assert "-tile-" not in settings_store.active_embedding_pipeline_version()
+
+    saved, errors = settings_store.save_settings({"tiled_detection": "invalid"})
+    assert not saved
+    assert "tiled_detection" in errors
+
+
+def test_recognition_profiles_change_grouping_policy(isolated_settings):
     assert settings_store.load_settings()["recognition_profile"] == "maximum_accuracy"
-    assert settings_store.active_grouping_threshold() == (balanced_threshold + 0.02)
+    default_threshold = settings_store.active_grouping_threshold()
     assert settings_store.active_grouping_margin() == 0.05
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "balanced"})
+    assert saved, errors
+    assert settings_store.load_settings()["recognition_profile"] == "balanced"
+    assert settings_store.active_grouping_threshold() == pytest.approx(default_threshold - 0.02)
+    assert settings_store.active_grouping_margin() == 0.04
 
     saved, errors = settings_store.save_settings({"recognition_profile": "Maximum Accuracy"})
     assert saved, errors
