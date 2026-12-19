@@ -458,6 +458,7 @@ class FaceService:
         threshold: float | None = None,
         min_size: int = 1,
         limit: int | None = None,
+        core_min_size: int | None = None,
     ) -> list[FaceCluster]:
         """Group unnamed faces into reviewed same-person suggestions.
 
@@ -468,10 +469,15 @@ class FaceService:
         carry a stable ``cluster_id`` (hash of member face ids) and are sorted
         largest-first, then by mean similarity — the order timeline UIs
         (Immich-style) usually want. Nothing is assigned automatically.
+
+        ``core_min_size`` controls the DBSCAN-like density refinement step
+        (default 3): only clusters with at least this many faces can attract
+        ambiguous small clusters. Pass 1 to disable this refinement.
         """
-        result = self._ensure_store().get_face_groups(
-            threshold=threshold, min_size=int(min_size)
-        ) or {}
+        group_kwargs = {"threshold": threshold, "min_size": int(min_size)}
+        if core_min_size is not None:
+            group_kwargs["core_min_size"] = max(1, int(core_min_size))
+        result = self._ensure_store().get_face_groups(**group_kwargs) or {}
         if result.get("error"):
             raise FaceServiceError(str(result["error"]))
         clusters = [FaceCluster.from_store_group(group) for group in (result.get("groups") or [])]

@@ -226,11 +226,17 @@ def create_app(
 
     @app.get("/faces/groups", dependencies=[Depends(require_token)])
     def face_groups(
-        threshold: float | None = None, min_size: int = 1, limit: int | None = None
+        threshold: float | None = None,
+        min_size: int = 1,
+        limit: int | None = None,
+        core_min_size: int | None = None,
     ) -> dict[str, Any]:
         try:
             clusters = faces.suggest_face_groups(
-                threshold=threshold, min_size=min_size, limit=limit
+                threshold=threshold,
+                min_size=min_size,
+                limit=limit,
+                core_min_size=core_min_size,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)

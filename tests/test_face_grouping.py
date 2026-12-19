@@ -192,3 +192,75 @@ def test_group_suggests_a_matching_named_person(tmp_path):
     assert suggestion is not None, a_group
     assert suggestion["full_name"] == "Erika Test"
     assert suggestion["similarity"] >= 0.68
+
+
+def test_grouping_scales_to_many_identities():
+    """A larger synthetic collection groups quickly and keeps identities apart."""
+    from face_core.face_grouping import group_embeddings
+
+    rng = np.random.default_rng(31)
+    identity_count = 120
+    faces_per_identity = 4
+    dimension = 128
+    bases = rng.normal(size=(identity_count, dimension)).astype(np.float32)
+    bases /= np.linalg.norm(bases, axis=1, keepdims=True)
+
+    face_ids = []
+    embeddings = []
+    for identity in range(identity_count):
+        for index in range(faces_per_identity):
+            cosine = rng.uniform(0.72, 0.92)
+            orthogonal = rng.normal(size=dimension).astype(np.float32)
+            orthogonal -= orthogonal.dot(bases[identity]) * bases[identity]
+            orthogonal /= np.linalg.norm(orthogonal)
+            vector = cosine * bases[identity] + np.sqrt(1 - cosine * cosine) * orthogonal
+            face_ids.append(f"id{identity:03d}_{index}")
+            embeddings.append(vector.astype(np.float32))
+
+    groups = group_embeddings(face_ids, embeddings, threshold=0.55)
+    assignment = {}
+    for group_index, group in enumerate(groups):
+        for face_id in group["face_ids"]:
+            assignment[face_id] = group_index
+
+    # Every face must be grouped, and no group may mix two identities.
+    assert len(assignment) == len(face_ids)
+    purity_total = 0
+    for group in groups:
+        identities = {face_id.split("_")[0] for face_id in group["face_ids"]}
+        majority = max(
+            sum(1 for face_id in group["face_ids"] if face_id.split("_")[0] == identity)
+            for identity in identities
+        )
+        purity_total += majority
+    assert purity_total / len(face_ids) >= 0.98
+    # Most identities should end up in a single recovered group.
+    recovered = {}
+    for group in groups:
+        for face_id in group["face_ids"]:
+            recovered.setdefault(face_id.split("_")[0], set()).add(tuple(group["face_ids"]))
+    single_group_identities = sum(1 for items in recovered.values() if len(items) == 1)
+    assert single_group_identities >= identity_count * 0.85
+
+
+def test_density_refinement_moves_only_unambiguous_small_clusters():
+    from face_core.face_grouping import _refine_small_clusters
+
+    basis, _ = np.linalg.qr(np.random.default_rng(5).normal(size=(16, 3)))
+    a, b, orth = basis[:, 0], basis[:, 1], basis[:, 2]
+    core_a = [("A0", a), ("A1", a), ("A2", a)]
+    core_b = [("B0", b), ("B1", b), ("B2", b)]
+    clear_a = (0.95 * a + np.sqrt(1 - 0.95**2) * orth).astype(np.float32)
+    ambiguous = ((a + b) / np.linalg.norm(a + b)).astype(np.float32)
+    members = [
+        list(core_a),
+        list(core_b),
+        [("small_clear", clear_a)],
+        [("small_mixed", ambiguous)],
+    ]
+
+    refined = _refine_small_clusters(members, core_min_size=3, threshold=0.55, margin=0.04)
+    moved = {face_id for cluster in refined for face_id, _ in cluster}
+    assert "small_clear" in moved
+    singleton_ids = [cluster[0][0] for cluster in refined if len(cluster) == 1]
+    assert singleton_ids == ["small_mixed"]

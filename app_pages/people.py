@@ -133,7 +133,49 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         label = f"{person['full_name']} ({person['face_count']} faces)"
         person_choices[label] = person
 
-    for index, group in enumerate(groups):
+    # Render one page of groups at a time. Streamlit executes every expander
+    # body even when collapsed, so thousands of single-face groups would load
+    # thousands of thumbnails on one page visit without this limit.
+    page_col, per_page_col = st.columns([2, 1])
+    with per_page_col:
+        groups_per_page = st.selectbox(
+            "Groups per page",
+            [10, 20, 50, 100],
+            index=1,
+            key="person_groups_per_page",
+        )
+    total_pages = max(1, (len(groups) + groups_per_page - 1) // groups_per_page)
+    if st.session_state.get("person_groups_page_key") != cache_key:
+        st.session_state.person_groups_page_key = cache_key
+        st.session_state.person_groups_page = 1
+    current_page = min(
+        max(1, int(st.session_state.get("person_groups_page", 1))), total_pages
+    )
+    st.session_state.person_groups_page = current_page
+    with page_col:
+        if total_pages > 1:
+            prev_col, info_col, next_col = st.columns([1, 2, 1])
+            if prev_col.button(
+                "Previous", disabled=current_page == 1, key="person_groups_prev"
+            ):
+                st.session_state.person_groups_page = current_page - 1
+                st.rerun()
+            info_col.caption(
+                f"Showing groups {(current_page - 1) * groups_per_page + 1}–"
+                f"{min(len(groups), current_page * groups_per_page)} of {len(groups)}"
+            )
+            if next_col.button(
+                "Next", disabled=current_page >= total_pages, key="person_groups_next"
+            ):
+                st.session_state.person_groups_page = current_page + 1
+                st.rerun()
+        else:
+            st.caption(f"Showing all {len(groups)} group(s).")
+
+    page_start = (current_page - 1) * groups_per_page
+    page_groups = groups[page_start:page_start + groups_per_page]
+    for offset, group in enumerate(page_groups):
+        index = page_start + offset
         group_key = group["face_ids"][0]
         group_size = group["size"]
         size_label = "1 face" if group_size == 1 else f"{group_size} faces"

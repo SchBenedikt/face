@@ -306,3 +306,130 @@ def test_cancelling_crawler_closes_browser(monkeypatch, tmp_path):
         assert browser.closed
 
     asyncio.run(run())
+
+
+def test_subdomain_and_extensionless_image_urls_are_supported(monkeypatch):
+    from face_core.old_image_scraper import AdvancedImageScraper
+
+    seen_hosts = []
+
+    def allow_public(url, hosts):
+        seen_hosts.append(set(hosts))
+        return True, ""
+
+    monkeypatch.setattr("face_core.old_image_scraper.approved_public_url", allow_public)
+    scraper = AdvancedImageScraper()
+    scraper.approved_hosts = {"example.test"}
+
+    allowed_subdomain, _ = asyncio.run(
+        scraper._url_is_allowed("https://gallery.example.test/album")
+    )
+    assert allowed_subdomain
+    assert seen_hosts[-1] == {"gallery.example.test"}
+    assert scraper._is_valid_image_url("https://example.test/media/12345")
+    assert not scraper._is_valid_image_url("https://example.test/album.html")
+
+
+def test_download_follows_validated_redirect_for_extensionless_url(tmp_path, monkeypatch):
+    import face_core.old_image_scraper as module
+    from face_core.image_provenance import read_image_provenance
+
+    async def allowed(_url, *, check_robots=True):
+        return True, ""
+
+    async def no_wait(_seconds):
+        return None
+
+    class Response:
+        def __init__(self, status, headers=None):
+            self.status = status
+            self.headers = headers or {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        def release(self):
+            return None
+
+        async def read(self):
+            return b"\xff\xd8\xff" + b"x" * 2048
+
+    class Session:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url, **kwargs):
+            self.urls.append((url, kwargs))
+            if len(self.urls) == 1:
+                return Response(302, {"Location": "/media/final"})
+            return Response(200, {"Content-Type": "image/jpeg"})
+
+    monkeypatch.setattr(module.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(module.duplicate_detector, "is_duplicate", lambda _path: False)
+    monkeypatch.setattr(module.duplicate_detector, "add_file_hash", lambda _path: None)
+    scraper = module.AdvancedImageScraper()
+    monkeypatch.setattr(scraper, "_request_is_allowed", allowed)
+    monkeypatch.setattr(scraper, "_quick_image_validation", lambda _path: True)
+    session = Session()
+
+    succeeded = asyncio.run(scraper.download_image(
+        session,
+        "https://example.test/media/start",
+        tmp_path,
+        authorization_confirmed=True,
+    ))
+
+    assert succeeded
+    assert [url for url, _options in session.urls] == [
+        "https://example.test/media/start",
+        "https://example.test/media/final",
+    ]
+    assert all(options["allow_redirects"] is False for _url, options in session.urls)
+    saved = tmp_path / "start.jpg"
+    assert saved.exists()
+    assert read_image_provenance(saved)["source_url"] == "https://example.test/media/start"
+
+
+def test_direct_image_url_is_downloaded_without_browser(monkeypatch, tmp_path):
+    from face_core.old_image_scraper import AdvancedImageScraper
+
+    scraper = AdvancedImageScraper()
+
+    async def approved(url):
+        scraper.approved_hosts = {"example.test"}
+        return True, ""
+
+    async def downloaded(session, url, output_dir, **kwargs):
+        assert kwargs["authorization_confirmed"] is True
+        assert output_dir.exists()
+        return True
+
+    async def browser_must_not_start():
+        raise AssertionError("browser setup must not run for a direct image URL")
+
+    monkeypatch.setattr("face_core.old_image_scraper.SCRAPED_DIR", tmp_path / "scraped")
+    monkeypatch.setattr(scraper, "_set_approved_host_and_robots", approved)
+    monkeypatch.setattr(scraper, "download_image", downloaded)
+    monkeypatch.setattr(scraper, "setup_browser", browser_must_not_start)
+
+    result = asyncio.run(scraper.scrape_website(
+        "https://example.test/photo.jpg",
+        max_images=0,
+        authorization_confirmed=True,
+    ))
+
+    assert result["success"] is True
+    assert result["images_selected"] == 1
+    assert result["images_downloaded"] == 1
+
+
+def test_unlimited_image_limit_is_not_clamped():
+    from face_core.scraper_safety import HostRequestBudget
+
+    budget = HostRequestBudget(max_requests=3, min_interval=0)
+    assert budget.remaining("example.test") == 3
+    asyncio.run(budget.acquire("example.test"))
+    assert budget.remaining("example.test") == 2

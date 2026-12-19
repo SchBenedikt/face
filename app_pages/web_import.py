@@ -38,6 +38,15 @@ def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_prove
                 value=100,
                 help="Web import has a finite limit to avoid unexpectedly large downloads.",
             )
+            unlimited_images = st.checkbox(
+                "Download all images (no limit)",
+                value=False,
+                key="scrape_unlimited_images",
+                help=(
+                    "Crawl every discovered page and download every image found. "
+                    "robots.txt, the approved hostname and the request safety budget still apply."
+                ),
+            )
 
         with col2:
             auto_process = st.checkbox(
@@ -75,7 +84,7 @@ def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_prove
             else:
                 scrape_websites(
                     urls,
-                    max_images,
+                    0 if unlimited_images else max_images,
                     auto_process,
                     run_coroutine,
                     process_existing_images,
@@ -103,23 +112,31 @@ def scrape_websites(urls, max_images, auto_process, run_coroutine, process_exist
 
             if success_count > 0:
                 st.success(f"Successfully scraped {success_count}/{len(urls)} websites. Downloaded {total_downloaded} images.")
-
-                # Show detailed results
-                for result in results:
-                    if result.get("success"):
-                        st.info(f"✅ {result['url']}: Downloaded {result['images_downloaded']} images")
-                    else:
-                        st.error(f"❌ {result['url']}: {result.get('error', 'Unknown error')}")
-
-                # Auto-process if requested
-                if auto_process and total_downloaded > 0:
-                    st.info("Auto-processing scraped images...")
-                    scraped_images = st.session_state.image_scraper.get_scraped_images()
-                    if scraped_images:
-                        process_existing_images(scraped_images)
-
             else:
-                st.error("Failed to scrape any websites. Please check the URLs and try again.")
+                st.error("Failed to scrape any websites. See the details below and check the URLs.")
+
+            # Always show per-URL details, including the reason a site failed.
+            for result in results:
+                if result.get("success"):
+                    found = result.get("images_found", result.get("images_downloaded", 0))
+                    downloaded = result.get("images_downloaded", 0)
+                    stats = result.get("stats") or {}
+                    skipped = stats.get("duplicates_skipped", 0)
+                    detail = f"found {found}, downloaded {downloaded}"
+                    if skipped:
+                        detail += f", duplicates skipped {skipped}"
+                    if stats.get("budget_exhausted"):
+                        detail += ", stopped at request safety budget"
+                    st.info(f"✅ {result['url']}: {detail}")
+                else:
+                    st.error(f"❌ {result['url']}: {result.get('error', 'Unknown error')}")
+
+            # Auto-process if requested
+            if success_count > 0 and auto_process and total_downloaded > 0:
+                st.info("Auto-processing scraped images...")
+                scraped_images = st.session_state.image_scraper.get_scraped_images()
+                if scraped_images:
+                    process_existing_images(scraped_images)
 
         except Exception as e:
             st.error(f"Error during scraping: {e}")

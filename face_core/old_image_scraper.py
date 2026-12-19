@@ -22,7 +22,11 @@ import urllib.robotparser
 from face_core.config import SCRAPED_DIR, MAX_IMAGES_PER_SITE, SUPPORTED_IMAGE_FORMATS
 from face_core.utils import is_valid_image_file, calculate_image_hash
 from face_core.duplicate_detector import duplicate_detector
-from face_core.image_provenance import provenance_path, write_image_provenance
+from face_core.image_provenance import (
+    provenance_path,
+    read_image_provenance,
+    write_image_provenance,
+)
 from face_core.scraper_safety import (
     HostRequestBudget,
     approved_public_url,
@@ -56,6 +60,46 @@ class _PinnedHostResolver(aiohttp.abc.AbstractResolver):
     async def close(self):
         return None
 
+
+class _PublicHostResolver(aiohttp.abc.AbstractResolver):
+    """Resolve approved hosts from their pinned address and other hosts only
+    when they resolve to public IP addresses."""
+
+    def __init__(self, pinned: Optional[dict[str, str]] = None):
+        self.pinned = {
+            str(host).casefold().rstrip("."): address
+            for host, address in (pinned or {}).items()
+            if host and address
+        }
+
+    async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
+        normalized = str(host).casefold().rstrip(".")
+        if normalized in self.pinned:
+            addresses = [self.pinned[normalized]]
+        else:
+            addresses = await asyncio.to_thread(
+                public_addresses_for_host, normalized, port
+            )
+            if not addresses:
+                raise OSError(
+                    f"{host} does not resolve to a public address."
+                )
+        return [
+            {
+                "hostname": host,
+                "host": address,
+                "port": port,
+                "family": socket.AF_INET6 if ":" in address else socket.AF_INET,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            }
+            for address in addresses
+        ]
+
+    async def close(self):
+        return None
+
+
 class AdvancedImageScraper:
     """
     Advanced web scraper for comprehensive image discovery using Playwright
@@ -83,6 +127,7 @@ class AdvancedImageScraper:
             "images_downloaded": 0,
             "duplicates_skipped": 0,
             "directories_scanned": 0,
+            "budget_exhausted": 0,
             "errors": 0
         }
         
@@ -173,14 +218,25 @@ class AdvancedImageScraper:
             page = await context.new_page()
 
             async def guard_request(route):
-                allowed, reason = await self._url_is_allowed(route.request.url)
-                host = urlparse(route.request.url).hostname or ""
-                if allowed and not await self.request_budget.acquire(host):
-                    allowed, reason = False, "The approved host request budget was exhausted."
+                url = route.request.url
+                if not url.startswith(("http://", "https://")):
+                    await route.continue_()
+                    return
+                is_navigation = route.request.is_navigation_request()
+                if is_navigation:
+                    allowed, reason = await self._url_is_allowed(url)
+                    host = urlparse(url).hostname or ""
+                    if allowed and not await self.request_budget.acquire(host):
+                        allowed = False
+                        reason = "The approved host request budget was exhausted."
+                else:
+                    # Subresources (scripts, styles, CDN images) must be public
+                    # but do not need to be on the approved page host.
+                    allowed, reason = await self._public_url_is_allowed(url)
                 if allowed:
                     await route.continue_()
                 else:
-                    logger.warning("Blocked crawler request: %s", reason)
+                    logger.debug("Blocked crawler request: %s", reason)
                     await route.abort()
 
             await page.route("**/*", guard_request)
@@ -192,11 +248,32 @@ class AdvancedImageScraper:
             
         except Exception as e:
             logger.error(f"Error setting up browser: {e}")
+            message = str(e)
+            if "Executable doesn't exist" in message or "playwright install" in message.lower():
+                raise RuntimeError(
+                    "The Playwright Chromium browser is not installed. Run "
+                    "'python -m playwright install chromium' or rerun the setup script."
+                ) from e
             raise
 
+    def _host_in_approved_scope(self, host: str) -> bool:
+        normalized = (host or "").casefold().rstrip(".")
+        for approved in self.approved_hosts:
+            base = approved.casefold().rstrip(".")
+            if normalized == base or normalized.endswith("." + base):
+                return True
+        return False
+
     async def _url_is_allowed(self, url: str, *, check_robots: bool = True) -> tuple[bool, str]:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if not self._host_in_approved_scope(host):
+            return False, "The URL host was not explicitly approved."
+        approved_hosts = self.approved_hosts if host in {
+            item.casefold().rstrip(".") for item in self.approved_hosts
+        } else {host}
         allowed, reason = await asyncio.to_thread(
-            approved_public_url, url, self.approved_hosts
+            approved_public_url, url, approved_hosts
         )
         if not allowed:
             return allowed, reason
@@ -205,6 +282,26 @@ class AdvancedImageScraper:
                 return False, "robots.txt disallows this URL."
         return True, ""
 
+    async def _public_url_is_allowed(self, url: str) -> tuple[bool, str]:
+        """Allow any public HTTP(S) URL (used for images/CDN resources)."""
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if not host:
+            return False, "The URL does not contain a hostname."
+        return await asyncio.to_thread(approved_public_url, url, {host})
+
+    async def _image_download_url_is_allowed(self, url: str) -> tuple[bool, str]:
+        scoped_allowed, scoped_reason = await self._url_is_allowed(url)
+        if scoped_allowed:
+            return True, ""
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if self._host_in_approved_scope(host):
+            # Same-site URLs must still obey robots.txt and the host scope.
+            return False, scoped_reason
+        # Images or redirects hosted on a CDN/public image host.
+        return await self._public_url_is_allowed(url)
+
     def _pinned_connector(self, **options) -> aiohttp.TCPConnector:
         """Build an aiohttp connector pinned to the approved public address."""
         resolver = None
@@ -212,12 +309,31 @@ class AdvancedImageScraper:
             resolver = _PinnedHostResolver(self.pinned_host, self.pinned_address)
         return aiohttp.TCPConnector(resolver=resolver, **options)
 
+    def _public_connector(self, **options) -> aiohttp.TCPConnector:
+        """Connector that pins the approved host and accepts public CDN hosts."""
+        pinned = {}
+        if self.pinned_host and self.pinned_address:
+            pinned[self.pinned_host] = self.pinned_address
+        return aiohttp.TCPConnector(resolver=_PublicHostResolver(pinned), **options)
+
     async def _request_is_allowed(self, url: str, *, check_robots: bool = True) -> bool:
         """Validate and consume one paced request from the hostname budget."""
         allowed, _reason = await self._url_is_allowed(url, check_robots=check_robots)
         if not allowed:
             return False
         return await self.request_budget.acquire(urlparse(url).hostname or "")
+
+    async def _download_request_is_allowed(self, url: str) -> bool:
+        if await self._request_is_allowed(url, check_robots=True):
+            return True
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").casefold().rstrip(".")
+        if self._host_in_approved_scope(host):
+            return False
+        allowed, _reason = await self._public_url_is_allowed(url)
+        if not allowed:
+            return False
+        return await self.request_budget.acquire(host)
 
     async def _set_approved_host_and_robots(self, base_url: str) -> tuple[bool, str]:
         host = (urlparse(base_url).hostname or "").casefold().rstrip(".")
@@ -248,24 +364,47 @@ class AdvancedImageScraper:
             self.pinned_address = ipv4_addresses[0]
 
         robots_url = urljoin(base_url, "/robots.txt")
-        robots_allowed, reason = await self._url_is_allowed(robots_url, check_robots=False)
-        if not robots_allowed:
-            return False, reason
         parser = urllib.robotparser.RobotFileParser()
         parser.set_url(robots_url)
         timeout = aiohttp.ClientTimeout(total=10)
+        redirects_followed = 0
         async with aiohttp.ClientSession(
-            connector=self._pinned_connector(), timeout=timeout
+            connector=self._public_connector(), timeout=timeout
         ) as session:
-            if not await self._request_is_allowed(robots_url, check_robots=False):
-                return False, "The approved host request budget was exhausted."
-            async with session.get(robots_url, allow_redirects=False) as response:
-                if response.status == 200:
-                    parser.parse((await response.text()).splitlines())
-                elif response.status in (404, 410):
-                    parser.parse(["User-agent: *", "Allow: /"])
-                else:
-                    return False, f"robots.txt could not be checked (HTTP {response.status})."
+            while True:
+                robots_allowed, reason = await self._url_is_allowed(
+                    robots_url, check_robots=False
+                )
+                if not robots_allowed:
+                    return False, reason
+                if not await self._request_is_allowed(robots_url, check_robots=False):
+                    return False, "The approved host request budget was exhausted."
+                async with session.get(robots_url, allow_redirects=False) as response:
+                    status = response.status
+                    if status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location") or response.headers.get("location")
+                        if not location:
+                            return False, "robots.txt redirected without a target URL."
+                        redirects_followed += 1
+                        if redirects_followed > 4:
+                            return False, "robots.txt redirected too many times."
+                        robots_url = urljoin(robots_url, location)
+                        continue
+                    if status == 200:
+                        parser.parse((await response.text()).splitlines())
+                    elif 400 <= status < 500 and status != 429:
+                        # RFC 9309: an unavailable robots.txt (4xx) means the
+                        # site does not publish restrictions. Many sites return
+                        # 403 from a CDN even though the site itself is public.
+                        parser.parse(["User-agent: *", "Allow: /"])
+                    elif status == 429 or 500 <= status < 600:
+                        return False, (
+                            f"robots.txt is temporarily unavailable (HTTP {status}). "
+                            "Please try again later."
+                        )
+                    else:
+                        return False, f"robots.txt could not be checked (HTTP {status})."
+                    break
         self.robots_parser = parser
         return True, ""
     
@@ -289,7 +428,7 @@ class AdvancedImageScraper:
             logger.info(f"Found {len(sitemap_pages)} pages from sitemap.xml")
             
             # Method 2: Crawl starting from homepage
-            crawled_pages = await self._crawl_pages_recursively(base_url, page, max_depth=3)
+            crawled_pages = await self._crawl_pages_recursively(base_url, page, max_depth=5)
             all_pages.update(crawled_pages)
             logger.info(f"Found {len(crawled_pages)} pages from crawling")
             
@@ -329,7 +468,7 @@ class AdvancedImageScraper:
                 '/robots.txt'  # Will parse for sitemap references
             ]
             
-            async with aiohttp.ClientSession(connector=self._pinned_connector()) as session:
+            async with aiohttp.ClientSession(connector=self._public_connector()) as session:
                 for path in sitemap_paths:
                     try:
                         sitemap_url = urljoin(base_url, path)
@@ -415,7 +554,7 @@ class AdvancedImageScraper:
         try:
             if not await self._request_is_allowed(sitemap_url):
                 return set()
-            async with aiohttp.ClientSession(connector=self._pinned_connector()) as session:
+            async with aiohttp.ClientSession(connector=self._public_connector()) as session:
                 async with session.get(sitemap_url, timeout=aiohttp.ClientTimeout(total=30), allow_redirects=False) as response:
                     if response.status == 200:
                         content = await response.text()
@@ -441,9 +580,10 @@ class AdvancedImageScraper:
         to_visit = [(base_url, 0)]  # (url, depth)
         visited = set()
         
-        domain = urlparse(base_url).netloc
+        base_host = (urlparse(base_url).hostname or "").casefold().rstrip(".")
+        visited_per_host: dict[str, int] = {}
         
-        while to_visit and len(discovered) < 1000:  # Limit total pages
+        while to_visit and len(discovered) < 2000:  # Limit total pages
             current_url, depth = to_visit.pop(0)
             
             if current_url in visited or depth > max_depth:
@@ -464,23 +604,39 @@ class AdvancedImageScraper:
                     }
                 """)
                 
-                # Filter and add internal links
+                # Filter and add internal links (same host and subdomains)
                 for link in links:
                     try:
                         parsed = urlparse(link)
-                        if parsed.netloc == domain and link not in visited:
-                            # Check if this is a direct image URL
-                            if self.is_direct_image_url(link):
-                                # Don't crawl image URLs, just add them to discovered for direct download
-                                discovered.add(link)
-                                continue
-                            
-                            # Skip certain file types and fragments
-                            if not any(link.lower().endswith(ext) for ext in ['.pdf', '.doc', '.zip', '.exe']):
-                                clean_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, '', ''))
-                                if clean_url not in visited:
-                                    to_visit.append((clean_url, depth + 1))
-                    except:
+                        if not parsed.hostname:
+                            continue
+                        link_host = parsed.hostname.casefold().rstrip(".")
+                        if not (
+                            link_host == base_host
+                            or link_host.endswith("." + base_host)
+                            or base_host.endswith("." + link_host)
+                        ):
+                            continue
+                        if link in visited:
+                            continue
+                        # Check if this is a direct image URL
+                        if self.is_direct_image_url(link):
+                            # Don't crawl image URLs, just add them to discovered for direct download
+                            discovered.add(link)
+                            continue
+                        # Skip non-page file types and fragments
+                        path_lower = parsed.path.lower()
+                        if any(path_lower.endswith(ext) for ext in [
+                            '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.zip', '.rar',
+                            '.exe', '.mp3', '.mp4', '.avi', '.mov', '.css', '.js',
+                        ]):
+                            continue
+                        clean_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, '', ''))
+                        visited_per_host[link_host] = visited_per_host.get(link_host, 0)
+                        if clean_url not in visited and visited_per_host[link_host] < 2000:
+                            visited_per_host[link_host] += 1
+                            to_visit.append((clean_url, depth + 1))
+                    except Exception:
                         continue
                         
             except Exception as e:
@@ -805,6 +961,22 @@ class AdvancedImageScraper:
                             });
                         }
                     });
+
+                    // Method 4: Direct links to full-size image files
+                    document.querySelectorAll('a[href]').forEach(link => {
+                        try {
+                            const href = link.href;
+                            if (href && /\\.(jpe?g|png|webp|gif|bmp|tiff?)(\\?.*)?$/i.test(href)) {
+                                images.push({
+                                    url: href,
+                                    width: 0,
+                                    height: 0,
+                                    quality: getQualityScore(href, 0, 0, 'link-image') + 40,
+                                    source: 'link-image'
+                                });
+                            }
+                        } catch (e) {}
+                    });
                     
                     return images;
                 }
@@ -1075,7 +1247,13 @@ class AdvancedImageScraper:
                 return False
             
             path_lower = parsed.path.lower()
-            return any(path_lower.endswith(ext) for ext in SUPPORTED_IMAGE_FORMATS)
+            if any(path_lower.endswith(ext) for ext in SUPPORTED_IMAGE_FORMATS):
+                return True
+            # Many galleries/CDNs serve images without a file extension
+            # (e.g. /image/123?format=jpg or signed URLs). The download step
+            # validates the actual content, so allow extensionless paths.
+            last_segment = path_lower.rsplit("/", 1)[-1]
+            return "." not in last_segment
             
         except Exception:
             return False
@@ -1090,141 +1268,177 @@ class AdvancedImageScraper:
         authorization_confirmed: bool = False,
     ) -> bool:
         """
-        Download a single image with exact original quality preservation
-        
-        Args:
-            session: aiohttp session
-            url: Image URL
-            output_dir: Output directory
-            
-        Returns:
-            True if successful, False otherwise
+        Download a single image with exact original quality preservation.
+
+        Redirects are followed manually after validating each target (robots
+        and public-address checks stay active), and URLs without a file
+        extension get an extension from the response Content-Type.
         """
+        source_url = url
+        if not authorization_confirmed:
+            logger.warning("Refused web image download without authorization confirmation")
+            return False
         try:
-            if not authorization_confirmed:
-                logger.warning("Refused web image download without authorization confirmation")
-                return False
-            if not await self._request_is_allowed(url):
-                return False
-            # Create filename from URL
-            parsed = urlparse(url)
-            filename = Path(parsed.path).name
-            if not filename or '.' not in filename:
-                # Extract extension from content-type if possible
-                filename = f"image_{hashlib.md5(url.encode()).hexdigest()[:8]}.jpg"
-            
-            output_path = output_dir / filename
-            
-            # Skip if file already exists (basic check)
-            if output_path.exists():
-                return False
-            
-            # Download image with proper headers to ensure original quality
+            parsed = urlparse(source_url)
+            raw_name = Path(parsed.path).name
+            if not raw_name:
+                raw_name = f"image_{hashlib.md5(source_url.encode()).hexdigest()[:8]}"
+            extension = Path(raw_name).suffix.lower()
+            stem = raw_name[: -len(extension)] if extension else raw_name
+            if not stem:
+                stem = f"image_{hashlib.md5(source_url.encode()).hexdigest()[:8]}"
+
+            content_type_extensions = {
+                "image/jpeg": ".jpg",
+                "image/jpg": ".jpg",
+                "image/png": ".png",
+                "image/webp": ".webp",
+                "image/gif": ".gif",
+                "image/bmp": ".bmp",
+                "image/tiff": ".tiff",
+            }
             headers = {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-                'Accept-Encoding': 'gzip, deflate, br',  # Allow compression but preserve image quality
+                'Accept-Encoding': 'gzip, deflate, br',
                 'Accept-Language': 'en-US,en;q=0.9',
                 'Connection': 'keep-alive',
-                'Referer': url  # Some sites require referer
+                'Referer': source_url,
             }
-            
-            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=30), allow_redirects=False) as response:
-                if response.status in (429, 500, 502, 503, 504) and _attempt < 2:
-                    retry_after = response.headers.get("Retry-After", "")
-                    response.release()
-                    try:
-                        delay = min(5.0, max(0.5, float(retry_after)))
-                    except ValueError:
-                        delay = 0.5 * (2 ** _attempt)
-                    await asyncio.sleep(delay)
-                    return await self.download_image(
-                        session,
-                        url,
-                        output_dir,
-                        _attempt + 1,
-                        authorization_confirmed=authorization_confirmed,
-                    )
-                if response.status == 200:
-                    # Get the raw content WITHOUT any modifications
-                    content = await response.read()
-                    
-                    # Validate minimum content size (avoid tiny images or errors)
-                    if len(content) < 1024:  # Less than 1KB is probably not a real image
-                        logger.debug(f"Image too small ({len(content)} bytes): {url}")
+
+            current_url = source_url
+            redirects = 0
+            while True:
+                if not await self._download_request_is_allowed(current_url):
+                    return False
+                async with session.get(
+                    current_url,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=30),
+                    allow_redirects=False,
+                ) as response:
+                    status = response.status
+                    if status in (301, 302, 303, 307, 308):
+                        location = response.headers.get("Location") or response.headers.get("location")
+                        redirects += 1
+                        if not location or redirects > 5:
+                            logger.debug(f"Too many or invalid redirects for {current_url}")
+                            return False
+                        next_url = urljoin(current_url, location)
+                        if not next_url.startswith(("http://", "https://")):
+                            return False
+                        current_url = next_url
+                        continue
+
+                    if status in (408, 429, 500, 502, 503, 504) and _attempt < 2:
+                        retry_after = response.headers.get("Retry-After", "")
+                        response.release()
+                        try:
+                            delay = min(5.0, max(0.5, float(retry_after)))
+                        except (TypeError, ValueError):
+                            delay = 0.5 * (2 ** _attempt)
+                        await asyncio.sleep(delay)
+                        return await self.download_image(
+                            session,
+                            source_url,
+                            output_dir,
+                            _attempt + 1,
+                            authorization_confirmed=authorization_confirmed,
+                        )
+
+                    if status != 200:
+                        logger.debug(f"HTTP {status} for {current_url}")
                         return False
-                    
-                    # Session-based duplicate detection (for current session)
+
+                    content = await response.read()
+                    if len(content) < 256:
+                        logger.debug(f"Image too small ({len(content)} bytes): {current_url}")
+                        return False
+
+                    content_type = (
+                        (response.headers.get("Content-Type") or "")
+                        .split(";")[0]
+                        .strip()
+                        .lower()
+                    )
+                    if content_type.startswith("text/") or content_type in (
+                        "application/json", "application/xml", "application/javascript",
+                    ):
+                        logger.debug(f"Not an image ({content_type}): {current_url}")
+                        return False
+
+                    if extension in SUPPORTED_IMAGE_FORMATS:
+                        filename = raw_name
+                    else:
+                        guessed_extension = content_type_extensions.get(content_type, ".jpg")
+                        filename = f"{stem}{guessed_extension}"
+
+                    output_path = output_dir / filename
+                    if output_path.exists():
+                        same_source = False
+                        try:
+                            previous = read_image_provenance(output_path)
+                            same_source = previous.get("source_url") in (source_url, current_url)
+                        except Exception:
+                            same_source = False
+                        if same_source:
+                            return False
+                        short_hash = hashlib.md5(source_url.encode()).hexdigest()[:8]
+                        output_path = output_dir / (
+                            f"{Path(filename).stem}_{short_hash}{Path(filename).suffix}"
+                        )
+                        if output_path.exists():
+                            return False
+
                     content_hash = hashlib.md5(content).hexdigest()
                     if content_hash in self.downloaded_hashes:
-                        output_path.unlink(missing_ok=True)
                         self.session_stats["duplicates_skipped"] += 1
                         return False
-                    
-                    # Write content DIRECTLY to file without any processing
-                    # This preserves the EXACT original quality and format
+
                     try:
                         async with aiofiles.open(output_path, 'wb') as f:
                             await f.write(content)
-                        
-                        # Verify the file was written correctly
                         if not output_path.exists() or output_path.stat().st_size != len(content):
-                            logger.error(f"File write verification failed for {url}")
+                            logger.error(f"File write verification failed for {current_url}")
                             return False
-                        
-                        # Quick validation that it's a valid image file (without loading/processing)
                         if not self._quick_image_validation(output_path):
-                            logger.debug(f"Image validation failed: {url}")
-                            output_path.unlink()  # Remove invalid file
+                            logger.debug(f"Image validation failed: {current_url}")
+                            output_path.unlink(missing_ok=True)
                             return False
-
-                        # Persist source and authorization provenance before
-                        # the image becomes part of the managed collection.
                         try:
                             write_image_provenance(
                                 output_path,
-                                source_url=url,
+                                source_url=source_url,
                                 authorization_confirmed=authorization_confirmed,
                             )
                         except OSError as provenance_error:
                             logger.error(
                                 "Could not record image provenance for %s: %s",
-                                url,
+                                current_url,
                                 provenance_error,
                             )
                             output_path.unlink(missing_ok=True)
                             return False
-                        
-                        # Check for duplicates using file-based detection AFTER saving
                         if duplicate_detector.is_duplicate(output_path):
-                            output_path.unlink()  # Remove duplicate
+                            output_path.unlink(missing_ok=True)
                             provenance_path(output_path).unlink(missing_ok=True)
                             self.session_stats["duplicates_skipped"] += 1
                             return False
-                        
-                        # Add to duplicate detector database
                         duplicate_detector.add_file_hash(output_path)
                         self.downloaded_hashes.add(content_hash)
                         self.session_stats["images_downloaded"] += 1
-                        
-                        logger.debug(f"Successfully downloaded: {filename} ({len(content)} bytes)")
+                        logger.debug(f"Successfully downloaded: {output_path.name} ({len(content)} bytes)")
                         return True
-                        
                     except Exception as write_error:
                         logger.error(f"Error writing file {output_path}: {write_error}")
-                        if output_path.exists():
-                            output_path.unlink()
+                        output_path.unlink(missing_ok=True)
                         return False
-                
-                else:
-                    logger.debug(f"HTTP {response.status} for {url}")
-                    return False
-                
+
         except Exception as e:
             logger.error(f"Error downloading image {url}: {e}")
             self.session_stats["errors"] += 1
             return False
-    
+
     def _quick_image_validation(self, file_path: Path) -> bool:
         """
         Quick validation that a file is likely a valid image without loading it
@@ -1305,7 +1519,15 @@ class AdvancedImageScraper:
             safe, reason = await self._set_approved_host_and_robots(url)
             if not safe:
                 return {"success": False, "url": url, "error": reason, "images_downloaded": 0}
-            max_images = max(1, min(int(max_images or MAX_IMAGES_PER_SITE), 500))
+            if max_images is None:
+                max_images = MAX_IMAGES_PER_SITE
+            try:
+                max_images = int(max_images)
+            except (TypeError, ValueError):
+                max_images = MAX_IMAGES_PER_SITE
+            if max_images < 0:
+                max_images = 0
+            # max_images == 0 means "download all discovered images".
 
             # Create output directory
             domain = urlparse(url).netloc.replace('.', '_')
@@ -1313,6 +1535,37 @@ class AdvancedImageScraper:
             output_dir.mkdir(parents=True, exist_ok=True)
             
             logger.info(f"Starting comprehensive scraping of {url}")
+
+            # Direct image URL: no browser/page discovery needed.
+            if self.is_direct_image_url(url):
+                connector = self._public_connector(limit=1, limit_per_host=1)
+                timeout = aiohttp.ClientTimeout(total=120)
+                async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
+                    downloaded = await self.download_image(
+                        session,
+                        url,
+                        output_dir,
+                        authorization_confirmed=authorization_confirmed,
+                    )
+                self.session_stats["images_found"] = 1
+                result = {
+                    "success": True,
+                    "url": url,
+                    "output_directory": str(output_dir),
+                    "pages_discovered": 1,
+                    "pages_crawled": 0,
+                    "images_found": 1,
+                    "images_selected": 1,
+                    "images_downloaded": 1 if downloaded else 0,
+                    "stats": self.session_stats.copy(),
+                }
+                if not downloaded and not self.session_stats["duplicates_skipped"]:
+                    result["success"] = False
+                    result["error"] = (
+                        "The image could not be downloaded. Check that the URL is "
+                        "public, allowed by robots.txt and points to a supported image."
+                    )
+                return result
             
             # Setup browser
             browser, page = await self.setup_browser()
@@ -1331,16 +1584,31 @@ class AdvancedImageScraper:
                 logger.info("Phase 3: Extracting images from all pages...")
                 all_image_urls = set(directory_images)
                 
-                # Limit pages to crawl to prevent excessive scraping
-                pages_to_crawl = [
-                    page_url for page_url in list(all_pages)[:50]
-                    if (await self._url_is_allowed(page_url))[0]
-                ]
+                # Crawl every discovered page (bounded by the request budget).
+                ordered_pages = sorted(
+                    all_pages,
+                    key=lambda item: (
+                        0 if item.rstrip("/") == url.rstrip("/") else 1,
+                        item,
+                    ),
+                )
+                pages_to_crawl = []
+                for page_url in ordered_pages:
+                    if (await self._url_is_allowed(page_url))[0]:
+                        pages_to_crawl.append(page_url)
                 
                 for i, page_url in enumerate(pages_to_crawl):
                     try:
                         if page_url in self.visited_pages:
                             continue
+
+                        page_host = urlparse(page_url).hostname or ""
+                        if self.request_budget.remaining(page_host) <= 0:
+                            logger.warning(
+                                "Request budget exhausted; stopping page crawl at %s", page_url
+                            )
+                            self.session_stats["budget_exhausted"] = 1
+                            break
                             
                         # Check if this is a direct image URL
                         if self.is_direct_image_url(page_url):
@@ -1361,33 +1629,37 @@ class AdvancedImageScraper:
                         self.visited_pages.add(page_url)
                         self.session_stats["pages_visited"] += 1
                         
-                        # Small delay between pages
-                        await asyncio.sleep(1)
+                        # Small delay between pages (guard also paces requests)
+                        await asyncio.sleep(0.2)
                         
                     except Exception as e:
                         logger.error(f"Error crawling page {page_url}: {e}")
                         self.session_stats["errors"] += 1
                         continue
                 
-                # Convert to list and update stats
-                image_urls = [
-                    image_url for image_url in all_image_urls
-                    if (await self._url_is_allowed(image_url))[0]
-                ]
-                self.session_stats["images_found"] = len(image_urls)
+                # Convert to list and update stats. Same-site URLs must obey
+                # robots.txt; CDN/external image hosts are checked as public.
+                image_urls = []
+                for image_url in sorted(all_image_urls):
+                    allowed, _reason = await self._image_download_url_is_allowed(image_url)
+                    if allowed:
+                        image_urls.append(image_url)
+                total_found = len(image_urls)
+                self.session_stats["images_found"] = total_found
                 
-                logger.info(f"Total unique images discovered: {len(image_urls)}")
+                logger.info(f"Total unique images discovered: {total_found}")
                 
-                # Phase 4: Apply image limit if specified
-                if len(image_urls) > max_images:
+                # Phase 4: Apply image limit only when a limit is configured
+                # (0 = download all discovered images).
+                if max_images > 0 and total_found > max_images:
                     image_urls = image_urls[:max_images]
-                    logger.info(f"Limiting to {max_images} images from {len(image_urls)} found")
+                    logger.info(f"Limiting to {max_images} images from {total_found} found")
                 else:
-                    logger.info(f"Downloading all {len(image_urls)} images found")
+                    logger.info(f"Downloading all {total_found} images found")
                 
                 # Phase 5: Download all discovered images with duplicate detection
                 logger.info("Phase 5: Downloading images...")
-                connector = self._pinned_connector(limit=2, limit_per_host=2)
+                connector = self._public_connector(limit=2, limit_per_host=2)
                 timeout = aiohttp.ClientTimeout(total=300)
                 
                 async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
@@ -1426,7 +1698,8 @@ class AdvancedImageScraper:
                     "output_directory": str(output_dir),
                     "pages_discovered": len(all_pages),
                     "pages_crawled": len(self.visited_pages),
-                    "images_found": len(image_urls),
+                    "images_found": total_found,
+                    "images_selected": len(image_urls),
                     "images_downloaded": successful_downloads,
                     "stats": self.session_stats.copy()
                 }
@@ -1461,7 +1734,15 @@ class AdvancedImageScraper:
             List of scraping results
         """
         results = []
-        max_images_per_site = max(1, min(int(max_images_per_site), 500))
+        if max_images_per_site is None:
+            max_images_per_site = MAX_IMAGES_PER_SITE
+        try:
+            max_images_per_site = int(max_images_per_site)
+        except (TypeError, ValueError):
+            max_images_per_site = MAX_IMAGES_PER_SITE
+        if max_images_per_site < 0:
+            max_images_per_site = 0
+        # 0 = no image-count limit for each host (request budget still applies).
         if not authorization_confirmed:
             return [
                 {
@@ -1484,27 +1765,33 @@ class AdvancedImageScraper:
                 "images_found": 0,
                 "images_downloaded": 0,
                 "duplicates_skipped": 0,
+                "budget_exhausted": 0,
                 "errors": 0
             }
             
             host = (urlparse(url).hostname or "").casefold().rstrip(".")
-            remaining = max(0, int(max_images_per_site) - host_image_counts.get(host, 0))
-            if remaining == 0:
-                results.append({
-                    "success": False,
-                    "url": url,
-                    "error": "The approved per-host image budget was exhausted.",
-                    "images_downloaded": 0,
-                    "images_found": 0,
-                })
-                continue
+            if max_images_per_site > 0:
+                remaining = max(0, int(max_images_per_site) - host_image_counts.get(host, 0))
+                if remaining == 0:
+                    results.append({
+                        "success": False,
+                        "url": url,
+                        "error": "The approved per-host image budget was exhausted.",
+                        "images_downloaded": 0,
+                        "images_found": 0,
+                    })
+                    continue
+            else:
+                remaining = 0
             result = await self.scrape_website(
                 url,
                 remaining,
                 _reset_budget=False,
                 authorization_confirmed=authorization_confirmed,
             )
-            host_image_counts[host] = host_image_counts.get(host, 0) + int(result.get("images_found", 0))
+            host_image_counts[host] = host_image_counts.get(host, 0) + int(
+                result.get("images_downloaded", 0)
+            )
             results.append(result)
             
             # Add delay between sites
@@ -1671,7 +1958,7 @@ class AdvancedImageScraper:
         try:
             # Check robots.txt for additional sitemaps
             robots_url = urljoin(base_url, "/robots.txt")
-            async with aiohttp.ClientSession(connector=self._pinned_connector()) as session:
+            async with aiohttp.ClientSession(connector=self._public_connector()) as session:
                 try:
                     if not await self._request_is_allowed(robots_url, check_robots=False):
                         return discovered
@@ -1742,7 +2029,7 @@ class AdvancedImageScraper:
             return 0
             
         successful_downloads = 0
-        connector = self._pinned_connector(limit=15)
+        connector = self._public_connector(limit=15)
         timeout = aiohttp.ClientTimeout(total=300)
         
         async with aiohttp.ClientSession(connector=connector, timeout=timeout) as session:
