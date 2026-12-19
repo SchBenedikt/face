@@ -52,7 +52,7 @@ class RefinementJob:
         self.key = _store_key(store)
         self.limit = limit
         self._runner = runner
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.state = "starting"
@@ -105,13 +105,15 @@ class RefinementJob:
                 self.remaining_unscored = int(result.get("remaining_unscored", 0))
                 self.state = "cancelled" if result.get("cancelled") else "done"
                 self.finished_at = time.monotonic()
+                # Write the terminal snapshot while holding the lock so readers
+                # cannot see "done" before the status file exists.
+                self._persist()
         except Exception as exc:  # noqa: BLE001 - report failure in job status
             with self._lock:
                 self.state = "failed"
                 self.error = f"{type(exc).__name__}: {exc}"
                 self.finished_at = time.monotonic()
-        finally:
-            self._persist()
+                self._persist()
 
     def _persist(self) -> None:
         path = _status_path(self.store)

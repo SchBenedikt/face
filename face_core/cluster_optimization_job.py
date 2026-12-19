@@ -107,7 +107,7 @@ class ClusterOptimizationJob:
         self.reevaluate_unassigned = bool(reevaluate_unassigned)
         self.resume = bool(resume)
         self._runner = runner
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._cancel = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.state = "starting"
@@ -200,13 +200,15 @@ class ClusterOptimizationJob:
                 self.checkpoint["summary"] = self.summary
                 self.checkpoint["updated_at"] = datetime.now().isoformat()
                 save_checkpoint(self.store, self.checkpoint)
+                # Write the terminal snapshot while holding the lock so readers
+                # cannot see a finished state before the status file exists.
+                self._persist_status()
         except Exception as exc:  # noqa: BLE001 - report failure in job status
             with self._lock:
                 self.state = "failed"
                 self.error = f"{type(exc).__name__}: {exc}"
                 self.finished_at = time.monotonic()
-        finally:
-            self._persist_status()
+                self._persist_status()
 
     def _persist_status(self) -> None:
         path = _path(self.store, JOB_STATUS_FILENAME)
