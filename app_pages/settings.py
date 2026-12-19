@@ -8,7 +8,19 @@ import streamlit as st
 
 from face_core.config import DATA_DIR, IMAGES_DIR, SCRAPED_DIR
 from face_core.duplicate_detector import duplicate_detector
+from face_core.identity_feedback import FEEDBACK_FILENAME
+from face_core.model_integrity import (
+    manifest_path as model_weights_manifest_path,
+    record_weights_manifest,
+    verify_weights_manifest,
+    weights_directory,
+)
+from face_core.model_registry import get_model_spec, supported_model_names
 from face_core.privacy_data import delete_local_biometric_data
+from face_core.quality_backfill import backfill_quality_metadata
+from face_core.recognition_policy import DEFAULT_PROFILE, get_policy, profile_choices
+from face_core.cluster_optimization_job import cluster_optimization_jobs, load_checkpoint
+from face_core.refinement_job import refinement_jobs
 from face_core.settings_store import (
     active_embedding_model,
     active_embedding_pipeline_version,
@@ -19,7 +31,7 @@ from face_core.settings_store import (
 from face_core.utils import get_image_files
 
 
-def render_settings_page(import_errors, show_embedding_pipeline_status, create_pipeline_change_backup, invalidate_persons_cache, invalidate_gallery_cache):
+def render_settings_page(import_errors, show_embedding_pipeline_status, create_pipeline_change_backup, invalidate_persons_cache, invalidate_gallery_cache, authenticated_actor=lambda: "local-user"):
     """Settings and configuration page"""
 
     st.header("Settings", icon=":material/settings:")
@@ -73,11 +85,322 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         if model_check:
             (st.success if model_check[0] else st.error)(model_check[1])
 
+        st.caption(
+            "Local weight checksums record SHA-256 hashes of downloaded model files and "
+            "detect later changes. This is a local baseline, not an upstream signature. "
+            f"Checked folder: `{weights_directory()}`"
+        )
+        if st.button(
+            "Record or verify local model weight checksums",
+            key="check_model_weights",
+        ):
+            try:
+                if model_weights_manifest_path().is_file():
+                    st.session_state.model_weight_check = verify_weights_manifest()
+                else:
+                    st.session_state.model_weight_check = record_weights_manifest()
+            except Exception as exc:  # noqa: BLE001 - show actionable diagnostic
+                st.session_state.model_weight_check = {
+                    "status": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+        weight_check = st.session_state.get("model_weight_check")
+        if weight_check:
+            status = weight_check.get("status")
+            if status == "recorded":
+                st.success(
+                    f"Recorded hashes for {weight_check.get('file_count', 0)} model weight "
+                    f"file(s): {weight_check.get('manifest_path')}"
+                )
+            elif status == "ok":
+                st.success(
+                    f"Model weight files match the local baseline "
+                    f"({weight_check.get('current_files', 0)} file(s))."
+                )
+            elif status == "changed":
+                st.warning(
+                    f"Model weight files differ from the local baseline: "
+                    f"{len(weight_check.get('changed', []))} changed, "
+                    f"{len(weight_check.get('missing', []))} missing, "
+                    f"{len(weight_check.get('new', []))} new."
+                )
+                for key in ("changed", "missing", "new"):
+                    names = weight_check.get(key) or []
+                    if names:
+                        st.caption(f"**{key.title()}:** " + ", ".join(str(name) for name in names))
+            elif status == "no_manifest":
+                st.info("No local weight baseline is recorded yet. Click the button again after recording.")
+            else:
+                st.error(
+                    f"Could not verify model weights: {weight_check.get('error') or status}"
+                )
+
     flash = st.session_state.pop("settings_flash", None)
     if flash:
         st.success(flash)
 
     current_settings = load_settings()
+
+    with st.expander("Recognition model profile and face-quality diagnostics", expanded=False):
+        active_name = active_embedding_model()
+        try:
+            spec = get_model_spec(active_name)
+        except ValueError:
+            spec = None
+        if spec is not None:
+            st.markdown(f"**Active model:** {spec.display_name} (`{spec.model_id}`)")
+            st.caption(
+                f"Version: {spec.version} · Dimensions: {spec.embedding_dimension} · "
+                f"Input: {spec.input_size[0]}x{spec.input_size[1]} · "
+                f"Normalization: {spec.normalization} · Alignment: {spec.alignment}"
+            )
+            st.caption(
+                f"Starting thresholds: search {spec.similarity_threshold:.2f}, "
+                f"grouping {spec.grouping_threshold:.2f}. Scores are ranking signals, "
+                "not identity probabilities."
+            )
+            if spec.notes:
+                st.caption(spec.notes)
+            st.caption(f"License: {spec.license}")
+            st.caption(f"Source: {spec.source}")
+        st.caption(
+            "Registered models: " + ", ".join(supported_model_names())
+            + ". Models not in this list were not evaluated here."
+        )
+        if st.button("Analyze stored face quality", key="analyze_face_quality"):
+            st.session_state.face_quality_summary = (
+                store.get_quality_summary() if store is not None else {"error": "Vector database is not available."}
+            )
+        if store is not None:
+            st.caption(
+                "Older index rows have no quality score. A backfill reads the source "
+                "images and stored face boxes without re-embedding faces. Run it in "
+                "batches of 500 faces; each run resumes where the last one stopped."
+            )
+            if st.button("Backfill quality for up to 500 old faces", key="backfill_quality_batch"):
+                with st.spinner("Reading source images and computing quality hints…"):
+                    outcome = backfill_quality_metadata(store, limit=500)
+                    st.session_state.face_quality_summary = store.get_quality_summary()
+                st.session_state.face_quality_backfill = outcome
+        backfill_result = st.session_state.get("face_quality_backfill")
+        if backfill_result:
+            st.info(
+                f"Quality backfill updated {backfill_result.get('updated_faces', 0)} of "
+                f"{backfill_result.get('processed_faces', 0)} processed face(s). "
+                f"Remaining unscored: {backfill_result.get('remaining_unscored', 0)}. "
+                f"Skipped missing images: {backfill_result.get('skipped_missing_image', 0)}."
+            )
+        if store is not None:
+            job_status = refinement_jobs.status(store)
+            job_running = bool(job_status and job_status.get("state") in {"starting", "running", "cancelling"})
+            job_col_start, job_col_cancel, job_col_refresh = st.columns(3)
+            if job_col_start.button(
+                "Start background refinement",
+                key="start_background_refinement",
+                disabled=job_running,
+                help="Processes all unscored faces in the background. You can keep using the app; a new run resumes after a stop.",
+            ):
+                refinement_jobs.start(store)
+                st.rerun()
+            if job_col_cancel.button(
+                "Cancel background job",
+                key="cancel_background_refinement",
+                disabled=not job_running,
+            ):
+                refinement_jobs.cancel(store)
+                st.rerun()
+            if job_col_refresh.button(
+                "Refresh job status", key="refresh_background_refinement"
+            ):
+                st.rerun()
+            if job_status:
+                state = str(job_status.get("state", "unknown"))
+                st.progress(float(job_status.get("progress", 0.0)), text=f"Background refinement: {state}")
+                eta = job_status.get("eta_seconds")
+                eta_text = f"{float(eta):.1f} s" if isinstance(eta, (int, float)) else "n/a"
+                st.caption(
+                    f"Processed {job_status.get('processed', 0)} of {job_status.get('total', 0)} · "
+                    f"Updated {job_status.get('updated', 0)} · "
+                    f"Remaining unscored {job_status.get('remaining_unscored', 0)} · "
+                    f"Speed {job_status.get('faces_per_second', 0)} faces/s · ETA {eta_text}"
+                )
+                if job_status.get("error"):
+                    st.error(f"Background refinement failed: {job_status['error']}")
+                elif not job_running:
+                    st.caption(
+                        "The job is finished or stopped. Starting again skips faces that already have "
+                        "quality metadata, so it resumes safely."
+                    )
+        quality = st.session_state.get("face_quality_summary")
+        if quality:
+            if quality.get("error"):
+                st.error(f"Could not analyze face quality: {quality['error']}")
+            else:
+                scored = int(quality.get("scored_faces", 0))
+                average = quality.get("average_quality")
+                st.write(
+                    f"**Scored faces:** {scored} of {quality.get('total_faces', 0)} · "
+                    f"**Unscored (old index):** {quality.get('unscored_faces', 0)} · "
+                    f"**Low quality (<35%):** {quality.get('low_quality_faces', 0)}"
+                )
+                if average is not None:
+                    st.write(f"**Average quality score:** {float(average):.0%}")
+                flag_counts = quality.get("flag_counts") or {}
+                if flag_counts:
+                    st.caption(
+                        "Flags: " + ", ".join(
+                            f"{name} {count}"
+                            for name, count in sorted(flag_counts.items())
+                        )
+                    )
+                st.caption(
+                    "Quality is a reliability hint for review and reference selection, "
+                    "not a measure of identity confidence. Old rows are not discarded."
+                )
+        if store is not None:
+            if st.button("Compute refinement report", key="compute_refinement_report"):
+                with st.spinner("Collecting identity refinement hints…"):
+                    st.session_state.refinement_report = store.get_refinement_report()
+            report = st.session_state.get("refinement_report")
+            if report:
+                if report.get("error"):
+                    st.error(f"Could not compute refinement report: {report['error']}")
+                else:
+                    st.write(
+                        f"**Refinement hints:** {report.get('unnamed_faces', 0)} unnamed face(s) · "
+                        f"{report.get('merge_proposals', 0)} group merge proposal(s) · "
+                        f"{report.get('split_proposals', 0)} split proposal(s) · "
+                        f"{report.get('duplicate_people', 0)} duplicate named person(s) · "
+                        f"{report.get('unscored_quality_faces', 0)} unscored quality face(s) · "
+                        f"{report.get('low_quality_faces', 0)} low-quality face(s)"
+                    )
+                    st.caption(
+                        "These are review hints only. Confirm merges and splits in Review groups "
+                        "or People; nothing is changed automatically."
+                    )
+
+    with st.expander("Continuous cluster optimization", expanded=False):
+        st.caption(
+            "Checks duplicate person groups, fragmented identities, outliers and previously "
+            "unassigned faces with indexed candidate searches and multi-prototype consistency. "
+            "Only high-confidence duplicate merges of groups without manually confirmed faces "
+            "can be applied automatically. Every automatic action is checkpointed and reversible."
+        )
+        if store is None:
+            st.info("Vector database is not available.")
+        else:
+            opt_status = cluster_optimization_jobs.status(store)
+            opt_running = bool(
+                opt_status and opt_status.get("state") in {"starting", "running", "cancelling"}
+            )
+            opt_default_auto = current_settings.get("cluster_optimization") == "auto"
+            opt_apply_auto = st.checkbox(
+                "Apply validated high-confidence duplicate merges",
+                value=opt_default_auto,
+                key="cluster_opt_apply_auto",
+                help="Manual identities stay protected and are never merged automatically.",
+            )
+            opt_apply_unassigned = st.checkbox(
+                "Also apply high-confidence unassigned matches",
+                value=False,
+                key="cluster_opt_apply_unassigned",
+                help="Uses the opt-in incremental assignment policy; ambiguous faces stay unassigned.",
+            )
+            opt_col1, opt_col2, opt_col3, opt_col4 = st.columns(4)
+            if opt_col1.button(
+                "Start background optimization",
+                key="start_cluster_optimization",
+                disabled=opt_running,
+            ):
+                cluster_optimization_jobs.start(
+                    store,
+                    apply_auto=opt_apply_auto,
+                    apply_unassigned=opt_apply_unassigned,
+                )
+                st.rerun()
+            if opt_col2.button(
+                "Run optimization now",
+                key="run_cluster_optimization_now",
+                disabled=opt_running,
+                help="Runs synchronously and stores the result in this session.",
+            ):
+                with st.spinner("Optimizing cluster proposals…"):
+                    st.session_state.cluster_optimization_result = store.optimize_clusters(
+                        apply_auto=opt_apply_auto,
+                        apply_unassigned=opt_apply_unassigned,
+                    )
+                st.rerun()
+            if opt_col3.button(
+                "Cancel optimization",
+                key="cancel_cluster_optimization",
+                disabled=not opt_running,
+            ):
+                cluster_optimization_jobs.cancel(store)
+                st.rerun()
+            if opt_col4.button("Refresh optimization status", key="refresh_cluster_optimization"):
+                st.rerun()
+            if opt_status:
+                st.progress(
+                    float(opt_status.get("progress", 0.0)),
+                    text=f"Cluster optimization: {opt_status.get('state', 'unknown')}",
+                )
+                st.caption(
+                    f"Applied actions: {opt_status.get('actions_applied', 0)} · "
+                    f"Summary: {opt_status.get('summary') or {}}"
+                )
+                if opt_status.get("error"):
+                    st.error(f"Cluster optimization failed: {opt_status['error']}")
+            manual_result = st.session_state.get("cluster_optimization_result")
+            if manual_result:
+                if manual_result.get("error"):
+                    st.error(f"Cluster optimization failed: {manual_result['error']}")
+                else:
+                    manual_summary = manual_result.get("summary") or {}
+                    st.write(
+                        f"**Last manual run:** {manual_summary.get('profiles', 0)} profile(s) · "
+                        f"{manual_summary.get('merge_proposals', 0)} merge proposal(s) · "
+                        f"{manual_summary.get('auto_merges_applied', 0)} auto merge(s) applied · "
+                        f"{manual_summary.get('split_proposals', 0)} split proposal(s) · "
+                        f"{manual_summary.get('unassigned_suggestions', 0)} unassigned suggestion(s)"
+                    )
+                    st.caption(
+                        "Review duplicate and split proposals in People and Review groups; "
+                        "nothing else is changed automatically."
+                    )
+            checkpoint = load_checkpoint(store)
+            checkpoint_actions = checkpoint.get("actions") or []
+            if checkpoint_actions:
+                st.caption(
+                    f"Checkpoint contains {len(checkpoint_actions)} reversible automatic action(s)."
+                )
+                if st.session_state.get("confirm_cluster_rollback"):
+                    st.warning(
+                        "Undo the automatic changes from the last optimization checkpoint? "
+                        "Faces changed afterwards are skipped."
+                    )
+                    roll_col1, roll_col2 = st.columns(2)
+                    if roll_col1.button("Confirm rollback", key="confirm_cluster_rollback_yes"):
+                        outcome = cluster_optimization_jobs.rollback_last(
+                            store, actor=authenticated_actor()
+                        )
+                        st.session_state.pop("confirm_cluster_rollback", None)
+                        invalidate_persons_cache()
+                        invalidate_gallery_cache()
+                        st.session_state.person_groups_cache = None
+                        if outcome.get("success"):
+                            st.success(
+                                f"Rolled back {outcome.get('undone', 0)} change(s); "
+                                f"{outcome.get('skipped', 0)} skipped."
+                            )
+                        else:
+                            st.error(f"Rollback failed: {outcome.get('errors')}")
+                        st.rerun()
+                    if roll_col2.button("Cancel", key="confirm_cluster_rollback_no"):
+                        st.session_state.pop("confirm_cluster_rollback", None)
+                        st.rerun()
+                elif st.button("Rollback last optimization", key="rollback_cluster_optimization"):
+                    st.session_state["confirm_cluster_rollback"] = True
+                    st.rerun()
 
     with st.expander("Embedding model change backup", expanded=False):
         st.caption(
@@ -156,6 +479,17 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             f"Currently saved: {float(current_settings['similarity_threshold']):.2f} "
             f"({float(current_settings['similarity_threshold']) * 100:.0f}%)"
         )
+        profile_options = list(profile_choices())
+        current_profile = current_settings.get("recognition_profile", DEFAULT_PROFILE)
+        recognition_profile = st.selectbox(
+            "Recognition profile",
+            options=profile_options,
+            index=profile_options.index(current_profile) if current_profile in profile_options else 0,
+            format_func=lambda value: get_policy(value).display_name,
+            key="settings_recognition_profile",
+            help="Profiles adjust grouping thresholds and margins. They never switch the model silently. Maximum Accuracy uses the validated primary model with conservative settings, not an unvalidated ensemble.",
+        )
+        st.caption(get_policy(recognition_profile).description)
         with st.expander("Advanced settings", expanded=False):
             st.caption("Adjust processing limits and the optional fallback detector.")
             max_results = st.number_input(
@@ -180,6 +514,65 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                 index=1 if current_settings["detection_model"] == "cnn" else 0,
                 help="HOG is faster; CNN may detect more faces. This applies only when face_recognition is installed.",
             )
+            detector_backend = st.selectbox(
+                "Primary DeepFace face detector",
+                options=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"],
+                index=["auto", "retinaface", "mtcnn", "opencv", "yunet", "centerface", "ssd"].index(current_settings.get("detector_backend", "auto")),
+                help=(
+                    "Auto tries RetinaFace, MTCNN and OpenCV in order. A fixed detector "
+                    "changes the pipeline identity and requires reindexing. SCRFD is not "
+                    "part of the installed DeepFace runtime."
+                ),
+            )
+            tiled_options = ["auto", "off", "always"]
+            tiled_detection = st.selectbox(
+                "Small-face tiled detection",
+                options=tiled_options,
+                index=tiled_options.index(current_settings.get("tiled_detection", "auto")),
+                help=(
+                    "Auto retries large images with overlapping tiles when the full-frame "
+                    "pass finds no face. Always also adds tiled results to normal detections; "
+                    "off disables the retry. Tiling changes the pipeline identity."
+                ),
+            )
+            incremental_options = ["off", "auto"]
+            incremental_assignment = st.selectbox(
+                "Incremental identity auto-assignment",
+                options=incremental_options,
+                index=incremental_options.index(current_settings.get("incremental_assignment", "off")),
+                help=(
+                    "Off (default): new faces are never named automatically. Auto: after "
+                    "processing, new unnamed faces are assigned only when vector-search "
+                    "candidates pass adaptive quality-aware thresholds, margins and user "
+                    "correction checks; ambiguous faces stay unassigned. This is opt-in "
+                    "because the thresholds are not externally calibrated."
+                ),
+            )
+            optimization_options = ["off", "review", "auto"]
+            cluster_optimization = st.selectbox(
+                "Background cluster optimization",
+                options=optimization_options,
+                index=optimization_options.index(current_settings.get("cluster_optimization", "off")),
+                help=(
+                    "Off (default): no automatic background optimization. Review: a "
+                    "background run records duplicate, outlier and split proposals only. "
+                    "Auto: additionally merges only validated high-confidence duplicate "
+                    "groups with no manually confirmed faces. Every automatic action is "
+                    "checkpointed and reversible."
+                ),
+            )
+            cluster_optimization_interval_hours = st.number_input(
+                "Cluster optimization interval (hours)",
+                min_value=1,
+                max_value=168,
+                value=int(current_settings.get("cluster_optimization_interval_hours", 24) or 24),
+                step=1,
+                help=(
+                    "While the app is open, a background pass starts when this many "
+                    "hours have passed since the last finished optimization. "
+                    "Off mode never starts automatically."
+                ),
+            )
         submitted = st.form_submit_button("💾 Save settings", type="primary")
 
     if submitted:
@@ -187,6 +580,8 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
         requested_pipeline = active_embedding_pipeline_version(
             model_name=embedding_model.lower(),
             detection_model=detection_model,
+            detector_backend=detector_backend,
+            tiled_detection=tiled_detection,
         )
         pipeline_change = (
             store is not None
@@ -223,12 +618,20 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             "max_results": max_results,
             "batch_size": batch_size,
             "detection_model": detection_model,
+            "detector_backend": detector_backend,
+            "tiled_detection": tiled_detection,
+            "incremental_assignment": incremental_assignment,
+            "cluster_optimization": cluster_optimization,
+            "cluster_optimization_interval_hours": cluster_optimization_interval_hours,
+            "recognition_profile": recognition_profile,
         })
         if saved:
             engine = st.session_state.get("face_engine")
             if engine is not None:
                 engine.primary_model = embedding_model
                 engine.set_detection_model(detection_model)
+                engine.set_detector_backend(detector_backend)
+                engine.set_tiled_detection(tiled_detection)
             store = st.session_state.get("vector_store")
             if store is not None:
                 store.refresh_embedding_pipeline_version()
@@ -290,6 +693,11 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
             st.write(f"**dlib-Fallback:** {active_model.upper()}")
         else:
             st.write("**Active detector:** DeepFace with RetinaFace/MTCNN fallback")
+        st.write(f"**DeepFace detector backend:** {current_settings.get('detector_backend', 'auto')}")
+        st.write(f"**Small-face tiled detection:** {current_settings.get('tiled_detection', 'auto')}")
+        st.write(f"**Incremental identity auto-assignment:** {current_settings.get('incremental_assignment', 'off')}")
+        st.write(f"**Background cluster optimization:** {current_settings.get('cluster_optimization', 'off')}")
+        st.write(f"**Recognition profile:** {get_policy(current_settings.get('recognition_profile', DEFAULT_PROFILE)).display_name}")
         st.write("**Vector Database:** ChromaDB")
 
     with col2:
@@ -373,6 +781,7 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     metadata_stores=(duplicate_detector,),
                     auxiliary_files=(
                         Path(__file__).resolve().parent / "duplicates.db",
+                        DATA_DIR / FEEDBACK_FILENAME,
                     ),
                 )
                 invalidate_persons_cache()

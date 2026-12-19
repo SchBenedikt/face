@@ -6,7 +6,12 @@ from typing import List
 
 import streamlit as st
 
-from face_core.settings_store import active_embedding_model, active_grouping_threshold
+from face_core.settings_store import (
+    active_embedding_model,
+    active_grouping_margin,
+    active_grouping_threshold,
+    active_recognition_policy,
+)
 from face_core.ui_cache import face_thumbnail
 
 
@@ -35,6 +40,32 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         "so you can review and name it here too. "
         "Suggestions are assigned to a person only after you confirm them."
     )
+
+    feedback = st.session_state.vector_store.get_identity_feedback()
+    same_count = len(feedback.get("same", []))
+    different_count = len(feedback.get("different", []))
+    feedback_col, reset_col = st.columns([4, 1])
+    with feedback_col:
+        if same_count or different_count:
+            st.caption(
+                f"Learned identity feedback: {same_count} same-person pair(s), "
+                f"{different_count} different-people pair(s). Grouping follows your feedback."
+            )
+        else:
+            st.caption(
+                "Teach the system: mark a group as 'Same person' or mark faces as "
+                "'Not the same person'. Grouping remembers your feedback."
+            )
+    with reset_col:
+        if (same_count or different_count) and st.button(
+            "Reset learned feedback", key="reset_identity_feedback"
+        ):
+            st.session_state.vector_store.clear_identity_feedback()
+            st.session_state.person_groups_cache = None
+            st.session_state.person_groups_notice = (
+                "Cleared all learned identity feedback."
+            )
+            st.rerun()
 
     notice = st.session_state.pop("person_groups_notice", None)
     if notice:
@@ -88,7 +119,10 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         face_count = st.session_state.vector_store.collection.count()
     except Exception:  # noqa: BLE001 - the page still shows a readable error
         face_count = 0
-    cache_key = f"{active_embedding_model()}:{threshold:.2f}:{face_count}"
+    cache_key = (
+        f"{active_embedding_model()}:{threshold:.2f}:"
+        f"{active_grouping_margin():.2f}:{active_recognition_policy().name}:{face_count}"
+    )
     if (
         st.session_state.get("person_groups_cache") is None
         or st.session_state.get("person_groups_cache_key") != cache_key
@@ -116,6 +150,91 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
     col1.metric("Unassigned faces", unnamed_faces)
     col2.metric("Groups", len(groups))
     col3.metric("Faces in groups", grouped_faces)
+
+    merge_proposals = data.get("merge_proposals") or []
+    split_proposals = data.get("split_proposals") or []
+    if merge_proposals or split_proposals:
+        with st.expander(
+            f"Review proposals: {len(merge_proposals)} possible merge(s), "
+            f"{len(split_proposals)} possible split(s)",
+            expanded=False,
+        ):
+            st.caption(
+                "These are ranking hints from near-threshold similarities. "
+                "Nothing changes until you confirm a proposal."
+            )
+            for proposal_index, proposal in enumerate(merge_proposals):
+                left_face = proposal.get("left_thumbnail") or {}
+                right_face = proposal.get("right_thumbnail") or {}
+                st.markdown(
+                    f"**Possible same person:** {len(proposal['left_face_ids'])} face(s) "
+                    f"and {len(proposal['right_face_ids'])} face(s), "
+                    f"group-center similarity {proposal['similarity']:.0%}."
+                )
+                preview_cols = st.columns(2)
+                for column, face in zip(preview_cols, (left_face, right_face)):
+                    metadata = face.get("metadata", {}) if face else {}
+                    image_path = metadata.get("image_path", "")
+                    with column:
+                        thumbnail = face_thumbnail(
+                            image_path, metadata.get("location", ""), (100, 100)
+                        ) if image_path else None
+                        if thumbnail is not None:
+                            st.image(
+                                thumbnail,
+                                caption=Path(image_path).name,
+                                width=100,
+                                alt="Proposal preview face",
+                            )
+                        else:
+                            st.caption(face.get("face_id", "Face") if face else "Face")
+                if st.button(
+                    "These groups are the same person",
+                    key=f"merge_proposal_{proposal_index}_{proposal['left_face_ids'][0]}_{proposal['right_face_ids'][0]}",
+                    help="Keep these two groups together in future grouping. No name is assigned.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "same",
+                        [proposal["left_face_ids"][0], proposal["right_face_ids"][0]],
+                        source="merge_proposal",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        "Learned: these groups show the same person. Groups updated."
+                    )
+                    st.rerun()
+                st.markdown("---")
+            for proposal_index, proposal in enumerate(split_proposals):
+                face_meta = {}
+                for group in groups:
+                    for face in group.get("faces", []):
+                        if face.get("face_id") == proposal["face_id"]:
+                            face_meta = face.get("metadata", {})
+                            break
+                image_path = face_meta.get("image_path", "")
+                st.markdown(
+                    f"**Possible different person:** face from {Path(image_path).name or proposal['face_id']} "
+                    f"is at {proposal['similarity']:.0%} to its group center "
+                    f"(group average {proposal['mean_similarity']:.0%})."
+                )
+                if st.button(
+                    "Separate this face from the group",
+                    key=f"split_proposal_{proposal_index}_{proposal['face_id']}",
+                    help="Keep this face out of this group in future grouping. No name is assigned.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "different",
+                        [proposal["face_id"]],
+                        other_face_ids=proposal["other_face_ids"],
+                        source="split_proposal",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        "Learned: this face is not the same person as the group. Groups updated."
+                    )
+                    st.rerun()
 
     if not groups:
         st.info("No face groups were found. Recalculate the groups or lower the threshold.")
@@ -221,10 +340,41 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                             )
                         else:
                             st.warning(f"Image unavailable: {source_name}")
+                        quality_score = metadata.get("quality_score")
+                        quality_note = ""
+                        if isinstance(quality_score, (int, float)):
+                            quality_note = f" · quality {float(quality_score):.0%}"
                         st.caption(
                             f"{face.get('face_id', '')} · group-center similarity "
-                            f"{face.get('group_similarity', 0):.0%}"
+                            f"{face.get('group_similarity', 0):.0%}{quality_note}"
                         )
+                        current_face_id = face.get("face_id", "")
+                        if group_size > 1:
+                            other_face_ids = [
+                                member_id for member_id in group["face_ids"]
+                                if member_id != current_face_id
+                            ]
+                            if st.button(
+                                "Not this person",
+                                key=f"group_face_different_{group_key}_{current_face_id}",
+                                help=(
+                                    "This face shows a different person than the other "
+                                    "faces in this group."
+                                ),
+                            ):
+                                st.session_state.vector_store.record_identity_feedback(
+                                    "different",
+                                    [current_face_id],
+                                    other_face_ids=other_face_ids,
+                                    source="review_groups",
+                                    actor=authenticated_actor(),
+                                )
+                                st.session_state.person_groups_cache = None
+                                st.session_state.person_groups_notice = (
+                                    "Learned: this face is not the same person as "
+                                    "the other faces in the group. Groups updated."
+                                )
+                                st.rerun()
 
             suggestion = group.get("suggested_person")
             if suggestion:
@@ -232,6 +382,43 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                     f"Closest existing person: **{suggestion['full_name']}** "
                     f"({suggestion['similarity']:.0%}). Not assigned yet."
                 )
+
+            if group_size > 1:
+                same_col, different_col = st.columns(2)
+                if same_col.button(
+                    "Same person",
+                    key=f"group_same_person_{group_key}",
+                    help="Keep these faces together in future grouping.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "same",
+                        group["face_ids"],
+                        source="review_groups",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        f"Learned: these {group_size} faces belong to the same person. "
+                        "Groups updated."
+                    )
+                    st.rerun()
+                if different_col.button(
+                    "Not the same people",
+                    key=f"group_not_same_{group_key}",
+                    help="None of these faces belong to the same person.",
+                ):
+                    st.session_state.vector_store.record_identity_feedback(
+                        "different",
+                        group["face_ids"],
+                        source="review_groups",
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.person_groups_cache = None
+                    st.session_state.person_groups_notice = (
+                        f"Learned: these {group_size} faces are not the same person. "
+                        "Groups updated."
+                    )
+                    st.rerun()
 
             default_choice = 0
             if suggestion:
@@ -351,6 +538,130 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
             avg_faces = total_assigned_faces / len(persons) if persons else 0
             st.metric("Average faces per person", f"{avg_faces:.1f}")
 
+        store = st.session_state.vector_store
+        merge_notice = st.session_state.pop("people_merge_notice", None)
+        if merge_notice:
+            st.success(merge_notice)
+        last_merge = st.session_state.get("people_last_merge")
+        if last_merge and last_merge.get("merged_at"):
+            if st.session_state.get("confirm_undo_last_merge"):
+                st.warning(
+                    f"Undo the merge of **{last_merge.get('source_name', 'source')}** into "
+                    f"**{last_merge.get('target_name', 'target')}**? Faces changed after the "
+                    "merge are skipped."
+                )
+                undo_col, cancel_col = st.columns(2)
+                if undo_col.button("Confirm undo merge", key="confirm_undo_last_merge_yes"):
+                    outcome = store.undo_person_merge(
+                        last_merge.get("source_id", ""),
+                        last_merge.get("target_id", ""),
+                        last_merge.get("merged_at", ""),
+                        actor=authenticated_actor(),
+                    )
+                    st.session_state.pop("confirm_undo_last_merge", None)
+                    if outcome.get("success"):
+                        invalidate_persons_cache()
+                        invalidate_gallery_cache()
+                        st.session_state.person_groups_cache = None
+                        st.session_state.pop("people_last_merge", None)
+                        skipped = int(outcome.get("skipped_faces", 0))
+                        message = f"Undid the merge for {outcome['undone_faces']} face(s)."
+                        if skipped:
+                            message += f" {skipped} changed face(s) were skipped."
+                        st.session_state.people_merge_notice = message
+                    else:
+                        st.error(outcome.get("error", "Could not undo the merge."))
+                    st.rerun()
+                if cancel_col.button("Cancel", key="confirm_undo_last_merge_no"):
+                    st.session_state.pop("confirm_undo_last_merge", None)
+                    st.rerun()
+            elif st.button(
+                "Undo last merge",
+                key="undo_last_person_merge",
+                help="Restore the source person for faces whose latest edit is that merge.",
+            ):
+                st.session_state["confirm_undo_last_merge"] = True
+                st.rerun()
+        proposals = store.get_person_merge_proposals()
+        if proposals:
+            with st.expander(
+                f"Possible duplicate people: {len(proposals)}", expanded=False
+            ):
+                st.caption(
+                    "These named people have similar multi-prototype profiles. "
+                    "Compare the faces before merging; nothing changes without confirmation."
+                )
+                for proposal_index, proposal in enumerate(proposals):
+                    left_id = proposal["left_person_id"]
+                    right_id = proposal["right_person_id"]
+                    left_name = proposal["left_name"]
+                    right_name = proposal["right_name"]
+                    st.markdown(
+                        f"**{left_name}** ({proposal['left_face_count']} faces) and "
+                        f"**{right_name}** ({proposal['right_face_count']} faces) — "
+                        f"profile similarity {proposal['similarity']:.0%}."
+                    )
+                    confirm_key = f"confirm_merge_person_{left_id}_{right_id}"
+                    if st.session_state.get(confirm_key):
+                        source_id, target_id = st.session_state[confirm_key]
+                        source_name = left_name if source_id == left_id else right_name
+                        target_name = right_name if source_id == left_id else left_name
+                        st.warning(
+                            f"Merge **{source_name}** into **{target_name}**? "
+                            "All faces of the source person get the target person's name. "
+                            "The faces stay in the library; the merge is recorded in assignment history."
+                        )
+                        confirm_col, cancel_col = st.columns(2)
+                        if confirm_col.button(
+                            "Confirm merge",
+                            key=f"confirm_merge_person_yes_{left_id}_{right_id}",
+                            type="primary",
+                        ):
+                            outcome = store.merge_persons(
+                                source_id, target_id, actor=authenticated_actor()
+                            )
+                            st.session_state.pop(confirm_key, None)
+                            if outcome.get("success"):
+                                invalidate_persons_cache()
+                                invalidate_gallery_cache()
+                                st.session_state.person_groups_cache = None
+                                st.session_state.people_last_merge = {
+                                    "source_id": source_id,
+                                    "target_id": target_id,
+                                    "source_name": source_name,
+                                    "target_name": target_name,
+                                    "merged_at": outcome.get("merged_at", ""),
+                                    "merged_faces": outcome.get("merged_faces", 0),
+                                }
+                                st.session_state.people_merge_notice = (
+                                    f"Merged {outcome['merged_faces']} face(s) into "
+                                    f"{outcome.get('target_name', target_name)}."
+                                )
+                            else:
+                                st.error(outcome.get("error", "Could not merge the people."))
+                            st.rerun()
+                        if cancel_col.button(
+                            "Cancel",
+                            key=f"confirm_merge_person_no_{left_id}_{right_id}",
+                        ):
+                            st.session_state.pop(confirm_key, None)
+                            st.rerun()
+                    else:
+                        merge_col1, merge_col2 = st.columns(2)
+                        if merge_col1.button(
+                            f"Keep {left_name}, merge {right_name} into it",
+                            key=f"merge_person_right_into_left_{proposal_index}_{left_id}_{right_id}",
+                        ):
+                            st.session_state[confirm_key] = (right_id, left_id)
+                            st.rerun()
+                        if merge_col2.button(
+                            f"Keep {right_name}, merge {left_name} into it",
+                            key=f"merge_person_left_into_right_{proposal_index}_{left_id}_{right_id}",
+                        ):
+                            st.session_state[confirm_key] = (left_id, right_id)
+                            st.rerun()
+                    st.markdown("---")
+
         st.markdown("---")
 
         # Search functionality
@@ -462,6 +773,14 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                 st.markdown("---")
                 selected_person_name = next((p['full_name'] for p in persons if p['person_id'] == person_id), "Unknown")
                 st.subheader(f"Faces assigned to **{selected_person_name}**")
+                profile = st.session_state.vector_store.get_person_profile(person_id)
+                prototype_ids = set(profile.get("prototype_face_ids") or [])
+                if prototype_ids:
+                    st.caption(
+                        f"Reference faces used for matching: {len(prototype_ids)} of "
+                        f"{profile.get('face_count', 0)}. Matching uses up to five diverse, "
+                        "quality-weighted prototypes; scores are ranking hints."
+                    )
 
                 # Display faces in grid with enhanced functionality
                 cols = st.columns(3)  # Use 3 columns for better layout with more buttons
@@ -486,6 +805,11 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                         # Face info
                         st.caption(f"**ID:** {face_id[:12]}...")
                         st.caption(f"**Image:** {Path(image_path).name}")
+                        quality_score = metadata.get('quality_score')
+                        if isinstance(quality_score, (int, float)):
+                            st.caption(f"**Face quality:** {float(quality_score):.0%} (reliability hint)")
+                        if face_id in prototype_ids:
+                            st.caption("**Reference prototype** for multi-prototype matching")
 
                         # Buttons in columns for better layout
                         btn_col1, btn_col2 = st.columns(2)

@@ -43,7 +43,34 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "max_results": 7,
         "batch_size": 16,
         "detection_model": "cnn",
+        "detector_backend": "auto",
+        "tiled_detection": "auto",
+        "incremental_assignment": "off",
+        "cluster_optimization": "off",
+        "cluster_optimization_interval_hours": 24,
+        "recognition_profile": "maximum_accuracy",
     }
+
+
+def test_incremental_assignment_is_off_by_default_and_validated(isolated_settings):
+    assert settings_store.load_settings()["incremental_assignment"] == "off"
+    saved, errors = settings_store.save_settings({"incremental_assignment": "auto"})
+    assert saved, errors
+    assert settings_store.load_settings()["incremental_assignment"] == "auto"
+    saved, errors = settings_store.save_settings({"incremental_assignment": "always"})
+    assert not saved
+    assert "incremental_assignment" in errors
+
+
+def test_cluster_optimization_is_off_by_default_and_validated(isolated_settings):
+    assert settings_store.load_settings()["cluster_optimization"] == "off"
+    for value in ("review", "auto"):
+        saved, errors = settings_store.save_settings({"cluster_optimization": value})
+        assert saved, errors
+        assert settings_store.load_settings()["cluster_optimization"] == value
+    saved, errors = settings_store.save_settings({"cluster_optimization": "always"})
+    assert not saved
+    assert "cluster_optimization" in errors
 
 
 def test_invalid_values_are_rejected_without_touching_the_file(isolated_settings):
@@ -56,3 +83,69 @@ def test_invalid_values_are_rejected_without_touching_the_file(isolated_settings
     assert not saved
     assert set(errors) == {"similarity_threshold", "max_results", "batch_size"}
     assert json.loads(isolated_settings.read_text(encoding="utf-8"))["similarity_threshold"] == 0.5
+
+
+def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
+    isolated_settings,
+):
+    saved, errors = settings_store.save_settings({"detector_backend": "yunet"})
+    assert saved, errors
+    assert settings_store.load_settings()["detector_backend"] == "yunet"
+    yunet_version = settings_store.active_embedding_pipeline_version()
+    assert "-det-yunet-" in yunet_version
+    assert settings_store.active_detector_backends() == ["yunet"]
+    metadata = settings_store.active_embedding_pipeline_metadata()
+    assert metadata["face_detector_backend"] == "yunet"
+    assert metadata["face_detector_tiling"] == "auto"
+
+    saved, errors = settings_store.save_settings({"detector_backend": "scrfd"})
+    assert not saved
+    assert "detector_backend" in errors
+    assert settings_store.load_settings()["detector_backend"] == "yunet"
+
+    saved, errors = settings_store.save_settings({"detector_backend": "auto"})
+    assert saved, errors
+    assert "-det-" not in settings_store.active_embedding_pipeline_version()
+    assert "-tile-auto-" in settings_store.active_embedding_pipeline_version()
+    assert settings_store.active_detector_backends()[0] == "retinaface"
+
+
+def test_tiled_detection_is_validated_and_changes_pipeline_identity(isolated_settings):
+    saved, errors = settings_store.save_settings({"tiled_detection": "always"})
+    assert saved, errors
+    assert settings_store.active_tiled_detection() == "always"
+    assert "-tile-always-" in settings_store.active_embedding_pipeline_version()
+    metadata = settings_store.active_embedding_pipeline_metadata()
+    assert metadata["face_detector_tiling"] == "always"
+
+    saved, errors = settings_store.save_settings({"tiled_detection": "off"})
+    assert saved, errors
+    assert "-tile-" not in settings_store.active_embedding_pipeline_version()
+
+    saved, errors = settings_store.save_settings({"tiled_detection": "invalid"})
+    assert not saved
+    assert "tiled_detection" in errors
+
+
+def test_recognition_profiles_change_grouping_policy(isolated_settings):
+    assert settings_store.load_settings()["recognition_profile"] == "maximum_accuracy"
+    default_threshold = settings_store.active_grouping_threshold()
+    assert settings_store.active_grouping_margin() == 0.05
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "balanced"})
+    assert saved, errors
+    assert settings_store.load_settings()["recognition_profile"] == "balanced"
+    assert settings_store.active_grouping_threshold() == pytest.approx(default_threshold - 0.02)
+    assert settings_store.active_grouping_margin() == 0.04
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "Maximum Accuracy"})
+    assert saved, errors
+    assert settings_store.load_settings()["recognition_profile"] == "maximum_accuracy"
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "fast"})
+    assert saved, errors
+    assert settings_store.active_grouping_margin() == 0.03
+
+    saved, errors = settings_store.save_settings({"recognition_profile": "invalid"})
+    assert not saved
+    assert "recognition_profile" in errors

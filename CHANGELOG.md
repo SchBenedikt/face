@@ -4,6 +4,61 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Continuous cluster optimization (opt-in):** indexed candidate searches, quality-filtered multi-prototype duplicate scoring, outlier/split proposals, unassigned-face reevaluation, manual-identity protection, permanent constraint handling, background job with progress/cancellation/report, checkpointed and reversible automatic merges, Settings UI and `scripts/optimize_clusters.py`. Setting `cluster_optimization` defaults to `off` (`review`/`auto` opt-in); a periodic scheduler runs due background passes while the app is open (`cluster_optimization_interval_hours`, default 24). Synthetic benchmark: `scripts/benchmark_cluster_optimization.py`; end-to-end demo evaluation with runtime, memory, protection and rollback statistics in `scripts/evaluate_demo_cluster_optimization.py`.
+- **Incremental identity assignment (opt-in):** `face_core/incremental_identity.py` combines vector-search candidate faces, quality-weighted multi-prototype scoring, adaptive thresholds and ambiguity margins, permanent user-correction checks and an optional secondary resolver hook. Ambiguous or low-quality faces stay unassigned; named faces are never changed. `FaceVectorStore.assign_new_faces_incrementally` supports dry-run decisions and batch processing can opt in via the `incremental_assignment` setting (`off` default). The synthetic benchmark in `scripts/benchmark_incremental_assignment.py` compares it with centroid and fixed multi-prototype baselines.
+- **Permanent manual corrections:** removing a name or reassigning a face records different-person feedback against the old person's faces, and faces with remove/undo history are skipped by incremental assignment.
+- **Best-result defaults:** the default recognition profile is now **Maximum Accuracy** (conservative grouping threshold and ambiguity margin) on the validated Buffalo_L model with RetinaFace-first detector order and quality-aware multi-prototype matching. Fast, Balanced and Custom stay selectable.
+- **Small-face tiled detection:** large images (longest side >= 1024 px) with no full-frame face are retried on overlapping tiles; duplicates are merged by box overlap. The setting `tiled_detection` (`auto` default, `off`, `always`) is part of the pipeline identity, which is bumped to v8.
+- **Person merge undo:** a confirmed merge can be undone from **People** while it is the latest edit on each face; changed faces are skipped. Merge history now stores old and new person fields.
+- **Local model-weight checksums:** **Settings** can record and verify a local SHA-256 baseline of downloaded DeepFace weight files and list changed, missing or new files. This is a local integrity baseline, not an upstream signature.
+- **Recognition profiles:** Settings offers Fast, Balanced, Maximum Accuracy and Custom profiles. Profiles adjust grouping thresholds and margins conservatively; Maximum Accuracy uses the validated primary model with strict margins and does not claim an unvalidated model ensemble.
+- **Duplicate named-person review and merge:** People suggests named people with similar multi-prototype profiles in both directions, honors different-person feedback, and lets the user confirm a reversible merge with assignment-history records and two-step confirmation.
+- **Refinement report:** Settings summarizes unnamed faces, group merge/split proposals, duplicate named people and quality gaps on demand.
+- **Background refinement job:** **Settings → Recognition model profile and face-quality diagnostics** can start a background quality backfill, show live processed/total, updated, remaining, speed and ETA, and cancel it. Status persists to `refinement_job.json`; a new run resumes by skipping already-scored faces.
+- **Broader dataset evaluation scripts:** `scripts/evaluate_pair_datasets.py` supports AgeDB, CALFW/CPLFW (LFW-style protocols), IJB-C template CSV pairs and a generic JSON/CSV manifest. `scripts/evaluate_wider_detection.py` evaluates face-detection recall on local WIDER FACE annotation files. `scripts/compare_clustering_results.py` scores exported cluster results from other tools with the same metrics and truth file.
+- **SFace model support and detector backend setting:** SFace (128-dimensional ONNX) is in the registry as engine/API-only with demo measurements. Pipeline identity and metadata now use the model's registry dimension. Settings can choose a primary DeepFace detector backend (`auto`, RetinaFace, MTCNN, OpenCV, YuNet, CenterFace, SSD); a fixed backend changes the pipeline identity. SCRFD is not part of the installed runtime.
+- **Merge and split proposals:** **Review groups** now lists near-threshold
+  group pairs that might be the same person and clearly weak members that
+  might be a different person. Confirming a proposal stores normal learned
+  feedback; nothing changes automatically.
+- **Quality and model diagnostics:** **Review groups** shows the stored quality
+  hint per face. **Settings** shows the active model profile (dimensions,
+  input size, normalization, thresholds, license, source) and can summarize
+  stored face quality on request. Low-quality detection in the Face library
+  also uses stored quality scores when present. **People** marks the selected
+  reference prototypes for a person.
+- **Resumable quality backfill (no re-embedding):** old index rows can get
+  missing quality metadata from their source images through **Settings**
+  (batches of 500 faces) or `python scripts/refine_quality.py [--limit N]`.
+  Already-scored rows are skipped, missing images are never deleted.
+- **Clustering baselines and benchmarks:** `scripts/benchmark_grouping.py`
+  optionally evaluates average-linkage agglomerative clustering (when
+  scikit-learn is installed) and HDBSCAN (when the optional `hdbscan` package
+  is installed).
+- **Model registry and evaluation framework:** central `face_core/model_registry.py`
+  for model metadata, normalization and thresholds; reusable
+  `face_core/evaluation_metrics.py` with verification (AUC, EER, TAR@FAR,
+  Wilson confidence intervals), retrieval (Top-k, MRR, MAP) and clustering
+  metrics (pairwise, B-Cubed, ARI/AMI, fragmentation). Evaluation scripts
+  now keep the full cosine range for ROC/AUC diagnostics.
+- **Per-face quality and multi-prototype identity matching:** new processed
+  faces store optional quality metadata (size, sharpness, exposure, contrast,
+  detector confidence). Named people use up to five diverse,
+  quality-weighted prototypes with blended top-1/top-k/centroid matching.
+- **Immich API robustness:** `/predict` returns the real detector confidence
+  where available and rejects unsupported or inactive model requests with
+  HTTP 422.
+- **Learn from identity feedback:** in **Review groups**, mark groups as
+  "Same person" or "Not the same people" (or a face as "Not this person").
+  Feedback is stored locally in `data/identity_feedback.json` and applied to
+  later grouping: confirmed same-person faces stay together even below the
+  threshold, confirmed different people never share a group or person
+  suggestion. The latest decision for a pair wins; feedback can be reset.
+
 ## [1.4.0] – 2026-12-19
 
 ### Added

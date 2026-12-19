@@ -68,6 +68,49 @@ def _should_remove_existing_faces(result: dict) -> bool:
         return True
     return "error" not in result and result.get("face_count", 0) == 0
 
+
+def _maybe_assign_incrementally(vector_store, face_ids: list[str]) -> int:
+    """Run opt-in incremental assignment for newly written faces."""
+    if not face_ids:
+        return 0
+    try:
+        from face_core.settings_store import load_settings
+
+        if str(load_settings().get("incremental_assignment", "off")).lower() != "auto":
+            return 0
+        outcome = vector_store.assign_new_faces_incrementally(
+            face_ids=face_ids, apply=True, actor="incremental_batch"
+        )
+        if not outcome.get("success"):
+            logger.warning("Incremental assignment failed: %s", outcome.get("error"))
+            return 0
+        return int(outcome.get("assigned", 0))
+    except Exception as exc:  # noqa: BLE001 - assignment must not break indexing
+        logger.warning("Incremental assignment skipped: %s", exc)
+        return 0
+
+
+def _maybe_start_cluster_optimization(vector_store) -> bool:
+    """Start background cluster optimization when the setting enables it."""
+    try:
+        from face_core.settings_store import load_settings
+
+        mode = str(load_settings().get("cluster_optimization", "off")).lower()
+        if mode not in {"review", "auto"}:
+            return False
+        from face_core.cluster_optimization_job import cluster_optimization_jobs
+
+        job = cluster_optimization_jobs.start(
+            vector_store,
+            apply_auto=(mode == "auto"),
+            apply_unassigned=False,
+            reevaluate_unassigned=True,
+        )
+        return job is not None
+    except Exception as exc:  # noqa: BLE001 - optimization must not break indexing
+        logger.warning("Background cluster optimization not started: %s", exc)
+        return False
+
 def process_images_fast(update_existing=False):
     """Fast batch processing with minimal overhead"""
     
@@ -160,11 +203,19 @@ def process_images_fast(update_existing=False):
                     location = face_data["location"]
                     location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
                     
-                    metadatas.append({
+                    metadata = {
                         "image_path": result["image_path"],
                         "location": location_str,
                         "face_id": face_data["face_id"]
-                    })
+                    }
+                    if face_data.get("quality_score") is not None:
+                        metadata["quality_score"] = float(face_data["quality_score"])
+                    detection_confidence = face_data.get("detection_confidence")
+                    if detection_confidence is not None:
+                        metadata["detection_confidence"] = float(detection_confidence)
+                    if face_data.get("quality_flags"):
+                        metadata["quality_flags"] = str(face_data["quality_flags"])
+                    metadatas.append(metadata)
                     
             elif "error" in result:
                 batch_errors += 1
@@ -183,6 +234,9 @@ def process_images_fast(update_existing=False):
             added_count = vector_store.add_face_embeddings_batch(face_ids, embeddings, metadatas)
             total_faces += added_count
             print(f"  💾 Wrote {added_count} faces to database")
+            incremental_assigned = _maybe_assign_incrementally(vector_store, face_ids)
+            if incremental_assigned:
+                print(f"  🏷️ Assigned {incremental_assigned} new face(s) to known people")
 
         if update_existing:
             # Preserve old rows when model/runtime processing failed. Remove
@@ -273,6 +327,7 @@ def process_images_streamlit(
         total_errors = 0
         failed_images = []
         stale_removed = 0
+        total_incremental_assigned = 0
         start_time = time.time()
         
         num_batches = (total_images - 1) // batch_size + 1
@@ -312,11 +367,19 @@ def process_images_streamlit(
                         location = face_data["location"]
                         location_str = f"{location[0]},{location[1]},{location[2]},{location[3]}"
                         
-                        metadatas.append({
+                        metadata = {
                             "image_path": result["image_path"],
                             "location": location_str,
                             "face_id": face_data["face_id"]
-                        })
+                        }
+                        if face_data.get("quality_score") is not None:
+                            metadata["quality_score"] = float(face_data["quality_score"])
+                        detection_confidence = face_data.get("detection_confidence")
+                        if detection_confidence is not None:
+                            metadata["detection_confidence"] = float(detection_confidence)
+                        if face_data.get("quality_flags"):
+                            metadata["quality_flags"] = str(face_data["quality_flags"])
+                        metadatas.append(metadata)
                         
                 elif "error" in result:
                     batch_errors += 1
@@ -335,6 +398,9 @@ def process_images_streamlit(
             if face_ids:
                 added_count = vector_store.add_face_embeddings_batch(face_ids, embeddings, metadatas)
                 total_faces += added_count
+                total_incremental_assigned += _maybe_assign_incrementally(
+                    vector_store, face_ids
+                )
 
             if update_existing:
                 for result in results:
@@ -350,6 +416,8 @@ def process_images_streamlit(
             # be outside it and must not be affected by this operation.
             stale_removed += vector_store.prune_missing_faces(target_directory)
         
+        optimization_started = _maybe_start_cluster_optimization(vector_store)
+
         # Final statistics
         total_time = time.time() - start_time
         
@@ -362,6 +430,8 @@ def process_images_streamlit(
             "errors": total_errors,
             "failed_images": failed_images,
             "stale_removed": stale_removed,
+            "incremental_assigned": total_incremental_assigned,
+            "cluster_optimization_started": optimization_started,
             "processing_time": total_time,
             "update_mode": update_existing
         }

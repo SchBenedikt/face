@@ -172,3 +172,49 @@ def test_embedding_failure_marks_image_as_incomplete(monkeypatch, tmp_path):
     assert "error" in result
     assert result["preserve_existing"] is True
     assert result.get("face_count") is None
+
+
+def test_engine_exposes_detection_confidence_and_face_quality(monkeypatch):
+    engine = FaceRecognitionEngine()
+    image = np.zeros((120, 120, 3), dtype=np.uint8)
+    aligned_crop = np.zeros((64, 64, 3), dtype=np.uint8)
+    aligned_crop[8:56, 8:56] = 180
+    aligned_crop[20:40, 20:40] = 20
+
+    class FakeDeepFace:
+        @staticmethod
+        def extract_faces(**kwargs):
+            return [{
+                "facial_area": {"x": 30, "y": 25, "w": 55, "h": 58},
+                "confidence": 0.93,
+                "face": aligned_crop,
+            }]
+
+    monkeypatch.setattr(face_recognition_engine, "DeepFace", FakeDeepFace)
+    monkeypatch.setattr(face_recognition_engine, "face_recognition", None)
+    monkeypatch.setattr(
+        engine,
+        "_extract_single_model_embedding",
+        lambda face_image, model_name: np.linspace(0.1, 0.9, 512, dtype=np.float32),
+    )
+
+    locations = engine.detect_faces(image)
+    assert locations == [(25, 85, 83, 30)]
+    scores = engine.detect_faces_with_scores(image)
+    assert scores == [((25, 85, 83, 30), pytest.approx(0.93))]
+
+    from pathlib import Path
+    import tempfile
+
+    from PIL import Image
+
+    with tempfile.TemporaryDirectory() as temporary:
+        path = Path(temporary) / "face.jpg"
+        Image.fromarray(image).save(path)
+        result = engine.process_image(path)
+    assert not result.get("error"), result
+    face = result["faces"][0]
+    assert face["detection_confidence"] == pytest.approx(0.93)
+    assert 0.0 <= face["quality_score"] <= 1.0
+    assert face["quality"]["quality_score"] == pytest.approx(face["quality_score"])
+    assert face["quality"]["detection_confidence"] == pytest.approx(0.93)

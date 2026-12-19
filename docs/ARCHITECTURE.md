@@ -3,8 +3,11 @@
 ## Runtime flow
 
 ```
-Streamlit UI → image loader & face detector → aligned face crop
-             → Buffalo_L embedding → ChromaDB (cosine-ranked search)
+Streamlit UI -> image loader & face detector -> aligned face crop
+             -> face quality profile -> model-registry normalization
+             -> embedding -> ChromaDB (cosine-ranked search)
+             -> multi-prototype identity matching / hybrid clustering
+             -> learned same/different feedback constraints
 ```
 
 This is the conceptual view of the data flow, not executable code. The
@@ -30,8 +33,29 @@ local ChromaDB collection and indexed image paths.
 - **`face_core/`** – library package with configuration, engine, vector
   store, grouping, privacy, duplicate and scraper modules.
 - **`face_core/face_recognition_engine.py`** – face detection, aligned crops,
-  Buffalo_L embeddings.
+  detector confidence, quality profiles and model embeddings.
+- **`face_core/model_registry.py`** – model metadata, preprocessing contract
+  and model-specific thresholds.
+- **`face_core/face_quality.py`** – per-face reliability profile (size,
+  sharpness, exposure, contrast, detector confidence).
+- **`face_core/identity_matching.py`** – quality-weighted prototype selection
+  and multi-prototype matching.
+- **`face_core/identity_feedback.py`** – persistent same-person and
+  different-people constraints.
+- **`face_core/evaluation_metrics.py`** – reusable verification, retrieval
+  and clustering metrics.
+- **`face_core/recognition_policy.py`** – recognition profiles and conservative threshold/margin policy (Fast, Balanced, Maximum Accuracy default, Custom).
+- **`face_core/model_integrity.py`** – local SHA-256 baseline for downloaded model weight files.
+- **`face_core/incremental_identity.py`** – opt-in incremental assignment: vector-search candidate identities, quality-weighted multi-prototype scoring, adaptive thresholds/margins, permanent user-correction checks and an optional secondary resolver hook.
+- **`face_core/cluster_optimizer.py`** – indexed candidate cluster pairs, multi-prototype duplicate scoring, outlier/split checks, protected manual identities and profile updates.
+- **`face_core/cluster_optimization_job.py`** – background optimization job with progress, cancellation, persisted report, checkpointed actions and rollback.
+- **`face_core/quality_backfill.py` and `face_core/refinement_job.py`** –
+  resumable quality-metadata backfill and its background job manager with
+  progress, speed/ETA, cancellation and persisted status.
 - **`face_core/vector_store.py`** – ChromaDB management and similarity search.
+  - Multi-prototype person suggestions and quality-aware prototypes.
+  - Learned feedback applied to grouping and person suggestions.
+  - Merge/split review proposals computed from near-threshold groups.
 - **`face_core/image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
 - **`scripts/fast_process.py`** – batch processing as a command-line tool.
@@ -54,11 +78,23 @@ local ChromaDB collection and indexed image paths.
 - DeepFace detection tries RetinaFace, MTCNN and OpenCV first (aligned
   crops for embeddings); optional dlib and Haar detectors are fallbacks.
   This keeps the primary embedding path consistent across machines with
-  different optional packages.
+  different optional packages. In `auto` mode (default), large images that
+  produce no full-frame face are retried on overlapping tiles; detections are
+  merged by box overlap. The setting `tiled_detection` (`auto`, `off`,
+  `always`) is part of the pipeline identity.
 - The active pipeline produces one embedding per detected face with the
   model selected in **Settings** (contract: 512 dimensions, L2-normalized).
   Buffalo_L is the default; ArcFace is available for pose-heavy collections.
-  Vectors from different model spaces are never mixed.
+  Model-specific normalization and thresholds come from
+  `face_core/model_registry.py` (see [MODELS.md](MODELS.md)). Vectors from
+  different model spaces are never mixed.
+  - Each detected face gets a quality profile; named people are represented by
+  multiple diverse, quality-weighted prototype faces for matching (see
+  [CLUSTERING.md](CLUSTERING.md)). When the opt-in setting
+  `incremental_assignment` is `auto`, newly processed unnamed faces are
+  matched against vector-search candidate identities with adaptive quality
+  and ambiguity margins; ambiguous faces stay unassigned and manual
+  corrections are permanent.
 - Embeddings live in the local ChromaDB collection; search converts
   ChromaDB distances to cosine similarity and ranks indexed images. Scores
   are ranking signals (shown as percentages), not probabilities.
@@ -96,6 +132,12 @@ data/
   scraped/       images loaded via web import
   embeddings/    derived files
   face_vectors.db  ChromaDB directory
+  identity_feedback.json  learned same/different face feedback
+  refinement_job.json  last background quality-refinement status
+  cluster_optimization_job.json  last background optimization status
+  cluster_optimization_report.json  last optimization report
+  cluster_optimization_checkpoint.json  reversible automatic optimization actions
+  model_weights_sha256.json  optional local model-weight checksum baseline
   settings.json  app settings
   pipeline_backups/  embedding backups before pipeline changes
   duplicate_backups/ recovery archives of duplicate cleanup

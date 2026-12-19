@@ -211,6 +211,14 @@ service or the Python library. The service is not tied to one product:
   contract instead of REST, point `IMMICH_MACHINE_LEARNING_URL` at the same
   service; face detection and embeddings are returned through `/predict`
   (see the Immich section above).
+- **Nextcloud TaskProcessing provider (example):** Nextcloud 30+ apps can offer
+  the `recognize:image:facerecognition` task type used by Recognize. A
+  starting-point provider is in
+  [`examples/nextcloud_task_provider.php`](../examples/nextcloud_task_provider.php);
+  it sends each task file to `/predict` and returns newline-separated
+  JSON-encoded embeddings like `nextcloud/recognize_backend`. The example is
+  syntax-checked but was not run against a live Nextcloud server here; test
+  it before production use and keep the service on a private network.
 - **Embedding in Python apps:** subclass or wrap `FaceService`; see
   [`examples/embed_in_your_app.py`](../examples/embed_in_your_app.py).
 

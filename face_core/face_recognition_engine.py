@@ -34,10 +34,74 @@ from face_core.config import (
     MIN_FACE_SIZE,
     IMAGES_DIR, EMBEDDINGS_DIR, BATCH_SIZE, MAX_WORKERS
 )
-from face_core.settings_store import active_embedding_model, load_settings
+from face_core.settings_store import (
+    active_detector_backends,
+    active_embedding_model,
+    active_tiled_detection,
+    load_settings,
+)
+from face_core.face_quality import assess_face_quality
+from face_core.model_registry import normalization_for
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Large images can contain faces that are too small for a full-frame detector
+# pass. The fallback tiles the image with overlap and maps the boxes back.
+TILED_DETECTION_MIN_IMAGE = 1024
+TILED_DETECTION_TILE_SIZE = 768
+TILED_DETECTION_MIN_TILE = 256
+TILED_DETECTION_OVERLAP_RATIO = 0.25
+TILED_DETECTION_IOU_THRESHOLD = 0.5
+
+
+def _tile_ranges(length: int, tile_size: int, overlap: int) -> List[Tuple[int, int]]:
+    """Return overlapping ``(start, end)`` ranges that cover ``length``."""
+    if length <= tile_size:
+        return [(0, int(length))]
+    step = max(1, int(tile_size) - int(overlap))
+    starts = list(range(0, length - tile_size + 1, step))
+    if starts[-1] != length - tile_size:
+        starts.append(length - tile_size)
+    return [(start, start + tile_size) for start in starts]
+
+
+def _box_iou(first: Tuple[int, int, int, int], second: Tuple[int, int, int, int]) -> float:
+    """Intersection over union for ``(top, right, bottom, left)`` boxes."""
+    top = max(first[0], second[0])
+    right = min(first[1], second[1])
+    bottom = min(first[2], second[2])
+    left = max(first[3], second[3])
+    width = max(0, right - left)
+    height = max(0, bottom - top)
+    intersection = width * height
+    if intersection <= 0:
+        return 0.0
+    first_area = max(0, first[1] - first[3]) * max(0, first[2] - first[0])
+    second_area = max(0, second[1] - second[3]) * max(0, second[2] - second[0])
+    union = first_area + second_area - intersection
+    return float(intersection / union) if union > 0 else 0.0
+
+
+def _merge_face_detections(
+    primary: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]],
+    extra: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]],
+) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]]:
+    """Combine detections and drop overlapping duplicates from tiles."""
+    merged = list(primary)
+    for location, crop, confidence in extra:
+        duplicate_index = None
+        for index, (existing_location, _, _) in enumerate(merged):
+            if _box_iou(location, existing_location) >= TILED_DETECTION_IOU_THRESHOLD:
+                duplicate_index = index
+                break
+        if duplicate_index is None:
+            merged.append((location, crop, confidence))
+            continue
+        existing_confidence = merged[duplicate_index][2]
+        if (confidence or 0.0) > (existing_confidence or 0.0):
+            merged[duplicate_index] = (location, crop, confidence)
+    return sorted(merged, key=lambda item: (item[0][0], item[0][3]))
 
 
 def build_face_id(image_path: Path | str, face_index: int) -> str:
@@ -71,7 +135,18 @@ class FaceRecognitionEngine:
                 self.detection_model = saved_model
         except Exception as exc:  # noqa: BLE001 - a broken settings file must not block startup
             logger.warning(f"Could not load detection model setting: {exc}")
-        self.detection_backends = getattr(config, 'FACE_DETECTION_BACKENDS', ["opencv", "mtcnn", "retinaface"])
+        try:
+            self.detection_backends = active_detector_backends()
+        except Exception as exc:  # noqa: BLE001 - broken settings must not block startup
+            logger.warning(f"Could not load detector backend setting: {exc}")
+            self.detection_backends = getattr(
+                config, 'FACE_DETECTION_BACKENDS', ["retinaface", "mtcnn", "opencv"]
+            )
+        try:
+            self.tiled_detection = active_tiled_detection()
+        except Exception as exc:  # noqa: BLE001 - broken settings must not block startup
+            logger.warning(f"Could not load tiled detection setting: {exc}")
+            self.tiled_detection = "auto"
         self.model_cache = {}  # Cache for model loading
         self._aligned_face_crops = OrderedDict()
         self._aligned_face_crops_lock = RLock()
@@ -82,7 +157,43 @@ class FaceRecognitionEngine:
         if model not in ("hog", "cnn"):
             raise ValueError("detection model must be 'hog' or 'cnn'")
         self.detection_model = model
+
+    def set_detector_backend(self, backend: str) -> None:
+        """Apply a saved DeepFace detector backend (or ``auto``)."""
+        backend = str(backend).strip().lower()
+        if backend not in (
+            "auto", "retinaface", "mtcnn", "opencv", "yunet",
+            "centerface", "ssd",
+        ):
+            raise ValueError("unsupported detector backend")
+        if backend == "auto":
+            self.detection_backends = list(
+                getattr(config, 'FACE_DETECTION_BACKENDS', ["retinaface", "mtcnn", "opencv"])
+            )
+        else:
+            self.detection_backends = [backend]
         
+    def set_tiled_detection(self, mode: str) -> None:
+        """Apply the saved tiled small-face detection mode."""
+        mode = str(mode).strip().lower()
+        if mode not in ("auto", "off", "always"):
+            raise ValueError("tiled detection must be 'auto', 'off' or 'always'")
+        self.tiled_detection = mode
+
+    def _should_run_tiled_detection(
+        self, image: np.ndarray, has_detections: bool
+    ) -> bool:
+        mode = getattr(self, "tiled_detection", "auto")
+        if mode == "off":
+            return False
+        if mode == "always":
+            return True
+        height, width = image.shape[:2]
+        return (
+            not has_detections
+            and max(height, width) >= TILED_DETECTION_MIN_IMAGE
+        )
+
     def detect_faces(self, image: np.ndarray) -> List[Tuple[int, int, int, int]]:
         """
         Detect faces using optimized single method for speed
@@ -100,24 +211,34 @@ class FaceRecognitionEngine:
             # installed; otherwise identical app versions silently produce
             # different embeddings depending on the machine's dependencies.
             deepface_faces = self._detect_faces_with_deepface(image)
+            if self._should_run_tiled_detection(image, bool(deepface_faces)):
+                tiled_faces = self._detect_faces_with_deepface_tiled(image)
+                if tiled_faces:
+                    deepface_faces = _merge_face_detections(
+                        deepface_faces, tiled_faces
+                    )
             if deepface_faces:
-                candidate_locations = [location for location, _ in deepface_faces]
+                candidate_locations = [location for location, _, _ in deepface_faces]
                 valid_locations = self._filter_valid_faces(
                     candidate_locations, image.shape[:2], allow_full_frame=True
                 )
                 if valid_locations:
                     valid_set = set(valid_locations)
                     crops = {}
-                    for location, crop in deepface_faces:
-                        if crop is None:
-                            continue
+                    confidences = {}
+                    for location, crop, confidence in deepface_faces:
                         normalized = self._filter_valid_faces(
                             [location], image.shape[:2], allow_full_frame=True
                         )
-                        if normalized and normalized[0] in valid_set:
+                        if not normalized or normalized[0] not in valid_set:
+                            continue
+                        confidences[normalized[0]] = confidence
+                        if crop is not None:
                             crops[normalized[0]] = crop
-                    if crops:
-                        self._remember_aligned_face_crops(image, crops)
+                    if crops or confidences:
+                        self._remember_aligned_face_crops(
+                            image, crops, confidences
+                        )
                     return valid_locations
                 logger.debug("DeepFace detections were all filtered; trying fallback detectors")
 
@@ -184,8 +305,8 @@ class FaceRecognitionEngine:
 
     def _detect_faces_with_deepface(
         self, image: np.ndarray
-    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray]]]:
-        """Return boxes and DeepFace's aligned RGB crops for detected faces."""
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]]:
+        """Return boxes, aligned RGB crops and detector confidence per face."""
         extract_faces = getattr(DeepFace, "extract_faces", None)
         if not callable(extract_faces):
             return []
@@ -202,6 +323,15 @@ class FaceRecognitionEngine:
             logger.debug("Could not prepare DeepFace detector input: %s", exc)
             return []
 
+        return self._deepface_detections_for_image(detector_image, backends)
+
+    def _deepface_detections_for_image(
+        self, detector_image: np.ndarray, backends: List[str]
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]]:
+        """Run the configured DeepFace backends on one BGR image or tile."""
+        extract_faces = getattr(DeepFace, "extract_faces", None)
+        if not callable(extract_faces):
+            return []
         for backend in backends:
             try:
                 detections = extract_faces(
@@ -230,7 +360,7 @@ class FaceRecognitionEngine:
                             face_crop = None
                         else:
                             face_crop = np.ascontiguousarray(face_crop)
-                        locations.append((location, face_crop))
+                        locations.append((location, face_crop, confidence))
                 if locations:
                     logger.debug(
                         "DeepFace/%s detected %d face(s)", backend, len(locations)
@@ -238,18 +368,79 @@ class FaceRecognitionEngine:
                     return sorted(locations, key=lambda item: (item[0][0], item[0][3]))
             except Exception as exc:  # noqa: BLE001 - try the next available backend
                 logger.debug("DeepFace/%s face detection failed: %s", backend, exc)
-
         return []
+
+    def _detect_faces_with_deepface_tiled(
+        self, image: np.ndarray
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]]:
+        """Detect small faces on overlapping tiles and map boxes to the image."""
+        if not image.ndim or image.ndim < 2:
+            return []
+        height, width = image.shape[:2]
+        if height <= 0 or width <= 0:
+            return []
+        tile_size = min(
+            TILED_DETECTION_TILE_SIZE,
+            max(TILED_DETECTION_MIN_TILE, max(height, width) // 2),
+        )
+        if width <= tile_size and height <= tile_size:
+            return []
+        overlap = max(32, int(tile_size * TILED_DETECTION_OVERLAP_RATIO))
+        x_ranges = _tile_ranges(width, tile_size, overlap)
+        y_ranges = _tile_ranges(height, tile_size, overlap)
+        try:
+            backends = list(dict.fromkeys(self.detection_backends))
+        except Exception:  # noqa: BLE001 - fall back to configured order
+            backends = ["retinaface", "mtcnn", "opencv"]
+        detections: List[
+            Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]
+        ] = []
+        for top, bottom in y_ranges:
+            for left, right in x_ranges:
+                tile = image[top:bottom, left:right]
+                if tile.size == 0:
+                    continue
+                if tile.ndim == 3 and tile.shape[2] == 3:
+                    detector_tile = cv2.cvtColor(tile, cv2.COLOR_RGB2BGR)
+                else:
+                    detector_tile = tile
+                for location, crop, confidence in self._deepface_detections_for_image(
+                    detector_tile, backends
+                ):
+                    box_top, box_right, box_bottom, box_left = location
+                    mapped = (
+                        max(0, min(height, box_top + top)),
+                        max(0, min(width, box_right + left)),
+                        max(0, min(height, box_bottom + top)),
+                        max(0, min(width, box_left + left)),
+                    )
+                    if mapped[1] <= mapped[3] or mapped[2] <= mapped[0]:
+                        continue
+                    detections.append((mapped, crop, confidence))
+        if not detections:
+            return []
+        merged = _merge_face_detections([], detections)
+        logger.debug(
+            "DeepFace tiled detection found %d unique face(s) across %d tiles",
+            len(merged),
+            len(x_ranges) * len(y_ranges),
+        )
+        return merged
 
     def _remember_aligned_face_crops(
         self,
         image: np.ndarray,
         crops: Dict[Tuple[int, int, int, int], np.ndarray],
+        confidences: Optional[Dict[Tuple[int, int, int, int], Optional[float]]] = None,
     ) -> None:
-        """Cache aligned crops without retaining full source images in memory."""
+        """Cache aligned crops/scores without retaining full source images."""
         image_key = id(image)
         with self._aligned_face_crops_lock:
-            self._aligned_face_crops[image_key] = (weakref_ref(image), dict(crops))
+            self._aligned_face_crops[image_key] = (
+                weakref_ref(image),
+                dict(crops),
+                dict(confidences or {}),
+            )
             self._aligned_face_crops.move_to_end(image_key)
             while len(self._aligned_face_crops) > 8:
                 self._aligned_face_crops.popitem(last=False)
@@ -267,6 +458,30 @@ class FaceRecognitionEngine:
                 return None
             self._aligned_face_crops.move_to_end(image_key)
             return cached[1].get(tuple(location))
+
+    def get_detection_confidence(
+        self, image: np.ndarray, location: Tuple[int, int, int, int]
+    ) -> Optional[float]:
+        """Return the primary detector's confidence for a cached face box."""
+        image_key = id(image)
+        with self._aligned_face_crops_lock:
+            cached = self._aligned_face_crops.get(image_key)
+            if cached is None or cached[0]() is not image:
+                return None
+            return cached[2].get(tuple(location))
+
+    def detect_faces_with_scores(
+        self, image: np.ndarray
+    ) -> List[Tuple[Tuple[int, int, int, int], Optional[float]]]:
+        """Return detected boxes with detector confidence where available.
+
+        Fallback detectors (dlib/Haar) do not expose a confidence; their
+        entries have ``None`` instead of an invented placeholder score.
+        """
+        return [
+            (location, self.get_detection_confidence(image, location))
+            for location in self.detect_faces(image)
+        ]
     
     def _filter_valid_faces(
         self,
@@ -482,10 +697,9 @@ class FaceRecognitionEngine:
                 model_name=model_name, 
                 enforce_detection=False,
                 detector_backend='skip',
-                # Keep DeepFace's model-compatible default preprocessing.
-                # ArcFace-specific normalization must not be applied to other
-                # model families such as Buffalo_L or Facenet512.
-                normalization='base'
+                # Each model receives the normalization defined in the model
+                # registry; model-specific scaling must never be mixed.
+                normalization=normalization_for(model_name, 'base'),
             )
             
             if isinstance(embedding, list) and len(embedding) > 0:
@@ -736,11 +950,25 @@ class FaceRecognitionEngine:
                     embedding = self.extract_face_embedding(image, face_location)
                     
                     if embedding is not None:
+                        detection_confidence = self.get_detection_confidence(
+                            image, face_location
+                        )
+                        face_crop = self.get_face_crop(image, face_location)
+                        top, right, bottom, left = face_location
+                        quality = assess_face_quality(
+                            face_crop,
+                            detection_confidence=detection_confidence,
+                            face_box_size=(right - left, bottom - top),
+                        )
                         faces_data.append({
                             "face_id": build_face_id(image_path, i),
                             "location": face_location,
                             "embedding": embedding,
-                            "embedding_size": len(embedding)
+                            "embedding_size": len(embedding),
+                            "detection_confidence": detection_confidence,
+                            "quality": quality,
+                            "quality_score": quality["quality_score"],
+                            "quality_flags": ",".join(quality["flags"]),
                         })
                         logger.debug(f"Successfully extracted embedding for face {i+1}")
                     else:

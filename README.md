@@ -88,8 +88,10 @@ above were taken in this demo mode.
 ## ✨ What the app can do
 
 - **Face search** with Buffalo_L embeddings (RetinaFace-first, aligned
-  crops), cosine ranking and an adjustable threshold (presets: Balanced /
-  High Precision / High Recall; default 0.40)
+  crops, tiled retry for small faces in large images), cosine ranking and an
+  adjustable threshold (presets: Balanced / High Precision / High Recall;
+  default 0.40). Identity grouping defaults to the conservative Maximum
+  Accuracy profile
 - **Import & index images** – locally by upload/folder, or via an authorized
   web import (authorization confirmation, `robots.txt`, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed
@@ -99,7 +101,12 @@ above were taken in this demo mode.
   (blocked vectorised centroid clustering, bounded-memory merge, DBSCAN-like
   core refinement) that stays fast and memory-bounded on large collections.
   Review groups are paginated so thousands of groups load quickly. Never
-  auto-assigned without review
+  auto-assigned without review; an opt-in incremental mode can assign new
+  faces to existing named people using vector-search candidates, adaptive
+  thresholds and permanent user corrections (off by default). An opt-in
+  background cluster optimizer finds duplicate groups with indexed searches,
+  suggests splits/outliers, protects manual identities and checkpoints
+  reversible merges
 - **Library & organization** – search, filter, CSV/ZIP export and restore,
   duplicate detection with preview list and recovery archive
 - **Backups & migration** – versioned portable ZIPs (images and embeddings

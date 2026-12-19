@@ -445,7 +445,11 @@ def delete_face_from_gallery(face_id: str, invalidate_persons_cache, invalidate_
         return False
 
 def identify_low_quality_faces(metadatas, min_face_size=30):
-    """Identify potentially low-quality or false-positive faces"""
+    """Identify potentially low-quality or false-positive faces.
+
+    Stored ``quality_score`` values from the processing pipeline are used when
+    present; detector box size remains as a fallback for older rows.
+    """
     low_quality_faces = []
 
     for metadata in metadatas:
@@ -462,11 +466,27 @@ def identify_low_quality_faces(metadatas, min_face_size=30):
             is_too_narrow = face_width < face_height * 0.6  # Very narrow faces are suspicious
             is_too_wide = face_width > face_height * 2.0    # Very wide faces are suspicious
             is_tiny_area = face_area < 900  # Less than 30x30 pixels
+            stored_quality = metadata.get('quality_score')
+            stored_low = False
+            try:
+                stored_low = float(stored_quality) < 0.35
+            except (TypeError, ValueError):
+                stored_low = False
+            flags = str(metadata.get('quality_flags') or '')
+            flagged_blurry = 'blurry' in flags
 
-            if is_too_small or is_too_narrow or is_too_wide or is_tiny_area:
+            if is_too_small or is_too_narrow or is_too_wide or is_tiny_area or stored_low or flagged_blurry:
+                reasons = []
+                if is_too_small or is_too_narrow or is_too_wide or is_tiny_area:
+                    reasons.append(f"Size: {face_width}x{face_height}px, Area: {face_area}px2")
+                if stored_low:
+                    reasons.append(f"Stored quality score: {float(stored_quality):.0%}")
+                if flagged_blurry:
+                    reasons.append("Blur flag")
                 low_quality_faces.append({
                     'face_id': metadata.get('face_id'),
-                    'reason': f"Size: {face_width}×{face_height}px, Area: {face_area}px²",
+                    'reason': "; ".join(reasons),
+                    'quality_score': stored_quality,
                     'metadata': metadata
                 })
 

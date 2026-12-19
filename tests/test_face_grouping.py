@@ -243,6 +243,70 @@ def test_grouping_scales_to_many_identities():
     assert single_group_identities >= identity_count * 0.85
 
 
+def test_merge_proposals_surface_near_threshold_groups_without_merging():
+    from face_core.face_grouping import propose_cluster_merges
+
+    basis = _basis()
+    a0 = basis[0]
+    # This group is similar to A but just below a 0.80 grouping threshold.
+    near = _variation(a0, 0.75, basis[2])
+    clusters = [
+        {"face_ids": ["A0", "A1"], "centroid": a0},
+        {"face_ids": ["N0"], "centroid": near},
+    ]
+
+    proposals = propose_cluster_merges(clusters, threshold=0.80)
+
+    assert len(proposals) == 1
+    assert proposals[0]["similarity"] == pytest.approx(0.75, abs=0.01)
+    assert set(proposals[0]["left_face_ids"] + proposals[0]["right_face_ids"]) == {"A0", "A1", "N0"}
+
+    # A user-marked different-person pair suppresses the proposal.
+    blocked = propose_cluster_merges(
+        clusters, threshold=0.80, forbidden_pairs=[("A0", "N0")]
+    )
+    assert blocked == []
+
+
+def test_split_proposals_flag_only_clearly_weak_group_members():
+    from face_core.face_grouping import propose_cluster_splits
+
+    groups = [
+        {
+            "face_ids": ["A0", "A1", "X0"],
+            "mean_similarity": 0.70,
+            "min_similarity": 0.20,
+            "faces": [
+                {"face_id": "A0", "group_similarity": 0.90},
+                {"face_id": "A1", "group_similarity": 0.88},
+                {"face_id": "X0", "group_similarity": 0.20},
+            ],
+        },
+        {
+            "face_ids": ["B0", "B1"],
+            "mean_similarity": 0.80,
+            "min_similarity": 0.70,
+            "faces": [
+                {"face_id": "B0", "group_similarity": 0.82},
+                {"face_id": "B1", "group_similarity": 0.78},
+            ],
+        },
+        {
+            "face_ids": ["C0"],
+            "mean_similarity": 1.0,
+            "min_similarity": 1.0,
+            "faces": [{"face_id": "C0", "group_similarity": 1.0}],
+        },
+    ]
+
+    proposals = propose_cluster_splits(groups, threshold=0.60)
+
+    assert len(proposals) == 1
+    assert proposals[0]["face_id"] == "X0"
+    assert proposals[0]["other_face_ids"] == ["A0", "A1"]
+    assert proposals[0]["similarity"] == pytest.approx(0.20)
+
+
 def test_density_refinement_moves_only_unambiguous_small_clusters():
     from face_core.face_grouping import _refine_small_clusters
 

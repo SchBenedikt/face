@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from face_core.evaluation_metrics import verification_metrics
 from face_core.face_recognition_engine import FaceRecognitionEngine
 from face_core.settings_store import active_embedding_model, active_embedding_pipeline_version
 
@@ -141,7 +142,7 @@ def evaluate_lfw_pairs(
         if left_vector is None or right_vector is None:
             skipped_pairs += 1
             continue
-        score = float(np.clip(np.dot(left_vector, right_vector), 0.0, 1.0))
+        score = float(np.clip(np.dot(left_vector, right_vector), -1.0, 1.0))
         (same_scores if targets[pair_index] == 1 else different_scores).append(score)
 
     metrics = []
@@ -156,6 +157,16 @@ def evaluate_lfw_pairs(
                 if different_scores else None
             ),
         })
+    labels = np.asarray(
+        [True] * len(same_scores) + [False] * len(different_scores), dtype=bool
+    )
+    scores = np.asarray(same_scores + different_scores, dtype=np.float64)
+    verification = verification_metrics(
+        labels,
+        scores,
+        threshold=thresholds[0] if thresholds else 0.40,
+        thresholds=thresholds,
+    )
 
     return {
         "dataset": "LFW test pairs sample",
@@ -174,6 +185,7 @@ def evaluate_lfw_pairs(
         "different_person_median_cosine": float(np.median(different_scores)) if different_scores else None,
         "elapsed_seconds": round(time.monotonic() - started, 2),
         "threshold_metrics": metrics,
+        "verification_metrics": verification,
     }
 
 

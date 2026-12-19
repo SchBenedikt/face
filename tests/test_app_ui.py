@@ -414,6 +414,12 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
         "max_results": 7,
         "batch_size": 16,
         "detection_model": "cnn",
+        "detector_backend": "auto",
+        "tiled_detection": "auto",
+        "incremental_assignment": "off",
+        "cluster_optimization": "off",
+        "cluster_optimization_interval_hours": 24,
+        "recognition_profile": "maximum_accuracy",
     }
 
     # A fresh AppTest is a new session: the values must come from disk.

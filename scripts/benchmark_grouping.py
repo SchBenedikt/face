@@ -22,6 +22,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from face_core.evaluation_metrics import clustering_metrics  # noqa: E402
 from face_core.face_grouping import (  # noqa: E402
     _merge_close_clusters,
     group_embeddings,
@@ -87,7 +88,8 @@ def evaluate(clusters: list[list[int]], labels: np.ndarray) -> tuple:
     precision = tp / max(1, tp + fp)
     recall = tp / max(1, tp + fn)
     f1 = 2 * precision * recall / max(1e-9, precision + recall)
-    return purity, precision, recall, f1, len(clusters)
+    quality = clustering_metrics(labels.tolist(), assignment.tolist())
+    return purity, precision, recall, f1, len(clusters), quality
 
 
 def legacy_group(ids, embeddings, threshold, margin=0.04):
@@ -129,6 +131,53 @@ def legacy_group(ids, embeddings, threshold, margin=0.04):
     members = _merge_close_clusters(members, centroids[:cluster_count].copy(), threshold)
     index_by_id = {face_id: index for index, face_id in enumerate(ids)}
     return [[index_by_id[face_id] for face_id, _ in cluster] for cluster in members]
+
+
+def agglomerative_average_group(ids, embeddings, threshold):
+    """Optional reference: average-linkage agglomerative clustering.
+
+    Uses precomputed cosine distances and requires scikit-learn, which is an
+    optional evaluation dependency (not part of the runtime requirements).
+    """
+    from sklearn.cluster import AgglomerativeClustering
+
+    matrix = np.stack(embeddings).astype(np.float32)
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+    distances = np.clip(1.0 - matrix @ matrix.T, 0.0, 2.0)
+    labels = AgglomerativeClustering(
+        n_clusters=None,
+        metric="precomputed",
+        linkage="average",
+        distance_threshold=1.0 - threshold,
+    ).fit_predict(distances)
+    clusters: dict[int, list[int]] = {}
+    for index, label in enumerate(labels.tolist()):
+        clusters.setdefault(int(label), []).append(index)
+    return list(clusters.values())
+
+
+def hdbscan_group(ids, embeddings, threshold, min_cluster_size=3):
+    """Optional reference: HDBSCAN if the optional hdbscan package is installed."""
+    import hdbscan
+
+    matrix = np.stack(embeddings).astype(np.float32)
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+    distances = np.clip(1.0 - matrix @ matrix.T, 0.0, 2.0)
+    labels = hdbscan.HDBSCAN(
+        min_cluster_size=min_cluster_size,
+        metric="precomputed",
+        cluster_selection_epsilon=1.0 - threshold,
+    ).fit_predict(distances)
+    clusters: dict[int, list[int]] = {}
+    next_singleton = -1
+    for index, label in enumerate(labels.tolist()):
+        if label < 0:
+            # Keep noise points reviewable as single-face groups.
+            clusters[next_singleton] = [index]
+            next_singleton -= 1
+        else:
+            clusters.setdefault(int(label), []).append(index)
+    return list(clusters.values())
 
 
 def immich_group(ids, embeddings, threshold, min_faces=3):
@@ -191,15 +240,39 @@ def main() -> int:
         ("hybrid (core_min_size=1)", lambda: hybrid_clusters(core_min_size=1)),
         ("immich-style kNN (min_faces=3)", lambda: immich_group(ids, embeddings, THRESHOLD)),
     ]
+    try:
+        import sklearn  # noqa: F401
+        runs.append((
+            "agglomerative avg (sklearn)",
+            lambda: agglomerative_average_group(ids, embeddings, THRESHOLD),
+        ))
+    except Exception:
+        print("note: scikit-learn not installed; skipping agglomerative baseline")
+    try:
+        import hdbscan  # noqa: F401
+        runs.append((
+            "HDBSCAN (optional)",
+            lambda: hdbscan_group(ids, embeddings, THRESHOLD),
+        ))
+    except Exception:
+        print("note: hdbscan not installed; skipping HDBSCAN baseline")
     for name, runner in runs:
         started = time.perf_counter()
         clusters = runner()
         elapsed = time.perf_counter() - started
-        purity, precision, recall, f1, cluster_count = evaluate(clusters, labels)
+        purity, precision, recall, f1, cluster_count, quality = evaluate(
+            clusters, labels
+        )
+        bcubed_f1 = quality["bcubed_f1"]
+        ari = quality["ari"]
+        fragmentation = quality["identity_fragmentation"]
+        false_merges = quality["false_merge_clusters"]
         print(
             f"{name:32s} time={elapsed:5.2f}s clusters={cluster_count:4d} "
             f"purity={purity:.3f} precision={precision:.3f} "
-            f"recall={recall:.3f} f1={f1:.3f}"
+            f"recall={recall:.3f} f1={f1:.3f} "
+            f"bcubed_f1={bcubed_f1:.3f} ari={ari:.3f} "
+            f"fragmentation={fragmentation:.3f} false_merges={false_merges}"
         )
 
     rng = np.random.default_rng(3)
