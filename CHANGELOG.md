@@ -25,6 +25,8 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   when `min_score` is set. RetinaFace-only detection with the
   `maximum_accuracy` minimum confidence of 0.55 (`min_score=0.6` in Nextcloud)
   produced no false detections on the validation set.
+- Cluster optimization no longer marks a completed run as cancelled when a
+  cancel request arrives after the final candidate chunk has finished.
 
 ## [1.5.0] – 2026-12-20
 
