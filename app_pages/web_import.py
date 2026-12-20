@@ -12,7 +12,8 @@ def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_prove
     st.header("Web import", icon=":material/language:")
     st.warning(
         "Only scrape images from domains and for purposes you are authorized to use. "
-        "The crawler is restricted to the hostname entered, follows robots.txt, and blocks private-network targets."
+        "The crawler stays on the entered hostname and its linked same-site pages, "
+        "ignores robots.txt rules, and blocks private-network targets."
     )
 
     tab1, tab2 = st.tabs(["Scrape New Sites", "Scraped Images"])
@@ -43,8 +44,9 @@ def render_web_import_page(parse_scrape_urls, run_coroutine, display_image_prove
                 value=False,
                 key="scrape_unlimited_images",
                 help=(
-                    "Crawl every discovered page and download every image found. "
-                    "robots.txt, the approved hostname and the request safety budget still apply."
+                    "Crawl linked same-site pages and download every image found. "
+                    "The approved hostname and the request safety budget still apply; "
+                    "robots.txt is not checked."
                 ),
             )
 

@@ -17,7 +17,6 @@ import hashlib
 import re
 import socket
 import xml.etree.ElementTree as ET
-import urllib.robotparser
 
 from face_core.config import SCRAPED_DIR, MAX_IMAGES_PER_SITE, SUPPORTED_IMAGE_FORMATS
 from face_core.utils import is_valid_image_file, calculate_image_hash
@@ -118,7 +117,7 @@ class AdvancedImageScraper:
         self.approved_hosts: Set[str] = set()
         self.pinned_host: str = ""
         self.pinned_address: str = ""
-        self.robots_parser: Optional[urllib.robotparser.RobotFileParser] = None
+        self._playwright = None
         self.request_budget = HostRequestBudget()
         self.session_stats = {
             "pages_visited": 0,
@@ -181,6 +180,7 @@ class AdvancedImageScraper:
         """
         try:
             playwright = await async_playwright().start()
+            self._playwright = playwright
             
             # Launch browser with optimized settings for comprehensive crawling
             launch_args = [
@@ -256,6 +256,19 @@ class AdvancedImageScraper:
                 ) from e
             raise
 
+    async def close_browser(self, browser: Any) -> None:
+        """Close the browser and stop Playwright's driver process cleanly."""
+        try:
+            await browser.close()
+        finally:
+            playwright = self._playwright
+            self._playwright = None
+            if playwright is not None:
+                try:
+                    await playwright.stop()
+                except Exception:
+                    pass
+
     def _host_in_approved_scope(self, host: str) -> bool:
         normalized = (host or "").casefold().rstrip(".")
         for approved in self.approved_hosts:
@@ -264,7 +277,7 @@ class AdvancedImageScraper:
                 return True
         return False
 
-    async def _url_is_allowed(self, url: str, *, check_robots: bool = True) -> tuple[bool, str]:
+    async def _url_is_allowed(self, url: str) -> tuple[bool, str]:
         parsed = urlparse(url)
         host = (parsed.hostname or "").casefold().rstrip(".")
         if not self._host_in_approved_scope(host):
@@ -272,15 +285,9 @@ class AdvancedImageScraper:
         approved_hosts = self.approved_hosts if host in {
             item.casefold().rstrip(".") for item in self.approved_hosts
         } else {host}
-        allowed, reason = await asyncio.to_thread(
+        return await asyncio.to_thread(
             approved_public_url, url, approved_hosts
         )
-        if not allowed:
-            return allowed, reason
-        if check_robots and self.robots_parser is not None:
-            if not self.robots_parser.can_fetch("FaceImageCollector", url):
-                return False, "robots.txt disallows this URL."
-        return True, ""
 
     async def _public_url_is_allowed(self, url: str) -> tuple[bool, str]:
         """Allow any public HTTP(S) URL (used for images/CDN resources)."""
@@ -297,7 +304,7 @@ class AdvancedImageScraper:
         parsed = urlparse(url)
         host = (parsed.hostname or "").casefold().rstrip(".")
         if self._host_in_approved_scope(host):
-            # Same-site URLs must still obey robots.txt and the host scope.
+            # Same-site URLs must still stay inside the approved host scope.
             return False, scoped_reason
         # Images or redirects hosted on a CDN/public image host.
         return await self._public_url_is_allowed(url)
@@ -316,15 +323,15 @@ class AdvancedImageScraper:
             pinned[self.pinned_host] = self.pinned_address
         return aiohttp.TCPConnector(resolver=_PublicHostResolver(pinned), **options)
 
-    async def _request_is_allowed(self, url: str, *, check_robots: bool = True) -> bool:
+    async def _request_is_allowed(self, url: str) -> bool:
         """Validate and consume one paced request from the hostname budget."""
-        allowed, _reason = await self._url_is_allowed(url, check_robots=check_robots)
+        allowed, _reason = await self._url_is_allowed(url)
         if not allowed:
             return False
         return await self.request_budget.acquire(urlparse(url).hostname or "")
 
     async def _download_request_is_allowed(self, url: str) -> bool:
-        if await self._request_is_allowed(url, check_robots=True):
+        if await self._request_is_allowed(url):
             return True
         parsed = urlparse(url)
         host = (parsed.hostname or "").casefold().rstrip(".")
@@ -335,13 +342,15 @@ class AdvancedImageScraper:
             return False
         return await self.request_budget.acquire(host)
 
-    async def _set_approved_host_and_robots(self, base_url: str) -> tuple[bool, str]:
+    async def _set_approved_host(self, base_url: str) -> tuple[bool, str]:
         host = (urlparse(base_url).hostname or "").casefold().rstrip(".")
         if not host:
             return False, "The URL does not contain a hostname."
         self.approved_hosts = {host}
-        self.robots_parser = None
-        allowed, reason = await self._url_is_allowed(base_url, check_robots=False)
+        # Bare and www variants commonly redirect to each other.
+        if host.startswith("www.") and len(host) > 4:
+            self.approved_hosts.add(host[4:])
+        allowed, reason = await self._url_is_allowed(base_url)
         if not allowed:
             return False, reason
         parsed = urlparse(base_url)
@@ -362,52 +371,7 @@ class AdvancedImageScraper:
                 return False, "Secure crawling requires an approved public IPv4 address."
             self.pinned_host = host
             self.pinned_address = ipv4_addresses[0]
-
-        robots_url = urljoin(base_url, "/robots.txt")
-        parser = urllib.robotparser.RobotFileParser()
-        parser.set_url(robots_url)
-        timeout = aiohttp.ClientTimeout(total=10)
-        redirects_followed = 0
-        async with aiohttp.ClientSession(
-            connector=self._public_connector(), timeout=timeout
-        ) as session:
-            while True:
-                robots_allowed, reason = await self._url_is_allowed(
-                    robots_url, check_robots=False
-                )
-                if not robots_allowed:
-                    return False, reason
-                if not await self._request_is_allowed(robots_url, check_robots=False):
-                    return False, "The approved host request budget was exhausted."
-                async with session.get(robots_url, allow_redirects=False) as response:
-                    status = response.status
-                    if status in (301, 302, 303, 307, 308):
-                        location = response.headers.get("Location") or response.headers.get("location")
-                        if not location:
-                            return False, "robots.txt redirected without a target URL."
-                        redirects_followed += 1
-                        if redirects_followed > 4:
-                            return False, "robots.txt redirected too many times."
-                        robots_url = urljoin(robots_url, location)
-                        continue
-                    if status == 200:
-                        parser.parse((await response.text()).splitlines())
-                    elif 400 <= status < 500 and status != 429:
-                        # RFC 9309: an unavailable robots.txt (4xx) means the
-                        # site does not publish restrictions. Many sites return
-                        # 403 from a CDN even though the site itself is public.
-                        parser.parse(["User-agent: *", "Allow: /"])
-                    elif status == 429 or 500 <= status < 600:
-                        return False, (
-                            f"robots.txt is temporarily unavailable (HTTP {status}). "
-                            "Please try again later."
-                        )
-                    else:
-                        return False, f"robots.txt could not be checked (HTTP {status})."
-                    break
-        self.robots_parser = parser
         return True, ""
-    
     async def discover_all_pages(self, base_url: str, page: Page) -> Set[str]:
         """
         Discover all pages on a website through multiple methods
@@ -462,10 +426,9 @@ class AdvancedImageScraper:
             # Common sitemap locations
             sitemap_paths = [
                 '/sitemap.xml',
-                '/sitemap_index.xml', 
+                '/sitemap_index.xml',
                 '/wp-sitemap.xml',
                 '/sitemaps.xml',
-                '/robots.txt'  # Will parse for sitemap references
             ]
             
             async with aiohttp.ClientSession(connector=self._public_connector()) as session:
@@ -478,16 +441,9 @@ class AdvancedImageScraper:
                             if response.status == 200:
                                 content = await response.text()
                                 
-                                if path == '/robots.txt':
-                                    # Parse robots.txt for sitemap references
-                                    sitemap_refs = re.findall(r'Sitemap:\s*(.+)', content, re.IGNORECASE)
-                                    for ref in sitemap_refs:
-                                        ref_urls = await self._parse_sitemap_xml(ref.strip())
-                                        sitemap_urls.update(ref_urls)
-                                else:
-                                    # Parse XML sitemap
-                                    urls = await self._parse_sitemap_xml_content(content)
-                                    sitemap_urls.update(urls)
+                                # Parse XML sitemap
+                                urls = await self._parse_sitemap_xml_content(content)
+                                sitemap_urls.update(urls)
                                     
                     except Exception as e:
                         logger.debug(f"Could not access {path}: {e}")
@@ -1021,8 +977,12 @@ class AdvancedImageScraper:
             List of image URLs
         """
         try:
-            # Wait for page to load completely
-            await page.wait_for_load_state("networkidle", timeout=30000)
+            # The page has already reached domcontentloaded; do not block on
+            # networkidle, which never settles on ad-heavy or streaming sites.
+            try:
+                await page.wait_for_load_state("networkidle", timeout=3000)
+            except Exception:
+                pass
             
             # Enhanced image detection with JavaScript
             image_urls = await page.evaluate("""
@@ -1270,8 +1230,9 @@ class AdvancedImageScraper:
         """
         Download a single image with exact original quality preservation.
 
-        Redirects are followed manually after validating each target (robots
-        and public-address checks stay active), and URLs without a file
+        Redirects are followed manually after validating each target (host and
+        public-address checks stay active; robots.txt is not consulted), and
+        URLs without a file
         extension get an extension from the response Content-Type.
         """
         source_url = url
@@ -1300,7 +1261,7 @@ class AdvancedImageScraper:
             headers = {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-                'Accept-Encoding': 'gzip, deflate, br',
+                'Accept-Encoding': 'gzip, deflate',
                 'Accept-Language': 'en-US,en;q=0.9',
                 'Connection': 'keep-alive',
                 'Referer': source_url,
@@ -1488,6 +1449,117 @@ class AdvancedImageScraper:
             logger.error(f"Error validating image {file_path}: {e}")
             return False
     
+    async def _crawl_for_images(
+        self,
+        base_url: str,
+        page: Page,
+        max_images: int = 0,
+        *,
+        max_pages: Optional[int] = None,
+        max_depth: int = 2,
+    ) -> tuple[List[str], Set[str]]:
+        """Visit the entered page and a bounded set of same-site links once.
+
+        Stops as soon as enough images are found for a limited import. This
+        avoids spending minutes on site-wide navigation before downloading
+        anything. robots.txt rules are deliberately not consulted.
+        """
+        if max_pages is None:
+            if max_images > 0:
+                max_pages = min(30, max(4, int(max_images)))
+            else:
+                max_pages = 100
+        max_pages = max(1, int(max_pages))
+        queue: list[tuple[str, int]] = [(base_url, 0)]
+        visited: Set[str] = set()
+        images: List[str] = []
+        seen_images: Set[str] = set()
+        non_page_extensions = (
+            '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.zip', '.rar', '.exe',
+            '.mp3', '.mp4', '.avi', '.mov', '.css', '.js', '.json', '.xml',
+        )
+
+        while queue and len(visited) < max_pages:
+            page_url, depth = queue.pop(0)
+            key = page_url.split('#', 1)[0]
+            if key in visited:
+                continue
+            parsed = urlparse(key)
+            if parsed.scheme not in ('http', 'https'):
+                continue
+            host = (parsed.hostname or '').casefold().rstrip('.')
+            if not self._host_in_approved_scope(host):
+                continue
+            if not (await self._url_is_allowed(key))[0]:
+                continue
+            if self.request_budget.remaining(host) <= 0:
+                logger.warning('Request budget exhausted; stopping page crawl at %s', key)
+                self.session_stats['budget_exhausted'] = 1
+                break
+            visited.add(key)
+            self.visited_pages.add(key)
+            if self.is_direct_image_url(key):
+                if key not in seen_images:
+                    seen_images.add(key)
+                    images.append(key)
+                continue
+            try:
+                logger.info('Crawling page %s/%s: %s', len(visited), max_pages, key)
+                await page.goto(key, wait_until='domcontentloaded', timeout=30000)
+                try:
+                    await page.wait_for_timeout(300)
+                except Exception:
+                    pass
+                page_images = await self.find_highest_quality_images(page, key)
+                if not page_images:
+                    page_images = await self.find_image_urls(page, key)
+                for image_url in page_images:
+                    if image_url not in seen_images:
+                        seen_images.add(image_url)
+                        images.append(image_url)
+                self.session_stats['pages_visited'] += 1
+                if max_images > 0 and len(images) >= max_images:
+                    break
+                if depth >= max_depth:
+                    continue
+                try:
+                    links = await page.evaluate(
+                        "() => Array.from(document.querySelectorAll('a[href]'))"
+                        ".map(link => link.href).filter(Boolean)"
+                    )
+                except Exception:
+                    links = []
+                queued = {item[0] for item in queue}
+                for link in links or []:
+                    try:
+                        if not isinstance(link, str) or not link.startswith(('http://', 'https://')):
+                            continue
+                        link = link.split('#', 1)[0]
+                        if link in visited or link in queued:
+                            continue
+                        link_parsed = urlparse(link)
+                        link_host = (link_parsed.hostname or '').casefold().rstrip('.')
+                        if not self._host_in_approved_scope(link_host):
+                            continue
+                        if self.is_direct_image_url(link):
+                            if link not in seen_images:
+                                seen_images.add(link)
+                                images.append(link)
+                            continue
+                        if any(link_parsed.path.lower().endswith(ext) for ext in non_page_extensions):
+                            continue
+                        queue.append((link, depth + 1))
+                        queued.add(link)
+                    except Exception:
+                        continue
+                if len(queue) > max_pages * 5:
+                    queue = queue[: max_pages * 5]
+                await asyncio.sleep(0.1)
+            except Exception as exc:
+                logger.warning('Could not crawl %s: %s', key, exc)
+                self.session_stats['errors'] += 1
+        return images, visited
+
     async def scrape_website(
         self,
         url: str,
@@ -1516,7 +1588,8 @@ class AdvancedImageScraper:
                 }
             if _reset_budget:
                 self.request_budget.reset()
-            safe, reason = await self._set_approved_host_and_robots(url)
+            self.visited_pages = set()
+            safe, reason = await self._set_approved_host(url)
             if not safe:
                 return {"success": False, "url": url, "error": reason, "images_downloaded": 0}
             if max_images is None:
@@ -1563,7 +1636,7 @@ class AdvancedImageScraper:
                     result["success"] = False
                     result["error"] = (
                         "The image could not be downloaded. Check that the URL is "
-                        "public, allowed by robots.txt and points to a supported image."
+                        "public and points to a supported image format."
                     )
                 return result
             
@@ -1571,94 +1644,41 @@ class AdvancedImageScraper:
             browser, page = await self.setup_browser()
             
             try:
-                # Phase 1: Discover all pages on the website
-                logger.info("Phase 1: Discovering all pages...")
-                all_pages = await self.discover_all_pages(url, page)
-                logger.info(f"Discovered {len(all_pages)} total pages")
-                
-                # Phase 2: Directory probing is disabled; only linked pages
-                # and sitemap entries are used.
-                directory_images = []
-                
-                # Phase 3: Crawl all discovered pages for images
-                logger.info("Phase 3: Extracting images from all pages...")
-                all_image_urls = set(directory_images)
-                
-                # Crawl every discovered page (bounded by the request budget).
-                ordered_pages = sorted(
-                    all_pages,
-                    key=lambda item: (
-                        0 if item.rstrip("/") == url.rstrip("/") else 1,
-                        item,
-                    ),
+                logger.info("Crawling page and linked pages for images...")
+                all_image_urls, _visited = await self._crawl_for_images(
+                    url, page, max_images
                 )
-                pages_to_crawl = []
-                for page_url in ordered_pages:
-                    if (await self._url_is_allowed(page_url))[0]:
-                        pages_to_crawl.append(page_url)
-                
-                for i, page_url in enumerate(pages_to_crawl):
-                    try:
-                        if page_url in self.visited_pages:
-                            continue
-
-                        page_host = urlparse(page_url).hostname or ""
-                        if self.request_budget.remaining(page_host) <= 0:
-                            logger.warning(
-                                "Request budget exhausted; stopping page crawl at %s", page_url
-                            )
-                            self.session_stats["budget_exhausted"] = 1
-                            break
-                            
-                        # Check if this is a direct image URL
-                        if self.is_direct_image_url(page_url):
-                            logger.info(f"Found direct image URL {i+1}/{len(pages_to_crawl)}: {page_url}")
-                            all_image_urls.add(page_url)
-                            continue
-                            
-                        logger.info(f"Crawling page {i+1}/{len(pages_to_crawl)}: {page_url}")
-                        await page.goto(page_url, wait_until="domcontentloaded", timeout=30000)
-                        
-                        # Find images on this page with quality prioritization
-                        page_images = await self.find_highest_quality_images(page, page_url)
-                        if not page_images:
-                            # Fallback to standard method if quality detection fails
-                            page_images = await self.find_image_urls(page, page_url)
-                        all_image_urls.update(page_images)
-                        
-                        self.visited_pages.add(page_url)
-                        self.session_stats["pages_visited"] += 1
-                        
-                        # Small delay between pages (guard also paces requests)
-                        await asyncio.sleep(0.2)
-                        
-                    except Exception as e:
-                        logger.error(f"Error crawling page {page_url}: {e}")
-                        self.session_stats["errors"] += 1
-                        continue
-                
-                # Convert to list and update stats. Same-site URLs must obey
-                # robots.txt; CDN/external image hosts are checked as public.
-                image_urls = []
-                for image_url in sorted(all_image_urls):
+                image_candidates = []
+                for image_url in all_image_urls:
                     allowed, _reason = await self._image_download_url_is_allowed(image_url)
                     if allowed:
-                        image_urls.append(image_url)
+                        image_candidates.append(image_url)
+                image_urls = self._prioritize_highest_quality_images(image_candidates)
                 total_found = len(image_urls)
                 self.session_stats["images_found"] = total_found
-                
                 logger.info(f"Total unique images discovered: {total_found}")
-                
-                # Phase 4: Apply image limit only when a limit is configured
-                # (0 = download all discovered images).
+
+                if total_found == 0:
+                    return {
+                        "success": False,
+                        "url": url,
+                        "output_directory": str(output_dir),
+                        "pages_discovered": len(_visited),
+                        "pages_crawled": len(_visited),
+                        "images_found": 0,
+                        "images_selected": 0,
+                        "images_downloaded": 0,
+                        "error": "No images were found on this page or its linked pages.",
+                        "stats": self.session_stats.copy(),
+                    }
+
                 if max_images > 0 and total_found > max_images:
                     image_urls = image_urls[:max_images]
                     logger.info(f"Limiting to {max_images} images from {total_found} found")
                 else:
                     logger.info(f"Downloading all {total_found} images found")
-                
-                # Phase 5: Download all discovered images with duplicate detection
-                logger.info("Phase 5: Downloading images...")
+
+                logger.info("Downloading images...")
                 connector = self._public_connector(limit=2, limit_per_host=2)
                 timeout = aiohttp.ClientTimeout(total=300)
                 
@@ -1691,21 +1711,30 @@ class AdvancedImageScraper:
                             self.session_stats["errors"] += 1
                 
                 logger.info(f"Scraping complete! Downloaded {successful_downloads} images")
-                
-                return {
-                    "success": True,
+                success = bool(
+                    successful_downloads > 0
+                    or self.session_stats["duplicates_skipped"] > 0
+                )
+                result = {
+                    "success": success,
                     "url": url,
                     "output_directory": str(output_dir),
-                    "pages_discovered": len(all_pages),
-                    "pages_crawled": len(self.visited_pages),
+                    "pages_discovered": len(_visited),
+                    "pages_crawled": len(_visited),
                     "images_found": total_found,
                     "images_selected": len(image_urls),
                     "images_downloaded": successful_downloads,
                     "stats": self.session_stats.copy()
                 }
+                if not success:
+                    result["error"] = (
+                        f"Found {total_found} image link(s), but none could be "
+                        "downloaded (HTTP errors, unsupported formats or blocked URLs)."
+                    )
+                return result
                 
             finally:
-                await browser.close()
+                await self.close_browser(browser)
                 
         except Exception as e:
             logger.error(f"Error scraping website {url}: {e}")
@@ -1762,9 +1791,11 @@ class AdvancedImageScraper:
             # Reset stats for each site
             self.session_stats = {
                 "pages_visited": 0,
+                "pages_discovered": 0,
                 "images_found": 0,
                 "images_downloaded": 0,
                 "duplicates_skipped": 0,
+                "directories_scanned": 0,
                 "budget_exhausted": 0,
                 "errors": 0
             }
@@ -1794,8 +1825,8 @@ class AdvancedImageScraper:
             )
             results.append(result)
             
-            # Add delay between sites
-            await asyncio.sleep(2)
+            # Small pause between sites; the request budget still paces hosts.
+            await asyncio.sleep(0.25)
         
         return results
     
@@ -1848,7 +1879,8 @@ class AdvancedImageScraper:
                     "images_downloaded": 0,
                 }
             self.request_budget.reset()
-            safe, reason = await self._set_approved_host_and_robots(url)
+            self.visited_pages = set()
+            safe, reason = await self._set_approved_host(url)
             if not safe:
                 return {"success": False, "url": url, "error": reason, "images_downloaded": 0}
             max_images = max(1, min(int(max_images or MAX_IMAGES_PER_SITE), 500))
@@ -1867,79 +1899,65 @@ class AdvancedImageScraper:
             page.set_default_timeout(timeout * 1000)
             
             try:
-                # Phase 1: Enhanced page discovery
-                logger.info("Phase 1: Enhanced page discovery...")
-                all_pages = await self.discover_all_pages_enhanced(url, page, crawl_depth)
-                
-                # Phase 2: Quality-focused image discovery
-                logger.info("Phase 2: Quality-focused image discovery...")
-                all_image_urls = set()
-                
-                # Discover from directories first (often highest quality)
-                # Directory probing is disabled. Use only linked page images.
-                
-                # Crawl pages for images with quality priority
-                pages_to_crawl = list(all_pages)[:min(50, len(all_pages))]
-                
-                for i, page_url in enumerate(pages_to_crawl):
-                    try:
-                        # Check if this is a direct image URL
-                        if self.is_direct_image_url(page_url):
-                            logger.info(f"Found direct image URL {i+1}/{len(pages_to_crawl)}: {page_url}")
-                            all_image_urls.add(page_url)
-                            continue
-                        
-                        logger.info(f"Crawling page {i+1}/{len(pages_to_crawl)}: {page_url}")
-                        await page.goto(page_url, wait_until="domcontentloaded")
-                        
-                        if quality_priority == "Highest":
-                            page_images = await self.find_highest_quality_images(page, page_url)
-                        else:
-                            page_images = await self.find_image_urls(page, page_url)
-                        
-                        all_image_urls.update(page_images)
-                        self.session_stats["pages_visited"] += 1
-                        
-                        # Small delay
-                        await asyncio.sleep(0.5)
-                        
-                    except Exception as e:
-                        logger.error(f"Error crawling page {page_url}: {e}")
-                        continue
-                
-                # Convert to list and apply quality sorting
-                image_urls = await self.sort_images_by_quality(list(all_image_urls), quality_priority)
-                
-                # Apply limit if specified
+                all_image_urls, visited = await self._crawl_for_images(
+                    url, page, max_images, max_depth=max(1, int(crawl_depth))
+                )
+                image_candidates = []
+                for image_url in all_image_urls:
+                    allowed, _reason = await self._image_download_url_is_allowed(image_url)
+                    if allowed:
+                        image_candidates.append(image_url)
+                image_urls = await self.sort_images_by_quality(
+                    image_candidates, quality_priority
+                )
                 if max_images > 0:
                     image_urls = image_urls[:max_images]
-                
-                self.session_stats["images_found"] = len(image_urls)
-                logger.info(f"Found {len(image_urls)} quality-sorted images")
-                
-                # Phase 3: Enhanced downloading
-                logger.info("Phase 3: Enhanced downloading...")
+                total_found = len(image_urls)
+                self.session_stats["images_found"] = total_found
+                logger.info(f"Found {total_found} quality-sorted images")
+                if total_found == 0:
+                    return {
+                        "success": False,
+                        "url": url,
+                        "output_directory": str(output_dir),
+                        "pages_discovered": len(visited),
+                        "pages_crawled": len(visited),
+                        "images_found": 0,
+                        "images_downloaded": 0,
+                        "error": "No images were found on this page or its linked pages.",
+                        "stats": self.session_stats.copy(),
+                    }
+                logger.info("Enhanced downloading...")
                 successful_downloads = await self.download_images_enhanced(
                     image_urls,
                     output_dir,
                     authorization_confirmed=authorization_confirmed,
                 )
-                
-                return {
-                    "success": True,
+                success = bool(
+                    successful_downloads > 0
+                    or self.session_stats["duplicates_skipped"] > 0
+                )
+                result = {
+                    "success": success,
                     "url": url,
                     "output_directory": str(output_dir),
-                    "pages_discovered": len(all_pages),
-                    "pages_crawled": len(pages_to_crawl),
-                    "images_found": len(image_urls),
+                    "pages_discovered": len(visited),
+                    "pages_crawled": len(visited),
+                    "images_found": total_found,
                     "images_downloaded": successful_downloads,
                     "quality_priority": quality_priority,
                     "crawl_depth": crawl_depth,
                     "stats": self.session_stats.copy()
                 }
+                if not success:
+                    result["error"] = (
+                        f"Found {total_found} image link(s), but none could be "
+                        "downloaded (HTTP errors, unsupported formats or blocked URLs)."
+                    )
+                return result
                 
             finally:
-                await browser.close()
+                await self.close_browser(browser)
                 
         except Exception as e:
             logger.error(f"Error in enhanced scraping: {e}")
@@ -1951,30 +1969,18 @@ class AdvancedImageScraper:
             }
 
     async def discover_all_pages_enhanced(self, base_url: str, page: Page, max_depth: int) -> Set[str]:
-        """Enhanced page discovery with better depth control"""
+        """Enhanced page discovery with better depth control.
+
+        Only same-site links and XML sitemaps are used; robots.txt is ignored.
+        """
         discovered = await self.discover_all_pages(base_url, page)
-        
-        # Additional discovery methods for enhanced mode
-        try:
-            # Check robots.txt for additional sitemaps
-            robots_url = urljoin(base_url, "/robots.txt")
-            async with aiohttp.ClientSession(connector=self._public_connector()) as session:
-                try:
-                    if not await self._request_is_allowed(robots_url, check_robots=False):
-                        return discovered
-                    async with session.get(robots_url, timeout=aiohttp.ClientTimeout(total=10), allow_redirects=False) as response:
-                        if response.status == 200:
-                            robots_content = await response.text()
-                            sitemap_urls = re.findall(r'Sitemap:\s*(.+)', robots_content, re.IGNORECASE)
-                            for sitemap_url in sitemap_urls:
-                                sitemap_pages = await self._parse_sitemap_xml(sitemap_url.strip())
-                                discovered.update(sitemap_pages)
-                except:
-                    pass
-                    
-        except Exception as e:
-            logger.debug(f"Enhanced discovery error: {e}")
-        
+        for sitemap_path in ('/sitemap.xml', '/sitemap_index.xml', '/wp-sitemap.xml'):
+            try:
+                discovered.update(
+                    await self._parse_sitemap_xml(urljoin(base_url, sitemap_path))
+                )
+            except Exception:
+                continue
         return discovered
 
     async def sort_images_by_quality(self, image_urls: List[str], priority: str) -> List[str]:

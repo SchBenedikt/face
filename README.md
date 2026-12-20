@@ -103,7 +103,7 @@ above were taken in this demo mode.
   default 0.40). Identity grouping defaults to the conservative Maximum
   Accuracy profile
 - **Import & index images** – locally by upload/folder, or via an authorized
-  web import (authorization confirmation, `robots.txt`, public-host checks,
+  web import (authorization confirmation, no robots.txt check, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed
   limit per hostname)
 - **Manage people** – assign names, and turn similar unnamed faces into

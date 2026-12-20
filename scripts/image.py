@@ -2,7 +2,7 @@
 """Disabled legacy crawler entry point.
 
 Use the Streamlit app's **Web import** page, which enforces per-host
-authorization, robots.txt rules, request budgets, and network address checks.
+authorization, request budgets, and network address checks.
 """
 from __future__ import annotations
 

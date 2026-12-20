@@ -67,6 +67,10 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   threshold, confirmed different people never share a group or person
   suggestion. The latest decision for a pair wins; feedback can be reset.
 
+### Fixed
+
+- **Web import no longer uses robots.txt and finishes on real sites:** removed all robots.txt fetching and disallow checks from the crawler, sitemap discovery and UI/API paths while keeping authorization confirmation, public-host checks, request budgets and provenance. The crawler now visits the entered page and a bounded set of same-site links once, stops early when enough images are found, and no longer pre-crawls hundreds of site-wide pages before downloading. Fixed gzip/deflate download headers (no unsupported Brotli advertisement), proper Playwright shutdown, failure results when no images can be downloaded, and longer timeouts from `networkidle` waits.
+
 ## [1.4.0] – 2026-12-19
 
 ### Added
