@@ -29,7 +29,7 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-APP_VERSION = "1.4.0"  # Keep in sync with [project] version in pyproject.toml.
+APP_VERSION = "1.5.0"  # Keep in sync with [project] version in pyproject.toml.
 SUPPORTED_PYTHONS: tuple[tuple[int, int], ...] = ((3, 11), (3, 12))
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
