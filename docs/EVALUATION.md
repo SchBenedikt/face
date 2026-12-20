@@ -1,8 +1,12 @@
 # Evaluation & measurements
 
 This page summarizes the diagnostic measurements recorded in this
-repository. All values are **diagnostics on public test datasets** – no
-guarantee for another photo collection and no proof of identity.
+repository. All values are **diagnostics on public test datasets or synthetic
+embeddings** – no guarantee for another photo collection and no proof of
+identity. The generated [benchmark report](benchmarks/README.md) and
+[HTML dashboard](benchmarks/dashboard.html) contain the latest charts, the
+pipeline diagram, small-identity breakdowns and ANN recall measurements;
+[ROADMAP.md](ROADMAP.md) lists what remains open.
 
 - **Top-1**: the first result has the correct identity. **Top-5**: the
   correct identity appears among the first five.
@@ -27,14 +31,14 @@ do not claim a live comparison with Immich.
 | Face retrieval (LFW sample, 299 images, 62 identities) | - | Top-1 99.7% (1 error), Top-5 99.7% with Buffalo_L |
 | Base verification safety (LFW pairs, threshold 0.40) | - | 87.2% same-person recall; 0 of 43,975 different-person pairs accepted |
 | Incremental identity assignment (synthetic stream) | Legacy centroid F1 0.965, 31 wrong assignments | Adaptive multi-prototype F1 0.995, 1 wrong assignment (96.8% fewer); false accepts 6.7% -> 0.2% |
-| Incremental assignment speed (synthetic stream) | Fixed multi-prototype scan 4.19 s | 0.98 s with indexed candidates (about 4.3x faster) |
+| Incremental assignment speed (synthetic stream, vectorised baselines) | Legacy centroid 0.01 s; fixed multi-prototype 0.79 s | Adaptive single-pass 1.76 s; correctness improved (1 vs 31 wrong assignments), not speed. An earlier unvectorised fixed scan took 4.19 s. Timings vary between runs. |
 | Face grouping (synthetic, 1,520 faces) | Legacy centroid F1 0.773; pre-split hybrid F1 0.862; sequential kNN F1 0.573 | Hybrid with cohesion split + tolerant refinement F1 0.956, B-Cubed F1 0.958, 100% pairwise precision, fragmentation 0.386 -> 0.132, 0 false merges |
 | Continuous cluster optimization (synthetic, 1,200 faces) | Initial fragmented F1 0.600; earlier pre-split hybrid F1 0.949 with 7 false-merge clusters | Improved full grouping alone F1 1.000, 0 false merges; optimizer F1 0.977, 0 false merges, fragmentation 1.000 -> 0.080 |
 | Indexed candidate search (same 1,200-face benchmark) | 44,850 possible cluster pairs | 174 candidate pairs (99.6% fewer); 0.15 s runtime |
 | End-to-end demo collection (128 faces, real store) | Fragmented F1 0.573, recall 0.402, fragmentation 0.952 | F1 1.000, recall 1.000, fragmentation 0.000, 0 false merges |
 | Demo optimizer efficiency | 820 possible cluster pairs | 40 candidate pairs (95.1% fewer); 4.967 s; 5.02 MiB peak traced memory |
 | Safety checks on the demo run | Manual identity could be merged; rollback unavailable | Manual identity preserved; 0 of 2 noise faces suggested; rollback restored every assignment in 1.35 s |
-| Vector search latency (synthetic 512-d vectors) | - | p50/p95: 8.6/13.1 ms at 1k, 25.3/33.7 ms at 10k, 166.4/189.3 ms at 100k vectors |
+| Vector search latency and ANN recall (synthetic 512-d vectors, latest report run) | Approximate HNSW index | 1,000 vectors: p50 22.1 ms, recall@10 1.000; 10,000 vectors: p50 50.6 ms, recall@10 0.903, recall@50 0.828, exact top-1 1.000 |
 | Grouping scaling (synthetic, improved hybrid) | - | 24,000 faces grouped in 3.05 s, 3,904 groups, 280.8 MiB peak traced Python memory on one local CPU run |
 
 ### Quality and safety by design
@@ -157,9 +161,13 @@ points. LFW downloads are cached outside the repository.
 
 ## Vector-search runtime (benchmark)
 
-See [PERFORMANCE.md](PERFORMANCE.md) for the latest local measurements and
-[CLUSTERING.md](CLUSTERING.md) for the grouping comparison including B-Cubed,
-ARI and fragmentation. The table below keeps the earlier reference run.
+See [PERFORMANCE.md](PERFORMANCE.md), the generated
+[benchmark report](benchmarks/README.md) and
+[CLUSTERING.md](CLUSTERING.md) for the latest local measurements, charts,
+ANN recall and the grouping comparison including B-Cubed, ARI and
+fragmentation. The latest report run measured p50 22.1 ms / 50.6 ms and
+ANN recall@10 1.0000 / 0.9025 at 1,000 / 10,000 vectors (recall@50 0.9950 /
+0.8275). The table below keeps the earlier reference run.
 
 Isolated ChromaDB retrieval with synthetic 512-dimensional vectors, per
 size 100 queries requesting up to 50 neighbors. It does not include image
@@ -292,12 +300,25 @@ half:
 | incremental adaptive | 0.46 | 0.998 | 0.993 | 0.995 | 1 | 0.002 | 42 |
 
 The incremental run used margin 0.08, quality penalty max 0.05 and
-missing-prototype penalty 0.03; single-pass time on this CPU was 0.98 s
-(vector search candidate lookup) versus 4.19 s for the fixed multi-prototype
-scan and 0.05 s for the single-centroid loop. A shuffled stream-order check
-produced identical decisions. These are synthetic embeddings and one local
-run; they show the intended precision/ambiguity trade-off on this synthetic
-protocol, not accuracy on real photos. Auto-assignment stays off by default.
+missing-prototype penalty 0.03. In the latest report run, single-pass time on
+this CPU (excluding threshold-grid calibration) was 1.76 s for the adaptive
+path versus 0.79 s for the vectorised fixed multi-prototype baseline and
+0.01 s for the legacy centroid loop; runtimes vary with host load. The
+adaptive path is slower on this refactored baseline; its gain is fewer wrong
+assignments (31 -> 1), not speed (an earlier unvectorised fixed scan took
+4.19 s). A shuffled stream-order check produced identical decisions. These
+are synthetic embeddings and one local run; they show the intended
+precision/ambiguity trade-off on this synthetic protocol, not accuracy on
+real photos. Auto-assignment stays off by default.
+
+The generated [benchmark report](benchmarks/README.md) also breaks grouping
+down by faces per identity (2, 3, 4 and 8 faces, 3 seeds). With the default
+`core_min_size=3`, 2-face identities have mean recall 0.393 and F1 0.564 with
+0.00 false-merge clusters; `core_min_size=2` gives the same recall with F1
+0.563 and 0.33 false merges, while 3-face identities improve from recall
+0.472 / F1 0.641 to 0.610 / 0.757 and 4-face identities from 0.630 / 0.772
+to 0.730 / 0.844. The default stays at `core_min_size=3` because avoiding
+false merges is the higher priority; `core_min_size=2` is an opt-in trade-off.
 
 ## Continuous cluster optimization benchmark (synthetic)
 

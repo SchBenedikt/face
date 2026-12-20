@@ -117,6 +117,18 @@ and 2 gives identical results at both 0.45 (503 clusters, F1 0.999, 0 false
 merges) and 0.55 (692 clusters, F1 0.961, 1 false merge), and assignment
 block sizes 64, 512 and 4096 give identical groups.
 
+Small and rare identities are broken down by faces per person (2, 3, 4, 8;
+mean over 3 seeds, 300 identities per run, threshold 0.55) in the generated
+[benchmark report](benchmarks/README.md) with charts in
+[figures/identity_size.svg](benchmarks/figures/identity_size.svg). Mean recall
+/ F1 with the default `core_min_size=3` versus `core_min_size=2`: 2 faces
+0.393 / 0.564 versus 0.393 / 0.563 (false-merge clusters 0.00 -> 0.33);
+3 faces 0.472 / 0.641 versus 0.610 / 0.757; 4 faces 0.630 / 0.772 versus
+0.730 / 0.844; 8 faces 0.936 / 0.967 versus 0.950 / 0.974. The default stays
+at `core_min_size=3` to avoid additional false merges on 2-face identities;
+`core_min_size=2` is not enabled by default. Singletons and fully grouped,
+fragmented and mixed identities are reported separately in the same report.
+
 Scaling and traced memory (improved hybrid, threshold 0.55, 8 faces per
 identity, 512 dimensions):
 
@@ -128,9 +140,12 @@ identity, 512 dimensions):
 
 Time and memory are from one local CPU run; peak memory is a second pass
 under `tracemalloc`, covering Python allocations of the grouping pass and
-its input/result structures (not model inference or ChromaDB). Real photo
-accuracy depends on the face model, thresholds and image quality, and is not
-established by these synthetic tests.
+its input/result structures (not model inference or ChromaDB). A fresh
+report run measured 0.40 s / 2.71 s / 6.52 s with the same memory values;
+timings vary with host load (see [benchmarks/README.md](benchmarks/README.md)).
+Real photo accuracy depends on the face model, thresholds and image quality,
+and is not established by these synthetic tests. [ROADMAP.md](ROADMAP.md)
+lists open grouping and evaluation work.
 
 ## Duplicate named-person proposals
 

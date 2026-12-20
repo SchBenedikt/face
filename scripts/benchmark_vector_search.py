@@ -33,6 +33,7 @@ def benchmark(size: int, query_count: int, batch_size: int, seed: int) -> dict:
     vectors = rng.normal(size=(size, 512)).astype(np.float32)
     vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
     queries = vectors[: min(size, query_count)].copy()
+    top_k = 50
 
     with tempfile.TemporaryDirectory(prefix=f"face-vector-bench-{size}-") as db_path:
         store = FaceVectorStore(db_path=db_path)
@@ -51,10 +52,48 @@ def benchmark(size: int, query_count: int, batch_size: int, seed: int) -> dict:
         build_seconds = time.perf_counter() - build_started
 
         latencies_ms = []
+        recall_10 = []
+        recall_50 = []
+        top1_matches = 0
+        returned_hits = []
+        score_errors = []
         for query in queries:
             query_started = time.perf_counter()
-            store.search_similar_faces(query, n_results=50, min_similarity=0.0)
+            hits = store.search_similar_faces(
+                query, n_results=top_k, min_similarity=-1.0
+            )
             latencies_ms.append((time.perf_counter() - query_started) * 1000)
+            approx_ids = [str(hit.get("face_id") or "") for hit in hits]
+            returned_hits.append(len(approx_ids))
+
+            exact_scores = vectors @ query
+            if size > top_k:
+                candidates = np.argpartition(-exact_scores, top_k - 1)[:top_k]
+            else:
+                candidates = np.arange(size)
+            exact_order = candidates[np.argsort(-exact_scores[candidates])]
+            exact_ids = [
+                f"synthetic_{int(index)}" for index in exact_order.tolist()
+            ]
+            limit_10 = min(10, len(exact_ids))
+            limit_50 = min(top_k, len(exact_ids))
+            recall_10.append(
+                len(set(approx_ids[:limit_10]) & set(exact_ids[:limit_10]))
+                / max(1, limit_10)
+            )
+            recall_50.append(
+                len(set(approx_ids[:limit_50]) & set(exact_ids[:limit_50]))
+                / max(1, limit_50)
+            )
+            top1_matches += int(bool(approx_ids) and approx_ids[0] == exact_ids[0])
+            for hit in hits:
+                try:
+                    index = int(str(hit.get("face_id")).rsplit("_", 1)[1])
+                    similarity = float(hit.get("similarity", 0.0))
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if 0 <= index < size:
+                    score_errors.append(abs(similarity - float(exact_scores[index])))
 
         result = {
             "index_size": size,
@@ -64,6 +103,13 @@ def benchmark(size: int, query_count: int, batch_size: int, seed: int) -> dict:
             "search_p50_ms": round(statistics.median(latencies_ms), 2),
             "search_p95_ms": round(float(np.percentile(latencies_ms, 95)), 2),
             "search_max_ms": round(max(latencies_ms), 2),
+            "ann_recall_at_10": round(float(np.mean(recall_10)), 4),
+            "ann_recall_at_50": round(float(np.mean(recall_50)), 4),
+            "exact_top1_match_rate": round(top1_matches / max(1, len(queries)), 4),
+            "mean_returned_hits": round(float(np.mean(returned_hits)), 2),
+            "mean_abs_score_error": round(
+                float(np.mean(score_errors)) if score_errors else 0.0, 6
+            ),
         }
         del store
 
