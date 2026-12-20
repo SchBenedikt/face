@@ -67,11 +67,17 @@ def similarity_from_chroma_l2_distance(distance: float) -> float:
 
 
 def normalise_embedding(embedding: Union[np.ndarray, list]) -> np.ndarray:
-    """Return a unit-length float32 copy of an embedding."""
+    """Return a finite unit-length float32 copy of an embedding.
+
+    Non-finite values (NaN/Inf) or zero-length vectors are never propagated:
+    callers get an all-zero vector of the same shape and skip it.
+    """
     vector = np.asarray(embedding, dtype=np.float32).ravel()
+    if vector.size == 0 or not np.all(np.isfinite(vector)):
+        return np.zeros_like(vector)
     norm = float(np.linalg.norm(vector))
-    if norm <= 1e-10:
-        return vector
+    if not np.isfinite(norm) or norm <= 1e-10:
+        return np.zeros_like(vector)
     return vector / norm
 
 

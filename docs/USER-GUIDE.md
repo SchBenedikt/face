@@ -102,7 +102,8 @@ are excluded from search until you re-index.
    counts already reprocessed images.
 4. Moving/renaming image files: reprocess the new location, then run
    *Prune missing image records*. Names are only carried over when the old
-   and new face boxes match unambiguously (IoU ≥ 0.35).
+   and new face boxes match unambiguously (box matching score ≥ 0.50 from
+   IoU, center distance and area ratio).
 
 ## 7. Delete data (privacy)
 

@@ -139,3 +139,44 @@ def test_store_builds_quality_aware_person_prototypes(tmp_path):
     assert len(profile["prototype_face_ids"]) == 2
     assert profile["prototype_qualities"][0] == pytest.approx(0.95)
     assert "embedding" not in profile
+
+
+def test_prototype_selection_tolerates_bad_qualities_and_mixed_dimensions():
+    basis = _basis()
+    embeddings = [
+        basis[0],
+        _variation(basis[0], 0.9, basis[2]),
+        np.ones(4, dtype=np.float32),
+        np.full(8, np.nan, dtype=np.float32),
+    ]
+    selected = select_prototypes(
+        ["a", "b", "wrong-dim", "nan"],
+        embeddings,
+        ["0.9", "bad"],
+        max_prototypes=2,
+    )
+    assert len(selected) == 2
+    assert set(selected) <= {0, 1}
+
+
+def test_match_person_ignores_bad_dimensions_and_non_finite_queries():
+    basis = _basis()
+    mixed = match_person(
+        basis[0],
+        [basis[0], np.ones(4, dtype=np.float32)],
+        np.ones(4, dtype=np.float32),
+    )
+    assert mixed["score"] == pytest.approx(1.0, abs=1e-6)
+    assert mixed["top1"] == pytest.approx(1.0, abs=1e-6)
+    assert mixed["centroid"] == pytest.approx(1.0, abs=1e-6)
+    invalid = match_person([np.nan] * 8, [basis[0]], basis[0])
+    assert invalid["score"] == 0.0
+
+    people = {"p1": {"prototypes": [basis[0], np.ones(4, dtype=np.float32)]}}
+    queries = np.stack([basis[0], np.full(8, np.nan, dtype=np.float32)])
+    ids, scores = match_person_matrix(queries, people)
+    assert ids == ["p1"]
+    assert scores.shape == (2, 1)
+    assert np.all(np.isfinite(scores))
+    assert scores[0, 0] == pytest.approx(1.0, abs=1e-6)
+    assert scores[1, 0] == 0.0

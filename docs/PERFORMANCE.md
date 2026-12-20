@@ -7,13 +7,19 @@ They do not measure identity accuracy.
 
 ### Grouping (`scripts/benchmark_grouping.py`)
 
-Synthetic hybrid grouping scaling (8 faces per identity, threshold 0.55):
+Synthetic improved hybrid grouping scaling (8 faces per identity, threshold
+0.55, 512 dimensions):
 
-| Faces | Identities | Time | Groups |
-| ---: | ---: | ---: | ---: |
-| 4,800 | 600 | 0.25 s | 1,210 |
-| 12,000 | 1,500 | 1.14 s | 3,017 |
-| 24,000 | 3,000 | 3.41 s | 6,063 |
+| Faces | Identities | Time | Groups | Peak traced Python memory |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,800 | 600 | 0.30 s | 833 | 62.1 MiB |
+| 12,000 | 1,500 | 1.07 s | 1,929 | 170.5 MiB |
+| 24,000 | 3,000 | 3.05 s | 3,904 | 280.8 MiB |
+
+Peak memory is measured with `tracemalloc` on a second grouping pass and
+covers Python allocations for the grouping pass and its input/result
+structures; it excludes model inference and ChromaDB. These are single local
+CPU runs on synthetic embeddings.
 
 ### Vector search (`scripts/benchmark_vector_search.py`)
 

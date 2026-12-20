@@ -735,3 +735,107 @@ def test_immich_predict_rejects_unsupported_or_inactive_models(client):
     )
     assert response.status_code == 422
     assert "not active" in response.text
+
+
+def test_immich_predict_min_score_detection_only_and_request_errors(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from face_service.http_api import create_app
+
+    class MultiFaceEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.extracted: list[object] = []
+
+        def detect_faces_with_scores(self, image):
+            return [
+                ((10, 110, 110, 10), 0.92),
+                ((20, 60, 60, 20), 0.55),
+            ]
+
+        def extract_face_embedding(self, image, box):
+            self.extracted.append(box)
+            return [0.1, 0.2]
+
+    engine = MultiFaceEngine()
+    faces = FaceService(
+        FaceServiceConfig(data_dir=tmp_path),
+        engine=engine,
+        store=FakeStore(),
+    )
+    http = TestClient(create_app(faces))
+
+    def predict(entries, image_bytes=None):
+        return http.post(
+            "/predict",
+            files={"image": ("photo.png", image_bytes or _png_bytes(), "image/png")},
+            data={"entries": json.dumps(entries)},
+        )
+
+    recognition = [{
+        "facial-recognition": {
+            "detection": {"modelName": "buffalo_l"},
+            "recognition": {"modelName": "buffalo_l"},
+        }
+    }]
+    default = predict(recognition)
+    assert default.status_code == 200, default.text
+    default_faces = default.json()["facial-recognition"]
+    # Default minScore 0.7 filters the 0.55 face before embedding extraction.
+    assert len(default_faces) == 1
+    assert default_faces[0]["score"] == pytest.approx(0.92)
+    assert len(engine.extracted) == 1
+
+    custom = predict([{
+        "facial-recognition": {
+            "detection": {"modelName": "buffalo_l", "options": {"minScore": 0.5}},
+            "recognition": {"modelName": "buffalo_l"},
+        }
+    }])
+    assert custom.status_code == 200, custom.text
+    assert [
+        face["score"] for face in custom.json()["facial-recognition"]
+    ] == [pytest.approx(0.92), pytest.approx(0.55)]
+
+    engine.extracted.clear()
+    detection_only = predict([{
+        "facial-recognition": {"detection": {"modelName": "buffalo_l"}}
+    }])
+    assert detection_only.status_code == 200, detection_only.text
+    detection_faces = detection_only.json()["facial-recognition"]
+    assert len(detection_faces) == 1
+    assert detection_faces[0]["embedding"] == ""
+    assert engine.extracted == []
+
+    mixed_task = predict([{
+        "facial-recognition": {"detection": {"modelName": "buffalo_l"}},
+        "clip": {"visual": {"modelName": "ViT-B-32"}},
+    }])
+    assert mixed_task.status_code == 422
+    recognition_only = predict([{
+        "facial-recognition": {"recognition": {"modelName": "buffalo_l"}}
+    }])
+    assert recognition_only.status_code == 400
+    invalid_score = predict([{
+        "facial-recognition": {
+            "detection": {
+                "modelName": "buffalo_l",
+                "options": {"minScore": "not-a-number"},
+            }
+        }
+    }])
+    assert invalid_score.status_code == 422
+
+    limited = FaceService(
+        FaceServiceConfig(data_dir=tmp_path, max_image_bytes=10),
+        engine=MultiFaceEngine(),
+        store=FakeStore(),
+    )
+    limited_http = TestClient(create_app(limited))
+    too_large = limited_http.post(
+        "/predict",
+        files={"image": ("photo.png", _png_bytes(), "image/png")},
+        data={"entries": json.dumps(recognition)},
+    )
+    assert too_large.status_code == 413
+    assert too_large.json()["detail"]["code"] == "upload_too_large"

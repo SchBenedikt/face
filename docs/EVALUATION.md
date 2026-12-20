@@ -28,14 +28,14 @@ do not claim a live comparison with Immich.
 | Base verification safety (LFW pairs, threshold 0.40) | - | 87.2% same-person recall; 0 of 43,975 different-person pairs accepted |
 | Incremental identity assignment (synthetic stream) | Legacy centroid F1 0.965, 31 wrong assignments | Adaptive multi-prototype F1 0.995, 1 wrong assignment (96.8% fewer); false accepts 6.7% -> 0.2% |
 | Incremental assignment speed (synthetic stream) | Fixed multi-prototype scan 4.19 s | 0.98 s with indexed candidates (about 4.3x faster) |
-| Face grouping (synthetic, 1,520 faces) | Legacy centroid F1 0.766; sequential kNN F1 0.592 | Hybrid grouping F1 0.859 with 100% pairwise precision |
-| Continuous cluster optimization (synthetic, 1,200 faces) | Existing hybrid F1 0.949 with 7 false-merge clusters | Optimized F1 0.977 with 0 false merges; fragmentation 1.000 -> 0.080 |
+| Face grouping (synthetic, 1,520 faces) | Legacy centroid F1 0.773; pre-split hybrid F1 0.862; sequential kNN F1 0.573 | Hybrid with cohesion split + tolerant refinement F1 0.956, B-Cubed F1 0.958, 100% pairwise precision, fragmentation 0.386 -> 0.132, 0 false merges |
+| Continuous cluster optimization (synthetic, 1,200 faces) | Initial fragmented F1 0.600; earlier pre-split hybrid F1 0.949 with 7 false-merge clusters | Improved full grouping alone F1 1.000, 0 false merges; optimizer F1 0.977, 0 false merges, fragmentation 1.000 -> 0.080 |
 | Indexed candidate search (same 1,200-face benchmark) | 44,850 possible cluster pairs | 174 candidate pairs (99.6% fewer); 0.15 s runtime |
 | End-to-end demo collection (128 faces, real store) | Fragmented F1 0.573, recall 0.402, fragmentation 0.952 | F1 1.000, recall 1.000, fragmentation 0.000, 0 false merges |
 | Demo optimizer efficiency | 820 possible cluster pairs | 40 candidate pairs (95.1% fewer); 4.967 s; 5.02 MiB peak traced memory |
 | Safety checks on the demo run | Manual identity could be merged; rollback unavailable | Manual identity preserved; 0 of 2 noise faces suggested; rollback restored every assignment in 1.35 s |
 | Vector search latency (synthetic 512-d vectors) | - | p50/p95: 8.6/13.1 ms at 1k, 25.3/33.7 ms at 10k, 166.4/189.3 ms at 100k vectors |
-| Grouping scaling (synthetic, hybrid) | - | 24,000 faces grouped in 3.41 s on one local CPU run |
+| Grouping scaling (synthetic, improved hybrid) | - | 24,000 faces grouped in 3.05 s, 3,904 groups, 280.8 MiB peak traced Python memory on one local CPU run |
 
 ### Quality and safety by design
 
@@ -187,53 +187,93 @@ This project's previous algorithm used a greedy centroid loop with a
 300-cluster merge cap, which fragmented large collections and could not merge
 beyond 300 groups.
 
-The current algorithm (`face_core/face_grouping.py`) combines both ideas:
+The current algorithm (`face_core/face_grouping.py`) combines both ideas and
+adds cohesion splitting and tolerant refinement:
 
 1. **Blocked vectorised centroid assignment** – deterministic, batches of
    512 faces, margin check to avoid ambiguous joins, memory stays bounded.
 2. **Bounded-memory union-find centroid merge** – merges close clusters with
    block-wise distance evaluation instead of an O(K²) matrix, raising the
    merge capacity from 300 to 12,000 clusters.
-3. **DBSCAN-style core refinement** (`core_min_size=3`) – a cluster with at
-   least 3 faces is a core; small/ambiguous clusters may move to the nearest
-   clear core if they are unambiguously close, but small clusters never
-   attract or chain other faces. Set `core_min_size=1` to disable this step.
+3. **Cohesion split before refinement** – deterministic spherical 2-means
+   splits incoherent clusters when the within-cluster cohesion gain reaches
+   0.065 (cluster size >= 4, both sides >= 2); clusters with must-link pairs
+   are protected. This breaks lookalike chains without relying on thresholds.
+4. **DBSCAN-style core refinement** (`core_min_size=3`) with tolerance 0.04
+   over 2 rounds – small valid clusters may join a clear core within
+   `threshold - tolerance`; small clusters never attract or chain faces. Set
+   `core_min_size=1` to disable refinement.
+5. **Post-refine cohesion split** – removes false merges formed when a small
+   cluster is absorbed across two lookalike identities.
+6. **Validation and bounded proposals** – NaN/zero vectors and mixed
+   dimensions are skipped and reported; merge proposals use block-wise heap
+   selection instead of a full pair matrix.
 
 Synthetic benchmark (`python scripts/benchmark_grouping.py`, seed 7, 1,520
 faces from 200 synthetic identities, 15 lookalike pairs, 80 noise faces,
 fixed `threshold=0.55`). **The embeddings are synthetic, not photos**; this
 shows relative behavior and runtime, not real-world accuracy:
 
-| Algorithm | Time | Clusters | Purity | Precision | Recall | F1 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| legacy centroid (300 merge cap) | 0.04 s | 608 | 1.000 | 1.000 | 0.621 | 0.766 |
-| hybrid (`core_min_size=3`, default) | 0.06 s | 503 | 1.000 | 1.000 | 0.752 | 0.859 |
-| hybrid (`core_min_size=1`, refinement off) | 0.05 s | 609 | 1.000 | 1.000 | 0.621 | 0.766 |
-| Immich-style sequential kNN (`min_faces=3`) | 0.48 s | 814 | 1.000 | 1.000 | 0.420 | 0.592 |
-| agglomerative average (scikit-learn, optional) | 0.62 s | 862 | 1.000 | 1.000 | 0.366 | 0.536 |
+| Algorithm | Time | Clusters | Singletons | Precision | Recall | F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy centroid (300 merge cap) | 0.03 s | 608 | 420 | 1.000 | 0.629 | 0.773 | 0.819 | 0.772 | 0.521 | 0 |
+| hybrid baseline (pre-split) | 0.05 s | 503 | 315 | 1.000 | 0.758 | 0.862 | 0.886 | 0.862 | 0.386 | 0 |
+| **hybrid improved (default)** | **0.08 s** | **383** | **195** | **1.000** | **0.916** | **0.956** | **0.958** | **0.956** | **0.132** | **0** |
+| hybrid (`core_min_size=1`, core refinement off) | 0.08 s | 609 | 421 | 1.000 | 0.628 | 0.772 | 0.818 | 0.771 | 0.521 | 0 |
+| Immich-style sequential kNN (`min_faces=3`) | 0.33 s | 814 | 630 | 1.000 | 0.401 | 0.573 | 0.679 | 0.572 | 0.657 | 0 |
+| agglomerative average (scikit-learn, optional) | 0.13 s | 862 | 671 | 1.000 | 0.356 | 0.525 | 0.645 | 0.524 | 0.682 | 0 |
 
-The hybrid algorithm keeps 100% pairwise precision on this set (no identity
-mixing), recovers more same-person faces than the legacy version (F1 0.859 vs
-0.766) and is faster than the sequential kNN and agglomerative baselines on
-this data. HDBSCAN is included in the script when the optional `hdbscan`
-package is installed; it was not installed for this run.
-An O(K²) full matrix was not used: it scales poorly with thousands of
-clusters, while the bounded-memory merge is linear in blocks.
+The improved default keeps 100% pairwise precision (no identity mixing) and
+zero false merges, while raising recall 0.758 -> 0.916 and F1 0.862 -> 0.956
+over the pre-split hybrid. B-Cubed F1 rises 0.886 -> 0.958, ARI 0.862 ->
+0.956, fragmentation falls 0.386 -> 0.132, and fully grouped identities rise
+from 92 to 163 of 200. HDBSCAN is included in the script when the optional
+`hdbscan` package is installed; it was not installed for this run. No O(K²)
+full matrix was used: the bounded-memory merge is linear in blocks.
 
-Scaling of the hybrid algorithm on harsher synthetic sets (same generator,
-8 faces per identity, `threshold=0.55`):
+Robustness across thresholds (`baseline -> improved`):
 
-| Faces | Identities | Time | Groups |
-| ---: | ---: | ---: | ---: |
-| 4,800 | 600 | 0.25 s | 1,210 |
-| 12,000 | 1,500 | 1.14 s | 3,017 |
-| 24,000 | 3,000 | 3.41 s | 6,063 |
+| Dataset / threshold | Baseline P / R / F1 / false merges | Improved P / R / F1 / B-Cubed F1 / fragmentation / false merges |
+| --- | --- | --- |
+| 200 ids x8, 0.45 | 0.877 / 0.982 / 0.927 / 12 | 0.998 / 0.984 / 0.991 / 0.991 / 0.021 / 1 |
+| 200 ids x8, 0.50 | 0.932 / 0.953 / 0.942 / 6 | 1.000 / 0.975 / 0.987 / 0.987 / 0.032 / 0 |
+| 200 ids x8, 0.55 | 1.000 / 0.758 / 0.862 / 0 | 1.000 / 0.916 / 0.956 / 0.958 / 0.132 / 0 |
+| 400 ids x8, 0.45 | 0.804 / 0.998 / 0.890 / 44 | 1.000 / 0.998 / 0.999 / 0.999 / 0.004 / 0 |
+| 400 ids x8, 0.50 | 0.892 / 0.969 / 0.929 / 23 | 0.996 / 0.984 / 0.990 / 0.990 / 0.022 / 4 |
+| 400 ids x8, 0.55 | 0.989 / 0.772 / 0.867 / 3 | 0.999 / 0.925 / 0.961 / 0.961 / 0.132 / 1 |
+| 1000 ids x4, 0.45 | 0.938 / 0.915 / 0.927 / 27 | 0.998 / 0.921 / 0.958 / 0.968 / 0.105 / 2 |
+| 1000 ids x4, 0.50 | 0.993 / 0.772 / 0.869 / 4 | 0.996 / 0.799 / 0.887 / 0.920 / 0.228 / 4 |
+| 1000 ids x4, 0.55 | 1.000 / 0.535 / 0.697 / 0 | 0.999 / 0.608 / 0.756 / 0.837 / 0.425 / 1 |
 
-Times are one local run (Linux aarch64, CPU only) and include grouping only,
-not face detection or image loading. The UI renders groups in pages (10–100
-groups per page) so thousands of groups do not load thousands of thumbnails.
-Real accuracy still depends on the face model, thresholds and image quality;
-see the LFW/CFP diagnostics above and review groups manually.
+At 400 identities and threshold 0.45, mixed identities fall from 88 to 0 and
+false-merge clusters from 44 to 0. On 1000 identities with only 4 faces each,
+recall remains limited at high thresholds (0.608, fragmentation 0.425, one
+false merge at 0.55) because identities with 2-3 faces stay below
+`core_min_size` and remain fragmented. This is the main known grouping limit
+on synthetic data.
+
+Order and block-size stability (400 ids x8): shuffled IDs with seeds 0, 1 and
+2 produce identical results at 0.45 (503 clusters, F1 0.999, 0 false merges)
+and 0.55 (692 clusters, F1 0.961, 1 false merge); assignment block sizes 64,
+512 and 4096 produce identical groups.
+
+Scaling of the improved hybrid on harsher synthetic sets (8 faces per
+identity, `threshold=0.55`, 512 dimensions):
+
+| Faces | Identities | Time | Groups | Peak traced Python memory |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,800 | 600 | 0.30 s | 833 | 62.1 MiB |
+| 12,000 | 1,500 | 1.07 s | 1,929 | 170.5 MiB |
+| 24,000 | 3,000 | 3.05 s | 3,904 | 280.8 MiB |
+
+Times and memory are one local CPU run and include grouping only, not face
+detection or image loading. Peak memory comes from a second traced pass
+(`tracemalloc`) and covers Python allocations of the grouping pass and its
+input/result structures, not model inference or ChromaDB. The UI renders
+groups in pages (10–100 groups per page) so thousands of groups do not load
+thousands of thumbnails. Real accuracy still depends on the face model,
+thresholds and image quality; see the LFW/CFP diagnostics above and review
+groups manually.
 
 ## Incremental identity assignment benchmark (synthetic)
 
@@ -271,15 +311,18 @@ pairs versus 44,850 all pairs). The benchmark policy uses proposal threshold
 | State | Clusters | Pairwise precision | Pairwise recall | Pairwise F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | initial fragmented (2x) | 300 | 1.000 | 0.429 | 0.600 | 0.667 | 0.599 | 1.000 | 0 |
-| existing hybrid grouping | 143 | 0.904 | 1.000 | 0.949 | 0.976 | 0.949 | 0.000 | 7 |
+| existing hybrid grouping (improved) | 150 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0 |
 | optimized (indexed auto merges) | 162 | 1.000 | 0.954 | 0.977 | 0.980 | 0.976 | 0.080 | 0 |
 
-The optimizer run took 0.15 s on this CPU for 1,200 faces (138 auto merges
-from 150 proposals). Old-face cluster membership stayed 1.000 unchanged after
-adding 30 new faces and rerunning; 20 of 20 injected unrelated faces were
-flagged as outliers. These are synthetic embeddings and one local run. They
-show the intended behavior on this protocol, not real-photo accuracy; the
-optimizer's automatic mode remains off by default.
+The optimizer run took 0.18 s on this CPU for 1,200 faces (138 auto merges
+from 150 proposals). The improved full grouping now solves this synthetic
+protocol directly (F1 1.000, 0 false merges); the optimizer path still uses
+its conservative auto-merge gate for existing profiles (F1 0.977, 0 false
+merges). Old-face cluster membership stayed 1.000 unchanged after adding 30
+new faces and rerunning; 20 of 20 injected unrelated faces were flagged as
+outliers. These are synthetic embeddings and one local run. They show the
+intended behavior on this protocol, not real-photo accuracy; the optimizer's
+automatic mode remains off by default.
 
 ## End-to-end demo collection evaluation
 

@@ -54,6 +54,19 @@ def _unit(vector: Any) -> np.ndarray:
     return normalise_embedding(vector)
 
 
+def _safe_quality_weight(value: Any) -> float:
+    """Clamp a stored quality value to 0.05..1.0; bad/missing uses 1.0."""
+    if value is None:
+        return 1.0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    if not np.isfinite(number):
+        return 1.0
+    return max(0.05, min(1.0, number))
+
+
 def select_prototypes(
     face_ids: Sequence[str],
     embeddings: Sequence[Any],
@@ -72,25 +85,37 @@ def select_prototypes(
     if count == 0 or max_prototypes <= 0:
         return []
     vectors = [_unit(embedding) for embedding in embeddings[:count]]
-    if any(not np.any(vector) for vector in vectors):
-        # Skip zero vectors unless every vector is zero.
-        valid = [index for index, vector in enumerate(vectors) if np.any(vector)]
-        if not valid:
-            return []
-    else:
-        valid = list(range(count))
-    if qualities is None:
-        weights = np.ones(count, dtype=np.float32)
-    else:
-        weights = np.array(
-            [
-                max(0.05, min(1.0, float(value)))
-                if value is not None and np.isfinite(float(value))
-                else 1.0
-                for value in qualities[:count]
-            ],
-            dtype=np.float32,
-        )
+    valid = [
+        index for index, vector in enumerate(vectors)
+        if vector.size > 0 and np.all(np.isfinite(vector)) and np.any(vector)
+    ]
+    if not valid:
+        return []
+    # Legacy rows may contain a different embedding dimension. Select the
+    # dominant dimension deterministically instead of crashing in np.stack.
+    dimension_counts: Dict[int, int] = {}
+    first_seen: Dict[int, int] = {}
+    for position, index in enumerate(valid):
+        dimension = int(vectors[index].shape[0])
+        dimension_counts[dimension] = dimension_counts.get(dimension, 0) + 1
+        first_seen.setdefault(dimension, position)
+    dominant_dimension = max(
+        dimension_counts,
+        key=lambda value: (dimension_counts[value], -first_seen[value]),
+    )
+    valid = [
+        index for index in valid
+        if int(vectors[index].shape[0]) == dominant_dimension
+    ]
+    weights = np.array(
+        [
+            _safe_quality_weight(qualities[index])
+            if qualities is not None and index < len(qualities)
+            else 1.0
+            for index in range(count)
+        ],
+        dtype=np.float32,
+    )
     # Deterministic start: highest quality, then lowest index.
     first = max(valid, key=lambda index: (float(weights[index]), -index))
     selected = [first]
@@ -123,8 +148,20 @@ def match_person(
     0..1 ranking scale. The score is a ranking signal, not a probability.
     """
     query = _unit(query_embedding)
-    prototype_vectors = [vector for vector in (_unit(item) for item in prototypes) if np.any(vector)]
-    if not np.any(query) or not prototype_vectors:
+    query_valid = (
+        query.size > 0 and np.all(np.isfinite(query)) and bool(np.any(query))
+    )
+    prototype_vectors: List[np.ndarray] = []
+    if query_valid:
+        for item in prototypes:
+            vector = _unit(item)
+            if (
+                vector.shape == query.shape
+                and np.all(np.isfinite(vector))
+                and np.any(vector)
+            ):
+                prototype_vectors.append(vector)
+    if not query_valid or not prototype_vectors:
         return {
             "score": 0.0,
             "top1": None,
@@ -142,7 +179,11 @@ def match_person(
     centroid_similarity = prototype_mean
     if centroid is not None:
         centroid_vector = _unit(centroid)
-        if np.any(centroid_vector):
+        if (
+            centroid_vector.shape == query.shape
+            and np.all(np.isfinite(centroid_vector))
+            and np.any(centroid_vector)
+        ):
             centroid_similarity = float(np.clip(np.dot(query, centroid_vector), -1.0, 1.0))
     blended = (
         WEIGHT_TOP1 * top1
@@ -171,9 +212,14 @@ def match_person_matrix(
     embedding dimension) is ignored instead of crashing grouping.
     """
     person_ids = sorted(people)
-    if query_matrix.size == 0 or not person_ids:
-        return person_ids, np.zeros((query_matrix.shape[0], 0), dtype=np.float32)
     query = np.asarray(query_matrix, dtype=np.float32)
+    if query.size == 0 or not person_ids:
+        rows = int(query.shape[0]) if query.ndim >= 1 else 0
+        return person_ids, np.zeros((rows, 0), dtype=np.float32)
+    if query.ndim != 2:
+        query = query.reshape(1, -1)
+    finite_rows = np.all(np.isfinite(query), axis=1, keepdims=True)
+    query = np.where(finite_rows, query, 0.0)
     query_norms = np.linalg.norm(query, axis=1, keepdims=True)
     query = query / np.where(query_norms > 0, query_norms, 1.0)
     scores = np.zeros((query.shape[0], len(person_ids)), dtype=np.float32)
@@ -182,7 +228,18 @@ def match_person_matrix(
         prototype_list = model.get("prototypes") or []
         if not prototype_list:
             continue
-        matrix = np.stack([_unit(item) for item in prototype_list]).astype(np.float32)
+        prototype_vectors: List[np.ndarray] = []
+        for item in prototype_list:
+            vector = _unit(item)
+            if (
+                vector.shape == (query.shape[1],)
+                and np.all(np.isfinite(vector))
+                and np.any(vector)
+            ):
+                prototype_vectors.append(vector)
+        if not prototype_vectors:
+            continue
+        matrix = np.stack(prototype_vectors).astype(np.float32)
         if matrix.shape[1] != query.shape[1]:
             continue
         similarities = np.clip(query @ matrix.T, -1.0, 1.0)

@@ -632,15 +632,30 @@ class FaceService:
         parsed = (FaceBox.parse(box) for box in boxes)
         return [box for box in parsed if box is not None]
 
-    def detect_faces_with_embeddings(self, source: ImageSource) -> dict[str, Any]:
-        """Detect faces and return boxes plus raw embeddings.
+    def detect_faces_with_embeddings(
+        self,
+        source: ImageSource,
+        *,
+        include_embeddings: bool = True,
+        min_score: float | None = None,
+    ) -> dict[str, Any]:
+        """Detect faces and optionally return boxes plus raw embeddings.
 
         This method exists for machine-learning service adapters (for example
         the Immich-compatible ``/predict`` endpoint) where the calling server
         does its own matching and therefore needs the vectors. The regular
-        search and listing APIs never return embeddings.
+        search and listing APIs never return embeddings. Detection-only calls
+        skip embedding extraction; ``min_score`` filters by the detector
+        confidence score (clamped to 0..1; missing confidence counts as 1.0).
         """
         import numpy as np
+
+        score_floor = None
+        if min_score is not None:
+            score_floor = float(min_score)
+            if not math.isfinite(score_floor):
+                raise ValueError("min_score must be a finite number")
+            score_floor = max(0.0, min(1.0, score_floor))
 
         array = self._load_array(source)
         height, width = (int(array.shape[0]), int(array.shape[1])) if hasattr(array, "shape") else (0, 0)
@@ -657,10 +672,6 @@ class FaceService:
             box = FaceBox.parse(location)
             if box is None:
                 continue
-            embedding = engine.extract_face_embedding(array, box.to_tuple())
-            if embedding is None:
-                continue
-            vector = np.asarray(embedding, dtype=np.float32).ravel()
             score = 1.0
             if confidence is not None:
                 try:
@@ -669,11 +680,18 @@ class FaceService:
                         score = max(0.0, min(1.0, candidate))
                 except (TypeError, ValueError):
                     score = 1.0
-            faces.append({
-                "box": box,
-                "embedding": [float(value) for value in vector],
-                "score": score,
-            })
+            if score_floor is not None and score < score_floor:
+                continue
+            face_payload: dict[str, Any] = {"box": box, "score": score}
+            if include_embeddings:
+                embedding = engine.extract_face_embedding(array, box.to_tuple())
+                if embedding is None:
+                    continue
+                vector = np.asarray(embedding, dtype=np.float32).ravel()
+                if vector.size == 0 or not np.all(np.isfinite(vector)):
+                    continue
+                face_payload["embedding"] = [float(value) for value in vector]
+            faces.append(face_payload)
         return {"width": width, "height": height, "faces": faces}
 
     def search_by_image(
