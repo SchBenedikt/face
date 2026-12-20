@@ -58,6 +58,7 @@ SCHEMA: Dict[str, Tuple[Any, type, float, float]] = {
     "detection_time_budget_ms": (20000, int, 500, 120000),
     "detection_secondary_mode": ("on_miss", str, 0, 0),
     "detection_enhance": ("off", str, 0, 0),
+    "detection_fallback_detectors": ("off", str, 0, 0),
 }
 
 CHOICES: Dict[str, Tuple[str, ...]] = {
@@ -80,6 +81,7 @@ CHOICES: Dict[str, Tuple[str, ...]] = {
     "detection_upscale": ("off", "auto", "1.5", "2.0"),
     "detection_secondary_mode": ("off", "on_miss", "always"),
     "detection_enhance": ("off", "auto", "always"),
+    "detection_fallback_detectors": ("off", "on"),
 }
 
 # Backwards-compatible per-model threshold views derived from the registry.
@@ -322,8 +324,8 @@ def active_embedding_pipeline_metadata(
         "embedding_preprocessing_version": str(config.EMBEDDING_PIPELINE_VERSION),
         "embedding_normalization": "l2",
         "face_detector_backend": detector,
-        "face_detector_pipeline": "DeepFace:RetinaFace/MTCNN/OpenCV",
-        "face_detector_fallback": f"face_recognition:{dlib_detector};OpenCV:Haar",
+        "face_detector_pipeline": "DeepFace:RetinaFace",
+        "face_detector_fallback": f"opt-in:face_recognition:{dlib_detector};OpenCV:Haar",
         "face_detector_tiling": tiling,
         "face_detector_profile": str(
             load_settings().get("recognition_profile", DEFAULT_PROFILE)

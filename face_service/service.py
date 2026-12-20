@@ -178,6 +178,7 @@ class FaceService:
             "secondary_mode": "secondary_mode",
             "secondary_backend": "secondary_backend",
             "enhance": "enhance",
+            "fallback_detectors": "fallback_detectors",
         }
         changes = {}
         for key, value in overrides.items():
@@ -647,6 +648,8 @@ class FaceService:
         search and listing APIs never return embeddings. Detection-only calls
         skip embedding extraction; ``min_score`` filters by the detector
         confidence score (clamped to 0..1; missing confidence counts as 1.0).
+        The built-in engine reports 0.0 for its opt-in uncalibrated fallback
+        detectors, so they are filtered when a minimum score is set.
         """
         import numpy as np
 

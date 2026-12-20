@@ -10,7 +10,7 @@ This file describes the current application source. It is not a security or comp
 4. `face_core/vector_store.py` stores normalized embeddings and metadata in ChromaDB, then ranks indexed faces by cosine similarity.
 5. Search covers the configured local collection. It does not search public websites.
 
-The detector tries DeepFace backends (RetinaFace, MTCNN, OpenCV) first in configured order and reuses their aligned crops; the optional `face_recognition` (dlib) detector and the OpenCV Haar detector are fallbacks. The active search score is cosine similarity; it is not a probability of identity.
+The detector uses RetinaFace in `auto` mode and reuses its aligned crops; other DeepFace backends (MTCNN, OpenCV, YuNet, CenterFace, SSD, ...) are opt-in, and the `face_recognition` (dlib) and OpenCV Haar fallbacks are disabled unless `fallback_detectors=True` is set. The active search score is cosine similarity; it is not a probability of identity.
 
 ## Folder layout
 

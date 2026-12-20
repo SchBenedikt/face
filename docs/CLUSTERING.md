@@ -259,6 +259,6 @@ and manual naming/undo stay in control. Nothing assigns names automatically.
 
 The default recognition profile is **Maximum Accuracy** (conservative grouping
 threshold and ambiguity margin for the validated primary model). **Balanced**,
-**Fast** and **Custom** remain available in Settings. The default detector
-order is RetinaFace, MTCNN, OpenCV, with adaptive tiled retry for large images
-that produce no full-frame face.
+**Fast** and **Custom** remain available in Settings. Auto detection uses
+RetinaFace only (MTCNN/OpenCV are explicit opt-ins), with adaptive tiled retry
+for large images that produce no full-frame face.

@@ -75,13 +75,14 @@ local ChromaDB collection and indexed image paths.
 
 ### Detection and embeddings
 
-- DeepFace detection tries RetinaFace, MTCNN and OpenCV first (aligned
-  crops for embeddings); optional dlib and Haar detectors are fallbacks.
-  This keeps the primary embedding path consistent across machines with
-  different optional packages. In `auto` mode (default), large images that
-  produce no full-frame face are retried on overlapping tiles; detections are
-  merged by box overlap. The setting `tiled_detection` (`auto`, `off`,
-  `always`) is part of the pipeline identity.
+- DeepFace detection uses RetinaFace in `auto` mode (aligned crops for
+  embeddings). MTCNN and OpenCV Haar are available only when explicitly
+  selected or configured as secondary detector; they produced false faces on
+  non-face images when tried automatically after a miss. Optional dlib/Haar
+  last-resort fallbacks are opt-in (`fallback_detectors=True`). In `auto` mode
+  (default), large images that produce no full-frame face are retried on
+  overlapping tiles; detections are merged by box overlap. The setting
+  `tiled_detection` (`auto`, `off`, `always`) is part of the pipeline identity.
 - The active pipeline produces one embedding per detected face with the
   model selected in **Settings** (contract: 512 dimensions, L2-normalized).
   Buffalo_L is the default; ArcFace is available for pose-heavy collections.

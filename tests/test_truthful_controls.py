@@ -38,6 +38,9 @@ def test_detection_model_is_validated_and_persisted(isolated_settings):
 def test_engine_reads_the_saved_detection_model(isolated_settings, monkeypatch):
     settings_store.save_settings({"detection_model": "hog"})
     engine = FaceRecognitionEngine()
+    engine.set_detection_policy(
+        engine.detection_policy.with_overrides(fallback_detectors=True)
+    )
 
     captured = {}
 

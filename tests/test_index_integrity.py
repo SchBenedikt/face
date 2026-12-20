@@ -55,7 +55,9 @@ def test_face_id_distinguishes_file_formats_with_the_same_stem(tmp_path):
 
 def test_processed_face_ids_are_unique_for_equal_file_names(tmp_path, monkeypatch):
     engine = FaceRecognitionEngine()
-    # Do not download/run the real DeepFace weights in a unit test.
+    # Do not download/run the real DeepFace weights in a unit test. Synthetic
+    # flat images contain no face, so provide the detection explicitly.
+    monkeypatch.setattr(engine, "detect_faces", lambda image: [(20, 100, 100, 20)])
     monkeypatch.setattr(
         engine,
         "_extract_single_model_embedding",

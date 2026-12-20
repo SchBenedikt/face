@@ -186,6 +186,34 @@ def test_cluster_job_persists_and_resumes_candidate_state(tmp_path):
     assert checkpoint["candidate_state"]["lookups_done"] == 3
 
 
+def test_cluster_job_late_cancel_keeps_completed_state(tmp_path):
+    store = _ChunkedStore(tmp_path, total=1)
+    manager = ClusterOptimizationJobManager()
+
+    def runner(**kwargs):
+        # Simulate a cancel request that arrives after the final chunk has
+        # already been processed but before the job stores its terminal state.
+        manager.cancel(store)
+        return {
+            "success": True,
+            "cancelled": False,
+            "summary": {},
+            "candidate_state": {
+                "lookups_done": 1,
+                "total_lookups": 1,
+                "completed": True,
+                "pairs": [],
+            },
+        }
+
+    manager.start(store, apply_auto=False, runner=runner)
+    status = _wait_for(manager, store)
+    assert status is not None and status["state"] == "done"
+    checkpoint = load_checkpoint(store)
+    assert checkpoint["completed"] is True
+    assert checkpoint["candidate_state"]["completed"] is True
+
+
 def test_cluster_job_resumes_candidate_state_after_cancellation(tmp_path):
     store = _ChunkedStore(tmp_path, total=3)
     manager = ClusterOptimizationJobManager()

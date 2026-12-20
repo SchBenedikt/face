@@ -11,8 +11,9 @@ preprocessing, calibrated starting thresholds and licensing notes.
 | `facenet512` | `Facenet512` | 512 | 160 x 160 | `base` | 0.60 | 0.60 | no (engine/API only) |
 | `sface` | `SFace` | 128 | 112 x 112 | `base` | 0.60 | 0.60 | no (engine/API only) |
 
-All models use aligned crops. The default detector profile `auto`
-tries RetinaFace, MTCNN and OpenCV in order. Settings can choose a fixed
+All models use aligned crops. The default detector profile `auto` uses
+RetinaFace only; MTCNN and OpenCV are available when selected explicitly
+(or as a configured secondary detector). Settings can choose a fixed
 DeepFace detector backend (`retinaface`, `mtcnn`, `opencv`, `yunet`,
 `centerface`, `ssd`) or the optional `scrfd` ONNX backend (requires
 `FACE_SCRFD_MODEL_PATH`; weights are not bundled). A fixed backend changes

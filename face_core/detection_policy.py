@@ -33,6 +33,17 @@ VALID_ENHANCEMENT = ("off", "auto", "always")
 VALID_SECONDARY_BACKENDS = ("scrfd", "retinaface", "mtcnn", "yunet")
 
 
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in ("1", "true", "on", "yes"):
+        return True
+    if text in ("0", "false", "off", "no", ""):
+        return False
+    return default
+
+
 def parse_scales(value: Any) -> Tuple[float, ...]:
     """Parse a comma-separated scale list (for example ``"1.0,1.5"``)."""
     if isinstance(value, (list, tuple)):
@@ -83,6 +94,7 @@ class DetectionPolicy:
     secondary_mode: str = "on_miss"
     secondary_backend: str = "scrfd"
     enhance: str = "off"
+    fallback_detectors: bool = False
 
     def validate(self) -> "DetectionPolicy":
         def check_range(name: str, value: float, limits: Tuple[float, float]) -> None:
@@ -108,6 +120,8 @@ class DetectionPolicy:
             raise ValueError("unsupported secondary detector backend")
         if self.enhance not in VALID_ENHANCEMENT:
             raise ValueError(f"enhance must be one of {', '.join(VALID_ENHANCEMENT)}")
+        if not isinstance(self.fallback_detectors, bool):
+            raise ValueError("fallback_detectors must be a boolean")
         parse_scales(self.scales)
         return self
 
@@ -140,6 +154,7 @@ class DetectionPolicy:
             "secondary_mode": self.secondary_mode,
             "secondary_backend": self.secondary_backend,
             "enhance": self.enhance,
+            "fallback_detectors": bool(self.fallback_detectors),
         }
 
     @classmethod
@@ -163,6 +178,10 @@ class DetectionPolicy:
             secondary_mode=str(values.get("secondary_mode", defaults.secondary_mode)).lower(),
             secondary_backend=str(values.get("secondary_backend", defaults.secondary_backend)).lower(),
             enhance=str(values.get("enhance", defaults.enhance)).lower(),
+            fallback_detectors=_as_bool(
+                values.get("fallback_detectors", defaults.fallback_detectors),
+                defaults.fallback_detectors,
+            ),
         ).validate()
 
     def with_overrides(self, **changes: Any) -> "DetectionPolicy":
@@ -211,7 +230,7 @@ BALANCED_DETECTION_POLICY = DetectionPolicy(
 
 MAXIMUM_ACCURACY_DETECTION_POLICY = DetectionPolicy(
     profile="maximum_accuracy",
-    min_confidence=0.45,
+    min_confidence=0.55,
     min_face_size=12,
     detector_input_size=0,
     tile_size=768,
@@ -289,6 +308,10 @@ def detection_policy_from_settings(settings: Dict[str, Any]) -> DetectionPolicy:
             time_budget_ms=int(settings.get("detection_time_budget_ms", base.time_budget_ms)),
             secondary_mode=str(settings.get("detection_secondary_mode", base.secondary_mode)).lower(),
             enhance=str(settings.get("detection_enhance", base.enhance)).lower(),
+            fallback_detectors=_as_bool(
+                settings.get("detection_fallback_detectors", base.fallback_detectors),
+                base.fallback_detectors,
+            ),
         )
     tiled = str(settings.get("tiled_detection", base.tiling)).lower()
     if tiled in VALID_TILING:

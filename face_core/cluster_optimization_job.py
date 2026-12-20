@@ -216,13 +216,23 @@ class ClusterOptimizationJob:
                 if returned_state.get("completed", True):
                     break
             result = result if isinstance(result, dict) else {}
+            completed = (
+                (not supports_state)
+                or not isinstance(returned_state, dict)
+                or bool(returned_state.get("completed", True))
+            )
+            cancel_requested = bool(
+                result.get("cancelled") or self.cancel_requested or self._cancel.is_set()
+            )
             with self._lock:
                 if result.get("success") is False:
                     self.state = "failed"
                     self.error = str(result.get("error") or "Optimization failed")
-                elif result.get("cancelled") or self.cancel_requested:
+                elif cancel_requested and not completed:
                     self.state = "cancelled"
                 else:
+                    # A cancel that arrives after the final chunk finished must
+                    # not turn a completed run into a cancelled one.
                     self.state = "done"
                 self.summary = dict(result.get("summary") or {})
                 if self.candidate_state:
