@@ -348,6 +348,7 @@ class FaceRecognitionEngine:
             "rejected_confidence": 0,
             "rejected_size": 0,
             "rejected_bounds": 0,
+            "rejected_unverified": 0,
             "deduplicated": 0,
             "detectors_used": [],
             "tiles": 0,
@@ -563,26 +564,20 @@ class FaceRecognitionEngine:
             if active.secondary_mode != "off" and budget_left():
                 should_try_secondary = active.secondary_mode == "always" or not candidates
                 secondary_name = active.secondary_backend
+                secondary_available = True
                 if secondary_name == "scrfd":
                     status = get_scrfd_detector(self.scrfd_model_path).status()
                     diagnostics["scrfd_status"] = status
-                    if not status.get("available"):
-                        attempted = set(diagnostics.get("attempted_backends") or [])
-                        fallback = [
-                            backend
-                            for backend in self.detection_backends
-                            if backend != "scrfd" and backend not in attempted
-                        ]
-                        if not fallback and should_try_secondary:
-                            fallback = [
-                                backend
-                                for backend in ("mtcnn", "opencv")
-                                if backend not in attempted
-                            ]
-                        if fallback:
-                            secondary_name = fallback[0]
-                            diagnostics["secondary_fallback"] = secondary_name
-                if should_try_secondary and secondary_name not in diagnostics["detectors_used"]:
+                    secondary_available = bool(status.get("available"))
+                    if not secondary_available:
+                        # Never substitute MTCNN/OpenCV silently: they produced
+                        # false faces on non-face images when SCRFD was missing.
+                        diagnostics["secondary_unavailable"] = True
+                if (
+                    should_try_secondary
+                    and secondary_available
+                    and secondary_name not in diagnostics["detectors_used"]
+                ):
                     if secondary_name == "scrfd" or secondary_name in (
                         "retinaface", "mtcnn", "yunet", "opencv"
                     ):
@@ -603,9 +598,10 @@ class FaceRecognitionEngine:
             diagnostics["deduplicated"] = deduplicated
             diagnostics["accepted"] = len(merged)
 
-            # Optional dlib/Haar fallbacks remain last-resort fallbacks when no
-            # primary/configured detector produced an accepted face.
-            if not merged:
+            # Optional dlib/Haar fallbacks are opt-in only: they expose no
+            # calibrated confidence and produced false faces on maps, charts,
+            # logos and documents when the primary detector found nothing.
+            if not merged and active.fallback_detectors:
                 fallback_detections = self._detect_with_fallback_detectors(
                     image, active, diagnostics
                 )
@@ -664,7 +660,12 @@ class FaceRecognitionEngine:
             if valid_locations:
                 diagnostics["detectors_used"].append("face_recognition")
                 return [
-                    FaceDetection(location=box, backend="face_recognition", source_pass="fallback")
+                    FaceDetection(
+                        location=box,
+                        confidence=0.0,
+                        backend="face_recognition",
+                        source_pass="fallback",
+                    )
                     for box in valid_locations
                 ]
         except Exception as exc:  # noqa: BLE001
@@ -687,7 +688,12 @@ class FaceRecognitionEngine:
             if valid_locations:
                 diagnostics["detectors_used"].append("opencv_haar")
                 return [
-                    FaceDetection(location=box, backend="opencv_haar", source_pass="fallback")
+                    FaceDetection(
+                        location=box,
+                        confidence=0.0,
+                        backend="opencv_haar",
+                        source_pass="fallback",
+                    )
                     for box in valid_locations
                 ]
         except Exception as exc:  # noqa: BLE001
@@ -871,6 +877,17 @@ class FaceRecognitionEngine:
                 # missing/zero confidence is not a real detection.
                 if not np.isfinite(confidence) or confidence < policy.min_confidence:
                     diagnostics["rejected_confidence"] += 1
+                    continue
+                # DeepFace's OpenCV Haar backend derives its confidence from
+                # raw cascade weights, so false positives on maps, charts and
+                # logos score higher than real faces. Require both eye
+                # landmarks that the OpenCV client finds inside the box.
+                if backend == "opencv" and not (
+                    area.get("left_eye") and area.get("right_eye")
+                ):
+                    diagnostics["rejected_unverified"] = (
+                        diagnostics.get("rejected_unverified", 0) + 1
+                    )
                     continue
                 x, y = int(area.get("x", 0)), int(area.get("y", 0))
                 box_width, box_height = int(area.get("w", 0)), int(area.get("h", 0))
@@ -1138,8 +1155,8 @@ class FaceRecognitionEngine:
     ) -> List[Tuple[Tuple[int, int, int, int], Optional[float]]]:
         """Return detected boxes with detector confidence where available.
 
-        Fallback detectors (dlib/Haar) do not expose a confidence; their
-        entries have ``None`` instead of an invented placeholder score.
+        Fallback detectors (dlib/Haar) do not expose a calibrated confidence;
+        their entries report ``0.0`` so a minimum score filters them out.
         """
         return [
             (location, self.get_detection_confidence(image, location))

@@ -36,6 +36,8 @@ from pathlib import Path
 from streamlit.testing.v1 import AppTest
 from face_core.config import VECTOR_DB_PATH
 from face_core.vector_store import FaceVectorStore
+from face_core import settings_store
+settings_store.save_settings({{"recognition_profile": "custom", "detection_fallback_detectors": "on"}})
 
 APP = {str(APP_FILE)!r}
 SOURCE = Path({str(source_image)!r})

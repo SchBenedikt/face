@@ -24,6 +24,7 @@ def test_builtin_profiles_extend_recognition_profiles_with_detector_settings():
     # shipped defaults.
     assert maximum.min_confidence >= 0.40
     assert maximum.min_face_size >= 12
+    assert maximum.fallback_detectors is False
 
 
 def test_policy_validation_ranges_and_scales():
@@ -70,12 +71,14 @@ def test_custom_profile_reads_saved_detection_settings_but_named_profiles_keep_d
             "detection_tile_overlap": 0.35,
             "detection_secondary_mode": "always",
             "detection_enhance": "auto",
+            "detection_fallback_detectors": "on",
             "tiled_detection": "always",
         }
     )
     assert saved, errors
     policy = settings_store.active_detection_policy()
     assert policy.profile == "custom"
+    assert policy.fallback_detectors is True
     assert policy.min_confidence == pytest.approx(0.30)
     assert policy.min_face_size == 10
     assert policy.max_passes == 6

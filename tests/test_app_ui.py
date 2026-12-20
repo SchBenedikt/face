@@ -432,6 +432,7 @@ def test_settings_save_persists_and_is_used_by_the_search(seeded_data, isolated_
         "detection_time_budget_ms": 20000,
         "detection_secondary_mode": "on_miss",
         "detection_enhance": "off",
+        "detection_fallback_detectors": "off",
     }
 
     # A fresh AppTest is a new session: the values must come from disk.

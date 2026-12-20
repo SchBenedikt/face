@@ -4,6 +4,28 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] – 2026-12-20
+
+### Fixed
+
+- **False face detections on non-face images:** auto detection now uses
+  RetinaFace only. MTCNN and OpenCV Haar are no longer tried automatically
+  after RetinaFace finds nothing, and the dlib/Haar last-resort fallbacks are
+  opt-in (`DetectionPolicy(fallback_detectors=True)` / custom setting
+  `detection_fallback_detectors=on`). On a validation set of maps, charts,
+  logos, icons, screenshots and document pages this removes all 9 false boxes
+  that were previously reported with 0.94-0.98 confidence on 3 of 45 images.
+- DeepFace's OpenCV backend confidence is uncalibrated and false positives on
+  maps, charts and logos score higher than real faces. OpenCV detections are
+  now accepted only when both eye landmarks were found inside the box.
+- An unavailable SCRFD secondary detector no longer silently falls back to
+  MTCNN or OpenCV on misses; set `secondary_backend` explicitly to use them.
+- Opt-in dlib/Haar fallback detections report confidence 0.0 instead of
+  missing confidence (which the service maps to 1.0), so they are filtered
+  when `min_score` is set. RetinaFace-only detection with the
+  `maximum_accuracy` minimum confidence of 0.55 (`min_score=0.6` in Nextcloud)
+  produced no false detections on the validation set.
+
 ## [1.5.0] – 2026-12-20
 
 ### Added

@@ -60,6 +60,7 @@ detector settings. **Custom** uses the persisted `detection_*` settings in
 | `detection_time_budget_ms` | 500-120000 | 20000 | Per-image budget; unfinished passes stop |
 | `detection_secondary_mode` | `off`, `on_miss`, `always` | `on_miss` | When to try the secondary detector |
 | `detection_enhance` | `off`, `auto`, `always` | `off` | Non-generative difficult-face crop enhancement |
+| `detection_fallback_detectors` | `off`, `on` | `off` | Opt-in dlib/Haar last-resort fallbacks (uncalibrated, off by default) |
 
 `tiled_detection` remains a global override (`auto`, `off`, `always`). In
 `auto`, tiling now runs on large images even when a large foreground face was
@@ -67,7 +68,7 @@ found, so small background faces are not hidden by foreground detections.
 
 Built-in profiles use conservative starting points: **Fast** keeps 0.65
 confidence and 30 px, **Balanced** uses 0.55 / 20 px, **Maximum Accuracy**
-uses 0.45 / 12 px. The experimental 0.20-0.35 confidence and 8-11 px range is
+uses 0.55 / 12 px. The experimental 0.20-0.35 confidence and 8-11 px range is
 available through **Custom** or the API but is **not** enabled by default:
 its false-positive rate has not been measured on real collections yet.
 
@@ -75,23 +76,34 @@ For RetinaFace, the engine calls the local RetinaFace model directly with the
 policy confidence as threshold. DeepFace itself hard-codes a 0.9 threshold,
 which dropped smaller or blurrier faces before our policy was applied.
 
+### False-positive guard
+
+Auto detection (`detector_backend=auto`) is RetinaFace-only. MTCNN and OpenCV
+Haar are tried only when explicitly selected as the primary backend or as the
+secondary detector. Previously they ran automatically after RetinaFace found
+nothing, which produced false faces on maps, charts, logos, icons, screenshots
+and document pages. DeepFace's OpenCV confidence is derived from raw cascade
+weights (false positives scored 0.94-0.98, higher than real faces), so OpenCV
+detections are now accepted only when both eye landmarks were found inside the
+candidate box. Opt-in fallback detections report confidence `0.0` instead of
+missing confidence, so they are filtered when `min_score` is set. An
+unavailable SCRFD model is skipped and never silently replaced by MTCNN or
+OpenCV. On a validation set of 45 non-face
+images (maps, charts, logos, icons, screenshots, document pages), the new
+defaults produced 0 false boxes instead of 9 (3 images) with the old pipeline.
+
 ### Adaptive passes and deduplication
 
 1. Original full-resolution pass (plus any configured scale factors).
 2. Overlapping tiled pass on large images, with boxes and landmarks mapped
    back to original image coordinates.
-3. Selective upscale for small images (also when larger faces were already
-   found), including tiling of the upscaled view. `auto` uses 2x.
-4. Optional secondary detector (`on_miss` or `always`).
-
-### Adaptive passes and deduplication
-
-1. Original full-resolution pass (plus any configured scale factors).
-2. Overlapping tiled pass on large images, with boxes and landmarks mapped
-   back to original image coordinates.
-3. Selective upscale when a smaller image still has no accepted face.
-4. Optional secondary detector (`on_miss` or `always`).
-5. Last-resort dlib/Haar fallbacks only when no accepted face exists.
+3. Selective upscale when a smaller image still has no accepted face,
+   including tiling of the upscaled view. `auto` uses 2x.
+4. Optional secondary detector (`on_miss` or `always`). An unavailable SCRFD
+   model is skipped; it is never silently replaced by MTCNN or OpenCV.
+5. Opt-in dlib/Haar fallbacks (`fallback_detectors=True` or custom setting
+   `detection_fallback_detectors=on`) only when no accepted face exists and
+   fallbacks were explicitly enabled.
 
 Adjacent boxes are not merged just for overlapping; duplicates require high
 IoU or very high containment with similar size. Detector time/memory budgets

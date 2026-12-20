@@ -61,6 +61,7 @@ def test_saved_values_survive_a_reload(isolated_settings):
         "detection_time_budget_ms": 20000,
         "detection_secondary_mode": "on_miss",
         "detection_enhance": "off",
+        "detection_fallback_detectors": "off",
     }
 
 
