@@ -109,14 +109,15 @@ def _merge_cluster_records(clusters, merges):
     return merged
 
 
-def main() -> int:
+def run_benchmark(verbose: bool = True) -> dict:
     face_ids, embeddings, labels, metadata = _make_dataset()
     embedding_by_id = dict(zip(face_ids, embeddings))
     initial = _split_initial_clusters(face_ids, labels)
-    print(
-        f"dataset: {len(face_ids)} faces, {IDENTITIES} identities, "
-        f"{len(initial)} initial fragmented clusters, dimension {DIMENSION}"
-    )
+    if verbose:
+        print(
+            f"dataset: {len(face_ids)} faces, {IDENTITIES} identities, "
+            f"{len(initial)} initial fragmented clusters, dimension {DIMENSION}"
+        )
 
     started = time.perf_counter()
     profiles = {
@@ -155,11 +156,13 @@ def main() -> int:
     elapsed = time.perf_counter() - started
     auto_merges = report["auto_merges"]
     optimized = _merge_cluster_records(initial, auto_merges)
-    print(
-        f"optimizer indexed candidates={len(candidate_pairs)} vs all_pairs="
-        f"{len(profiles) * (len(profiles) - 1) // 2}, proposals="
-        f"{len(report['merge_proposals'])}, auto_merges={len(auto_merges)}, time={elapsed:.2f}s"
-    )
+    all_pairs = len(profiles) * (len(profiles) - 1) // 2
+    if verbose:
+        print(
+            f"optimizer indexed candidates={len(candidate_pairs)} vs all_pairs="
+            f"{all_pairs}, proposals={len(report['merge_proposals'])}, "
+            f"auto_merges={len(auto_merges)}, time={elapsed:.2f}s"
+        )
 
     reference_groups = group_embeddings(
         face_ids, embeddings, threshold=GROUPING_THRESHOLD
@@ -169,22 +172,25 @@ def main() -> int:
         for index, group in enumerate(reference_groups)
     }
 
+    states: dict[str, dict] = {}
     for name, clusters in (
         ("initial fragmented (2x)", initial),
         ("existing hybrid grouping", reference_clusters),
         ("optimized (indexed auto merges)", optimized),
     ):
         metrics = _metrics_from_clusters(clusters, face_ids, labels)
-        print(
-            f"{name:32s} clusters={len(clusters):4d} "
-            f"precision={metrics['pairwise_precision']:.3f} "
-            f"recall={metrics['pairwise_recall']:.3f} "
-            f"F1={metrics['pairwise_f1']:.3f} "
-            f"bcubed_f1={metrics['bcubed_f1']:.3f} "
-            f"ari={metrics['ari']:.3f} "
-            f"fragmentation={metrics['identity_fragmentation']:.3f} "
-            f"false_merges={metrics['false_merge_clusters']}"
-        )
+        states[name] = {"clusters": len(clusters), **metrics}
+        if verbose:
+            print(
+                f"{name:32s} clusters={len(clusters):4d} "
+                f"precision={metrics['pairwise_precision']:.3f} "
+                f"recall={metrics['pairwise_recall']:.3f} "
+                f"F1={metrics['pairwise_f1']:.3f} "
+                f"bcubed_f1={metrics['bcubed_f1']:.3f} "
+                f"ari={metrics['ari']:.3f} "
+                f"fragmentation={metrics['identity_fragmentation']:.3f} "
+                f"false_merges={metrics['false_merge_clusters']}"
+            )
 
     # Incremental stability: add new faces assigned to existing clusters and
     # rerun optimization; old face membership should stay unchanged.
@@ -248,7 +254,8 @@ def main() -> int:
         if old_membership_after.get(face_id) == cluster_id
     )
     stability = unchanged / max(1, len(old_membership_before))
-    print(f"incremental stability (old face cluster membership): {stability:.3f}")
+    if verbose:
+        print(f"incremental stability (old face cluster membership): {stability:.3f}")
 
     # Outlier detection rate: inject 20 unrelated faces into clusters.
     outlier_ids = []
@@ -274,7 +281,38 @@ def main() -> int:
             item["face_id"] for item in detect_cluster_outliers(profile, policy=POLICY)
         }
         found += len(detected & set(outlier_ids))
-    print(f"injected outlier detection rate: {found}/{len(outlier_ids)}")
+    if verbose:
+        print(f"injected outlier detection rate: {found}/{len(outlier_ids)}")
+    return {
+        "dataset": {
+            "faces": IDENTITIES * FACES_PER_IDENTITY,
+            "identities": IDENTITIES,
+            "faces_per_identity": FACES_PER_IDENTITY,
+            "initial_clusters": len(initial),
+            "lookalike_pairs": LOOKALIKE_PAIRS,
+            "dimension": DIMENSION,
+            "seed": SEED,
+        },
+        "config": {
+            "grouping_threshold": GROUPING_THRESHOLD,
+            "proposal_threshold": POLICY.proposal_threshold,
+            "auto_merge_threshold": POLICY.auto_merge_threshold,
+        },
+        "candidate_pairs": len(candidate_pairs),
+        "all_pairs": all_pairs,
+        "proposals": len(report["merge_proposals"]),
+        "auto_merges": len(auto_merges),
+        "optimizer_seconds": round(float(elapsed), 4),
+        "states": states,
+        "incremental_stability": round(float(stability), 4),
+        "outliers_injected": len(outlier_ids),
+        "outliers_found": found,
+        "outlier_detection_rate": round(found / max(1, len(outlier_ids)), 4),
+    }
+
+
+def main() -> int:
+    run_benchmark(verbose=True)
     return 0
 
 

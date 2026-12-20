@@ -11,7 +11,7 @@ and recognition slots and expects one JSON object back::
         {
           "boundingBox": {"x1": 10, "y1": 20, "x2": 110, "y2": 140},
           "embedding": "[0.1, 0.2, ...]",
-          "score": 1.0
+          "score": 0.87
         }
       ],
       "imageHeight": 800,
@@ -21,8 +21,11 @@ and recognition slots and expects one JSON object back::
 The embedding is a JSON array serialized as a string, exactly like the
 upstream Immich ML service. The server matches these embeddings against its
 own database, so this adapter returns vectors (normal ``FaceService`` APIs
-never do). Other Immich tasks (CLIP smart search, OCR) are not implemented
-and get a clear 422 response.
+never do). ``score`` is the detector confidence. The detection option
+``minScore`` is applied (default 0.7, like Immich); faces below it are not
+returned. Detection-only requests skip embedding extraction. Other Immich
+tasks (CLIP smart search, OCR) are not implemented and get a clear 422
+response, also when mixed with a supported face task.
 
 Point Immich at this service with
 ``IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:8000``. Leave
@@ -33,6 +36,7 @@ because Immich does not send a bearer token.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 try:  # Optional extra ("smart-face-recognition[service]")
@@ -42,8 +46,11 @@ except ImportError:  # pragma: no cover - only without the service extra
     File = Form = HTTPException = UploadFile = None  # type: ignore[assignment]
     PlainTextResponse = None  # type: ignore[assignment]
 
-from .errors import FaceServiceError, InvalidImageError
+from .errors import FaceServiceError, InvalidImageError, UploadTooLargeError
 from face_core.model_registry import is_supported_model, normalise_model_id
+
+DEFAULT_IMMICH_MIN_SCORE = 0.7
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def _parse_entries(raw: str) -> list[dict[str, Any]]:
@@ -76,6 +83,74 @@ def _face_task(entries: list[dict[str, Any]]) -> tuple[bool, bool]:
         if isinstance(face_request.get("recognition"), dict):
             recognition = True
     return detection, recognition
+
+
+def _unsupported_tasks(entries: list[dict[str, Any]]) -> list[str]:
+    """Return non-face task names (for example clip/ocr) in the request."""
+    unsupported: list[str] = []
+    for request in entries:
+        if not isinstance(request, dict):
+            continue
+        for key, value in request.items():
+            normalised = str(key).strip().lower().replace("-", "_")
+            if normalised == "facial_recognition":
+                continue
+            if isinstance(value, dict) or normalised in {
+                "clip", "ocr", "text_embedding",
+            }:
+                name = str(key)
+                if name not in unsupported:
+                    unsupported.append(name)
+    return unsupported
+
+
+def _requested_min_score(entries: list[dict[str, Any]]) -> float:
+    """Read detection.options.minScore; default 0.7 as in Immich."""
+    explicit: list[float] = []
+    for request in entries:
+        face_request = request.get("facial-recognition")
+        if face_request is None:
+            face_request = request.get("facial_recognition")
+        if not isinstance(face_request, dict):
+            continue
+        detection = face_request.get("detection")
+        if not isinstance(detection, dict):
+            continue
+        options = detection.get("options")
+        if not isinstance(options, dict) or "minScore" not in options:
+            continue
+        raw = options.get("minScore")
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail="Invalid detection.options.minScore"
+            ) from exc
+        if not math.isfinite(value):
+            raise HTTPException(
+                status_code=422, detail="Invalid detection.options.minScore"
+            )
+        explicit.append(max(0.0, min(1.0, value)))
+    return max(explicit) if explicit else DEFAULT_IMMICH_MIN_SCORE
+
+
+async def _read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise UploadTooLargeError(
+                f"upload exceeds {max_bytes} bytes limit",
+                details={"max_image_bytes": max_bytes},
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _requested_face_models(entries: list[dict[str, Any]]) -> list[str]:
@@ -118,6 +193,16 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
         text: str | None = Form(default=None),
     ) -> dict[str, Any]:
         parsed = _parse_entries(entries)
+        unsupported_tasks = _unsupported_tasks(parsed)
+        if unsupported_tasks:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Unsupported model task requested: "
+                    + ", ".join(unsupported_tasks)
+                    + ". This service implements Immich facial-recognition tasks only."
+                ),
+            )
         wants_detection, wants_recognition = _face_task(parsed)
         if not (wants_detection or wants_recognition):
             raise HTTPException(
@@ -127,6 +212,15 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
                     "Immich facial-recognition tasks only."
                 ),
             )
+        if wants_recognition and not wants_detection:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Facial recognition depends on detection output; "
+                    "include the detection task in the request."
+                ),
+            )
+        min_score = _requested_min_score(parsed)
         active_model = getattr(faces, "model_name", None)
         for requested_model in _requested_face_models(parsed):
             if not is_supported_model(requested_model):
@@ -156,13 +250,33 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
                 )
             raise HTTPException(status_code=400, detail="Either image or text must be provided")
 
-        data = await image.read()
+        max_bytes = int(
+            getattr(getattr(faces, "config", None), "max_image_bytes", 25 * 1024 * 1024)
+            or 25 * 1024 * 1024
+        )
         try:
-            result = faces.detect_faces_with_embeddings(data)
+            data = await _read_upload_limited(image, max_bytes)
+        except UploadTooLargeError as exc:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "upload_too_large",
+                    "message": str(exc),
+                    "details": dict(getattr(exc, "details", {}) or {}),
+                },
+            ) from exc
+        try:
+            result = faces.detect_faces_with_embeddings(
+                data,
+                include_embeddings=wants_recognition,
+                min_score=min_score,
+            )
         except InvalidImageError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except FaceServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # The engine may be created lazily during the first request; check the
         # active model again so a mismatched request is never silently served.
@@ -183,6 +297,7 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
         faces_out = []
         for face in result["faces"]:
             box = face["box"]
+            embedding_value = face.get("embedding")
             faces_out.append({
                 "boundingBox": {
                     "x1": box.left,
@@ -190,7 +305,11 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
                     "x2": box.right,
                     "y2": box.bottom,
                 },
-                "embedding": json.dumps(face["embedding"]) if wants_recognition else "",
+                "embedding": (
+                    json.dumps(embedding_value)
+                    if wants_recognition and embedding_value is not None
+                    else ""
+                ),
                 "score": float(face.get("score", 1.0)),
             })
         return {

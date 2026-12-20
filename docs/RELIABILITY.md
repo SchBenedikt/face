@@ -118,18 +118,93 @@ partial scan never triggers automatic changes. Status and summary report
 - `prune_missing_faces` deletes through the verified `delete_face` path and
   raises `FaceDeletionError` on storage failure instead of returning 0.
 
+## Shadow index migration and atomic switching
+
+`face_core/index_migration.py` migrates a pipeline change without deleting the
+live index:
+
+1. `build_shadow_index(store, rows, ...)` validates every embedding (finite,
+   non-zero, same dimension, unique face ids), sanitizes the shadow collection
+   name to Chroma's rules and 63-character limit, writes new rows into a
+   shadow collection and carries names/person metadata (including
+   `assignment_history`, `manual_confirmed` and `name_removed_at`) over by
+   face id or by cross-detector box matching. Pipeline metadata is merged,
+   not replaced.
+2. `build_shadow_from_engine(store, engine, image_paths, ...)` reprocesses
+   source images with the active engine and builds the same shadow index.
+   Reprocessing errors abort by default. With `allow_partial=True`, a partial
+   shadow is kept with status `ready_partial` and
+   `embedding_pipeline_complete=False` for inspection only; promotion is
+   blocked, `discard_shadow_index` is allowed.
+3. `promote_shadow_index(store)` validates the shadow row count, pipeline
+   version and completeness, then renames active -> backup and
+   shadow -> active. If the switch fails, the active name is restored.
+4. `rollback_promoted_migration(store)` switches back to the backup;
+   `finalize_migration(store)` deletes the backup after promotion or the
+   rolled-back collection after rollback; `discard_shadow_index` removes an
+   unused ready/partial shadow. State is persisted in `index_migration.json`
+   next to the vector database.
+
+The live collection stays searchable and unchanged until promotion.
+
+## Stable cross-detector matching
+
+Names and person metadata survive detector changes or reordering through
+`_face_box_match_score` (IoU + normalized center distance + area ratio).
+One-to-one matching requires a score of at least 0.50 and skips ambiguous
+matches (two candidates within 0.10). Reused face ids keep metadata only when
+the new box matches the old one; identity fields (`person_id`, names,
+`manual_confirmed`, `assignment_history`, `name_removed_at`) are carried
+over, while empty placeholders such as `"[]"` do not hide stored history.
+
+## Eight-stage grouping pipeline
+
+`face_core.face_grouping.group_embeddings_staged` exposes the grouping steps
+explicitly and returns groups plus per-stage counts, timings and vector
+skip diagnostics:
+
+- **A input validation**: normalize vectors, skip invalid/zero/NaN vectors
+  and rows with a different embedding dimension, sort by face id.
+- **B blocked assignment**: memory-bounded block centroid assignment.
+- **C cluster merge**: bounded-memory union-find merge of close centroids.
+- **C2 cohesion split**: deterministic spherical 2-means split of incoherent
+  clusters (gain >= 0.065, size >= 4, both sides >= 2); must-link pairs are
+  never split.
+- **D density refinement**: core-cluster refinement (DBSCAN-style) with
+  tolerance 0.04 over 2 rounds.
+- **D2 post-refine split**: second cohesion split after small-cluster
+  absorption.
+- **E constraint application**: learned must-link/cannot-link constraints.
+- **F proposal generation**: merge and split review proposals (bounded
+  block-wise heap; skipped when `include_proposals=False`, as used by
+  `get_face_groups`, which computes proposals separately).
+
+`group_embeddings` returns the same groups as the staged pipeline with
+proposals enabled. `get_face_groups` includes the stage report under
+`grouping_diagnostics`.
+
 ## Known limitations and required follow-up
 
 The following review items are **not** implemented or **not** benchmarked:
 
 - No real WIDER FACE, CFP-FP, AgeDB, CASIA-WebFace or similar datasets are
-  available in this repository. No new precision/recall or identity metrics
-  are claimed.
-- No 100,000 / 500,000 / 1,000,000 embedding benchmark was run. ANN recall
-  for the 500-candidate default cap is not measured on large indexes.
-- Index migration with shadow indexes and atomic switching remains open.
-- Stable cross-detector face matching and the full Stage A–F grouping
-  architecture remain open.
+  available in this repository. No real detection, recognition or grouping
+  precision/recall claims are made; all quoted grouping metrics use synthetic
+  embeddings.
+- Small identities (2-3 faces, or 4-face identities at high thresholds in
+  larger collections) can remain fragmented because they stay below
+  `core_min_size`. On the synthetic 1000 ids x4 set at threshold 0.55,
+  recall is 0.608, fragmentation 0.425 and one false-merge cluster remains.
+- No 100,000 / 500,000 / 1,000,000 embedding benchmark was run. The largest
+  local synthetic grouping run covers 24,000 faces (3.05 s, 3,904 groups,
+  280.8 MiB peak traced Python memory); model inference and ChromaDB memory
+  are not included. ANN recall for the 500-candidate default cap is not
+  measured on large indexes.
+- No live Immich or Nextcloud end-to-end test was run. Immich `/predict`
+  behavior is covered by contract tests only; Immich performs its own
+  grouping and does not use this project's grouping pipeline.
+- Grouping thresholds are model-dependent (see `docs/EVALUATION.md`); do not
+  reuse Buffalo_L thresholds for another model.
 - App-page (Streamlit) exception handling still uses broad handlers in many
   places; only the service/HTTP/optimizer paths were converted to structured
   errors here.

@@ -31,6 +31,7 @@ from face_core.face_grouping import (
     DEFAULT_CORE_MIN_SIZE,
     centroid_of,
     group_embeddings,
+    group_embeddings_staged,
     propose_cluster_merges,
     propose_cluster_splits,
 )
@@ -105,6 +106,44 @@ _PERSON_METADATA_FIELDS = (
     "notes",
     "name_assigned_at",
 )
+_PERSON_CARRY_FIELDS = (
+    "assignment_history",
+    "manual_confirmed",
+    "name_removed_at",
+)
+_PERSON_IDENTITY_FIELDS = _PERSON_METADATA_FIELDS + _PERSON_CARRY_FIELDS
+
+
+def _metadata_field_has_value(field: str, value: Any) -> bool:
+    """Return True when a person/history field carries real information."""
+    if value is None:
+        return False
+    if field == "assignment_history":
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return False
+            try:
+                value = json.loads(text)
+            except (TypeError, ValueError):
+                return True
+        if isinstance(value, (list, tuple, dict)):
+            return bool(value)
+        return True
+    if field == "manual_confirmed":
+        if isinstance(value, str):
+            return value.strip().lower() not in {"", "false", "0", "none"}
+        return bool(value)
+    return bool(value)
+
+
+def _has_identity_metadata(metadata: Any) -> bool:
+    if not isinstance(metadata, dict):
+        return False
+    return any(
+        _metadata_field_has_value(field, metadata.get(field))
+        for field in _PERSON_IDENTITY_FIELDS
+    )
 
 
 def _face_box(value: Any) -> Optional[Tuple[int, int, int, int]]:
@@ -143,25 +182,63 @@ def _face_box_iou(
     return intersection / float(first_area + second_area - intersection)
 
 
+def _face_box_area(box: Optional[Tuple[int, int, int, int]]) -> int:
+    if box is None:
+        return 0
+    top, right, bottom, left = box
+    return max(0, bottom - top) * max(0, right - left)
+
+
+def _face_box_match_score(
+    first: Optional[Tuple[int, int, int, int]],
+    second: Optional[Tuple[int, int, int, int]],
+) -> float:
+    """Detector-independent match score for two boxes of the same image.
+
+    IoU alone drops below typical thresholds when two detectors place boxes
+    slightly differently (or one box is tighter). The score combines IoU,
+    normalized center distance and area ratio, so the same face still matches
+    across detector changes while a different face in the same image does not.
+    """
+    if first is None or second is None:
+        return 0.0
+    iou = _face_box_iou(first, second)
+    first_area = _face_box_area(first)
+    second_area = _face_box_area(second)
+    if first_area <= 0 or second_area <= 0:
+        return 0.0
+    area_ratio = min(first_area, second_area) / float(max(first_area, second_area))
+    first_cx = (first[3] + first[1]) / 2.0
+    first_cy = (first[0] + first[2]) / 2.0
+    second_cx = (second[3] + second[1]) / 2.0
+    second_cy = (second[0] + second[2]) / 2.0
+    distance = ((first_cx - second_cx) ** 2 + (first_cy - second_cy) ** 2) ** 0.5
+    first_diag = ((first[1] - first[3]) ** 2 + (first[2] - first[0]) ** 2) ** 0.5
+    second_diag = ((second[1] - second[3]) ** 2 + (second[2] - second[0]) ** 2) ** 0.5
+    max_diag = max(first_diag, second_diag, 1.0)
+    proximity = max(0.0, 1.0 - distance / (0.75 * max_diag))
+    return float(0.45 * iou + 0.35 * proximity + 0.20 * area_ratio)
+
+
 def _preserve_face_metadata(
     existing: Dict[str, Any], incoming: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Keep a saved name only when the refreshed detection is the same face."""
     preserved = dict(existing)
-    if not any(preserved.get(field) for field in _PERSON_METADATA_FIELDS):
+    if not _has_identity_metadata(preserved):
         return preserved
 
-    overlap = _face_box_iou(
+    match_score = _face_box_match_score(
         _face_box(existing.get("location")),
         _face_box(incoming.get("location")),
     )
-    if overlap < 0.35:
-        for field in _PERSON_METADATA_FIELDS:
+    if match_score < 0.50:
+        for field in _PERSON_IDENTITY_FIELDS:
             preserved.pop(field, None)
         logger.warning(
             "Discarded stale person metadata for a reused face ID because its "
-            "new box did not match the old box (IoU %.3f)",
-            overlap,
+            "new box did not match the old box (match score %.3f)",
+            match_score,
         )
     return preserved
 
@@ -169,9 +246,14 @@ def _preserve_face_metadata(
 def _inherit_matched_person_metadata(
     incoming_metadatas: List[Dict[str, Any]],
     existing_metadatas: List[Dict[str, Any]],
-    minimum_iou: float = 0.35,
+    minimum_match: float = 0.50,
 ) -> List[Dict[str, Any]]:
-    """Carry names across detector reordering using one-to-one box matches."""
+    """Carry names across detector reordering using one-to-one box matches.
+
+    Matching uses :func:`_face_box_match_score` (IoU + center proximity +
+    area ratio), so reordered or slightly shifted boxes from another detector
+    keep their person metadata. Ambiguous matches are skipped.
+    """
     updated = [dict(metadata or {}) for metadata in incoming_metadatas]
     incoming_by_image: Dict[str, List[int]] = {}
     existing_by_image: Dict[str, List[int]] = {}
@@ -181,7 +263,7 @@ def _inherit_matched_person_metadata(
             incoming_by_image.setdefault(image_path, []).append(index)
     for index, metadata in enumerate(existing_metadatas):
         image_path = str(metadata.get("image_path") or "")
-        if image_path and any(metadata.get(field) for field in _PERSON_METADATA_FIELDS):
+        if image_path and _has_identity_metadata(metadata):
             existing_by_image.setdefault(image_path, []).append(index)
 
     for image_path, incoming_indices in incoming_by_image.items():
@@ -190,18 +272,18 @@ def _inherit_matched_person_metadata(
         for old_index in existing_indices:
             old_box = _face_box(existing_metadatas[old_index].get("location"))
             for new_index in incoming_indices:
-                if any(updated[new_index].get(field) for field in _PERSON_METADATA_FIELDS):
+                if _has_identity_metadata(updated[new_index]):
                     continue
                 new_box = _face_box(updated[new_index].get("location"))
-                overlap = _face_box_iou(old_box, new_box)
-                if overlap >= minimum_iou:
-                    pairs.append((overlap, old_index, new_index))
+                score = _face_box_match_score(old_box, new_box)
+                if score >= minimum_match:
+                    pairs.append((score, old_index, new_index))
 
         old_scores: Dict[int, List[float]] = {}
         new_scores: Dict[int, List[float]] = {}
-        for overlap, old_index, new_index in pairs:
-            old_scores.setdefault(old_index, []).append(overlap)
-            new_scores.setdefault(new_index, []).append(overlap)
+        for score, old_index, new_index in pairs:
+            old_scores.setdefault(old_index, []).append(score)
+            new_scores.setdefault(new_index, []).append(score)
 
         def is_ambiguous(scores: List[float]) -> bool:
             ranked = sorted(scores, reverse=True)
@@ -215,14 +297,16 @@ def _inherit_matched_person_metadata(
         }
         used_old = set()
         used_new = set()
-        for _overlap, old_index, new_index in sorted(pairs, reverse=True):
+        for _score, old_index, new_index in sorted(pairs, reverse=True):
             if old_index in ambiguous_old or new_index in ambiguous_new:
                 continue
             if old_index in used_old or new_index in used_new:
                 continue
             old_metadata = existing_metadatas[old_index]
-            for field in _PERSON_METADATA_FIELDS:
-                if old_metadata.get(field) and not updated[new_index].get(field):
+            for field in _PERSON_IDENTITY_FIELDS:
+                if _metadata_field_has_value(field, old_metadata.get(field)) and not _metadata_field_has_value(
+                    field, updated[new_index].get(field)
+                ):
                     updated[new_index][field] = old_metadata[field]
             used_old.add(old_index)
             used_new.add(new_index)
@@ -2558,6 +2642,26 @@ class FaceVectorStore:
                 face_ids = face_ids_by_person[person_id]
                 qualities = qualities_by_person[person_id]
                 raw_qualities = raw_qualities_by_person[person_id]
+                dimension_counts: Dict[int, int] = {}
+                first_seen: Dict[int, int] = {}
+                for index, vector in enumerate(person_vectors):
+                    dimension = int(vector.shape[0])
+                    dimension_counts[dimension] = dimension_counts.get(dimension, 0) + 1
+                    first_seen.setdefault(dimension, index)
+                if dimension_counts:
+                    dominant_dimension = max(
+                        dimension_counts,
+                        key=lambda value: (dimension_counts[value], -first_seen[value]),
+                    )
+                    keep = [
+                        index for index, vector in enumerate(person_vectors)
+                        if int(vector.shape[0]) == dominant_dimension
+                    ]
+                    if len(keep) != len(person_vectors):
+                        person_vectors = [person_vectors[index] for index in keep]
+                        face_ids = [face_ids[index] for index in keep]
+                        qualities = [qualities[index] for index in keep]
+                        raw_qualities = [raw_qualities[index] for index in keep]
                 eligible = profile_selection_indices(raw_qualities)
                 eligible_face_ids = [face_ids[index] for index in eligible]
                 eligible_vectors = [person_vectors[index] for index in eligible]
@@ -3071,10 +3175,16 @@ class FaceVectorStore:
             same_linked_faces: set[str] = set()
             for pair in feedback.get("same") or []:
                 try:
-                    same_linked_faces.add(str(pair[0]))
-                    same_linked_faces.add(str(pair[1]))
+                    first, second = str(pair[0]), str(pair[1])
                 except (TypeError, IndexError):
                     continue
+                # Only a same-link to an already named face can override the
+                # manual-correction guard; a link between two unnamed faces
+                # must not bypass it.
+                if first in face_to_person:
+                    same_linked_faces.add(second)
+                if second in face_to_person:
+                    same_linked_faces.add(first)
 
             if face_ids is not None:
                 query_ids = [str(face_id) for face_id in face_ids if str(face_id)]
@@ -3181,6 +3291,11 @@ class FaceVectorStore:
                         if assigned_person:
                             assigned += 1
                             decision["assigned"] = True
+                            assigned_id = str(assigned_person)
+                            face_to_person[face_id] = assigned_id
+                            known_faces = models.setdefault(assigned_id, {}).setdefault("face_ids", [])
+                            if face_id not in known_faces:
+                                known_faces.append(face_id)
                         else:
                             decision = {
                                 **decision,
@@ -3564,6 +3679,7 @@ class FaceVectorStore:
             'margin': margin,
             'merge_proposals': [],
             'split_proposals': [],
+            'grouping_diagnostics': {},
         }
         try:
             status = self.get_embedding_pipeline_status()
@@ -3610,7 +3726,7 @@ class FaceVectorStore:
                     embedding_by_id[key] = vector
 
             person_models = self._person_prototypes()
-            clusters = group_embeddings(
+            grouping_result = group_embeddings_staged(
                 unnamed_ids,
                 unnamed_embeddings,
                 threshold=threshold,
@@ -3618,7 +3734,9 @@ class FaceVectorStore:
                 core_min_size=core_min_size,
                 must_link=same_constraints,
                 cannot_link=different_constraints,
+                include_proposals=False,
             )
+            clusters = grouping_result["groups"]
             clusters = [
                 cluster for cluster in clusters
                 if len(cluster['face_ids']) >= min_size
@@ -3742,6 +3860,10 @@ class FaceVectorStore:
                 'singletons': len(unnamed_ids) - grouped_faces,
                 'merge_proposals': merge_proposals,
                 'split_proposals': split_proposals,
+                'grouping_diagnostics': {
+                    'stages': grouping_result.get('stages') or {},
+                    'summary': grouping_result.get('diagnostics') or {},
+                },
             })
             return empty
 

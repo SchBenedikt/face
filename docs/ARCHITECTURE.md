@@ -120,8 +120,9 @@ Restore a portable ZIP** with the matching pipeline. Face IDs derive from
 the normalized full image path + face index – identical file names in
 different folders/formats do not collide. After moving/renaming images:
 reprocess the new location, then run **Prune missing image records**;
-person names carry over only when the old/new face boxes match
-unambiguously (IoU ≥ 0.35).
+person names and manual identity metadata carry over only when the old/new
+face boxes match unambiguously (matching score ≥ 0.50 from IoU, center
+distance and area ratio).
 
 See [EVALUATION.md](EVALUATION.md) for the full diagnostic measurements on
 models, thresholds and vector-search runtime.

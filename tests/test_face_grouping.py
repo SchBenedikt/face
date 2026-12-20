@@ -328,3 +328,94 @@ def test_density_refinement_moves_only_unambiguous_small_clusters():
     assert "small_clear" in moved
     singleton_ids = [cluster[0][0] for cluster in refined if len(cluster) == 1]
     assert singleton_ids == ["small_mixed"]
+
+
+def test_normalise_embedding_handles_non_finite_values():
+    from face_core.similarity import cosine_similarity, normalise_embedding
+
+    for bad in ([np.nan, 1.0], [np.inf, 1.0], [0.0, 0.0], [-np.inf, 2.0]):
+        normalised = normalise_embedding(bad)
+        assert normalised.shape == (2,)
+        assert not np.any(normalised)
+        assert cosine_similarity(bad, [1.0, 0.0]) == 0.0
+
+
+def test_grouping_stages_skip_invalid_vectors_and_mixed_dimensions():
+    from face_core.face_grouping import group_embeddings_staged
+
+    basis, _ = np.linalg.qr(np.random.default_rng(11).normal(size=(16, 3)))
+    a, orth = basis[:, 0], basis[:, 1]
+    variant = _variation(a, 0.86, orth)
+    staged = group_embeddings_staged(
+        ["a", "a2", "zero", "nan", "short"],
+        [a, variant, np.zeros(16), np.full(16, np.nan), np.ones(4)],
+        threshold=0.55,
+    )
+    diagnostics = staged["diagnostics"]
+    assert diagnostics["faces_in"] == 5
+    assert diagnostics["faces_valid"] == 2
+    assert diagnostics["skipped_invalid"] == 2
+    assert diagnostics["skipped_dimension"] == 1
+    assert [sorted(group["face_ids"]) for group in staged["groups"]] == [["a", "a2"]]
+    assert "C2_cohesion_split" in staged["stages"]
+    assert "D2_post_refine_split" in staged["stages"]
+
+
+def test_cohesion_split_separates_lookalike_identities_and_respects_must_link():
+    from face_core.face_grouping import _split_incoherent_clusters
+
+    basis = _basis(size=16, count=12)
+    a = basis[0]
+    b_lookalike = (
+        np.float32(0.62) * a
+        + np.sqrt(1.0 - 0.62 * 0.62) * basis[1]
+    ).astype(np.float32)
+    cluster_a = [
+        (f"A{index}", _variation(a, cosine, basis[2 + index]))
+        for index, cosine in enumerate((0.86, 0.82, 0.78, 0.74, 0.70))
+    ]
+    cluster_b = [
+        (f"B{index}", _variation(b_lookalike, cosine, basis[7 + index]))
+        for index, cosine in enumerate((0.86, 0.82, 0.78, 0.74, 0.70))
+    ]
+    split = _split_incoherent_clusters([cluster_a + cluster_b])
+    assert sorted(sorted(face_id for face_id, _ in group) for group in split) == [
+        ["A0", "A1", "A2", "A3", "A4"],
+        ["B0", "B1", "B2", "B3", "B4"],
+    ]
+    protected = _split_incoherent_clusters(
+        [cluster_a + cluster_b], must_pairs={("A0", "B0")}
+    )
+    assert len(protected) == 1
+    assert len(protected[0]) == 10
+
+
+def test_refine_tolerance_recovers_small_valid_fragments():
+    from face_core.face_grouping import _refine_small_clusters
+
+    basis, _ = np.linalg.qr(np.random.default_rng(7).normal(size=(16, 4)))
+    a, b, orth = basis[:, 0], basis[:, 1], basis[:, 2]
+    core_a = [("A0", a), ("A1", a), ("A2", a)]
+    core_b = [("B0", b), ("B1", b), ("B2", b)]
+    near_a = _variation(a, 0.58, orth)
+    members = [list(core_a), list(core_b), [("near_a", near_a)]]
+    without_tolerance = _refine_small_clusters(
+        [list(group) for group in members],
+        core_min_size=3,
+        threshold=0.60,
+        margin=0.04,
+    )
+    assert [group[0][0] for group in without_tolerance if len(group) == 1] == ["near_a"]
+    with_tolerance = _refine_small_clusters(
+        [list(group) for group in members],
+        core_min_size=3,
+        threshold=0.60,
+        margin=0.04,
+        tolerance=0.04,
+        rounds=2,
+    )
+    absorbed = {
+        face_id
+        for face_id, _ in next(group for group in with_tolerance if len(group) > 1)
+    }
+    assert "near_a" in absorbed

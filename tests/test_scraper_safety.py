@@ -67,7 +67,7 @@ def test_credentials_nonstandard_ports_and_mixed_dns_answers_are_rejected():
     assert not mixed_answers
 
 
-def test_crawler_applies_robots_disallow_rules(monkeypatch):
+def test_crawler_ignores_robots_disallow_rules(monkeypatch):
     from face_core.old_image_scraper import AdvancedImageScraper
 
     def allow_public(url, hosts):
@@ -83,14 +83,119 @@ def test_crawler_applies_robots_disallow_rules(monkeypatch):
     scraper.approved_hosts = {"example.test"}
     parser = urllib.robotparser.RobotFileParser()
     parser.parse(["User-agent: *", "Disallow: /private"])
-    scraper.robots_parser = parser
+    scraper.robots_parser = parser  # ignored; robots.txt rules must not block requests
 
     public_result = asyncio.run(scraper._url_is_allowed("https://example.test/gallery"))
-    blocked_result = asyncio.run(scraper._url_is_allowed("https://example.test/private/photo.jpg"))
+    private_result = asyncio.run(scraper._url_is_allowed("https://example.test/private/photo.jpg"))
 
     assert public_result == (True, "")
-    assert not blocked_result[0]
-    assert "robots.txt" in blocked_result[1]
+    assert private_result == (True, "")
+
+
+def test_approved_host_setup_does_not_fetch_robots_txt(monkeypatch):
+    from face_core.old_image_scraper import AdvancedImageScraper
+
+    monkeypatch.setattr(
+        "face_core.old_image_scraper.approved_public_url",
+        lambda url, hosts: (True, ""),
+    )
+    monkeypatch.setattr(
+        "face_core.old_image_scraper.public_addresses_for_host",
+        lambda host, port: ["93.184.216.34"],
+    )
+
+    def fail_session(*_args, **_kwargs):
+        raise AssertionError("approving a host must not fetch robots.txt")
+
+    monkeypatch.setattr("face_core.old_image_scraper.aiohttp.ClientSession", fail_session)
+    scraper = AdvancedImageScraper()
+    allowed, reason = asyncio.run(
+        scraper._set_approved_host("https://www.example.test/gallery")
+    )
+    assert allowed, reason
+    assert scraper.approved_hosts == {"www.example.test", "example.test"}
+
+
+def test_crawl_stops_early_after_finding_enough_images(monkeypatch):
+    from face_core.old_image_scraper import AdvancedImageScraper
+
+    class Page:
+        def __init__(self):
+            self.urls = []
+
+        async def goto(self, url, **_kwargs):
+            self.urls.append(url)
+
+        async def wait_for_timeout(self, _milliseconds):
+            return None
+
+        async def evaluate(self, _script):
+            return ["https://example.test/gallery/page-2.html"]
+
+    async def allowed(_url):
+        return True, ""
+
+    async def page_images(_page, _url):
+        return [
+            "https://example.test/a.jpg",
+            "https://example.test/b.jpg",
+            "https://example.test/c.jpg",
+        ]
+
+    scraper = AdvancedImageScraper()
+    scraper.approved_hosts = {"example.test"}
+    monkeypatch.setattr(scraper, "_url_is_allowed", allowed)
+    monkeypatch.setattr(scraper, "find_highest_quality_images", page_images)
+    page = Page()
+    images, visited = asyncio.run(scraper._crawl_for_images(
+        "https://example.test/gallery", page, max_images=2
+    ))
+    assert len(images) == 3
+    assert visited == {"https://example.test/gallery"}
+    assert page.urls == ["https://example.test/gallery"]
+
+
+def test_crawl_follows_robots_disallowed_links_when_robots_blocks_all(monkeypatch):
+    from face_core.old_image_scraper import AdvancedImageScraper
+
+    class Page:
+        def __init__(self):
+            self.current = ""
+            self.urls = []
+
+        async def goto(self, url, **_kwargs):
+            self.current = url
+            self.urls.append(url)
+
+        async def wait_for_timeout(self, _milliseconds):
+            return None
+
+        async def evaluate(self, _script):
+            if "private" not in self.current:
+                return ["https://example.test/private/gallery"]
+            return []
+
+    async def allowed(_url):
+        return True, ""
+
+    async def page_images(_page, url):
+        if "private" in url:
+            return ["https://example.test/private/photo.jpg"]
+        return []
+
+    scraper = AdvancedImageScraper()
+    scraper.approved_hosts = {"example.test"}
+    parser = urllib.robotparser.RobotFileParser()
+    parser.parse(["User-agent: *", "Disallow: /"])
+    scraper.robots_parser = parser
+    monkeypatch.setattr(scraper, "_url_is_allowed", allowed)
+    monkeypatch.setattr(scraper, "find_highest_quality_images", page_images)
+    page = Page()
+    images, visited = asyncio.run(scraper._crawl_for_images(
+        "https://example.test/gallery", page, max_images=5, max_pages=4
+    ))
+    assert "https://example.test/private/gallery" in visited
+    assert "https://example.test/private/photo.jpg" in images
 
 
 def test_http_connector_resolves_only_the_pinned_approved_address():
@@ -214,7 +319,7 @@ def test_image_download_retries_with_backoff_and_disables_redirects(tmp_path, mo
     import face_core.old_image_scraper as module
     from face_core.image_provenance import read_image_provenance
 
-    async def allowed(_url, *, check_robots=True):
+    async def allowed(_url):
         return True, ""
 
     async def no_wait(_seconds):
@@ -293,9 +398,9 @@ def test_cancelling_crawler_closes_browser(monkeypatch, tmp_path):
             await asyncio.Event().wait()
 
         monkeypatch.setattr("face_core.old_image_scraper.SCRAPED_DIR", tmp_path / "scraped")
-        monkeypatch.setattr(scraper, "_set_approved_host_and_robots", approved)
+        monkeypatch.setattr(scraper, "_set_approved_host", approved)
         monkeypatch.setattr(scraper, "setup_browser", setup)
-        monkeypatch.setattr(scraper, "discover_all_pages", discover)
+        monkeypatch.setattr(scraper, "_crawl_for_images", discover)
         task = asyncio.create_task(scraper.scrape_website(
             "https://example.test/gallery", authorization_confirmed=True
         ))
@@ -334,7 +439,7 @@ def test_download_follows_validated_redirect_for_extensionless_url(tmp_path, mon
     import face_core.old_image_scraper as module
     from face_core.image_provenance import read_image_provenance
 
-    async def allowed(_url, *, check_robots=True):
+    async def allowed(_url):
         return True, ""
 
     async def no_wait(_seconds):
@@ -411,7 +516,7 @@ def test_direct_image_url_is_downloaded_without_browser(monkeypatch, tmp_path):
         raise AssertionError("browser setup must not run for a direct image URL")
 
     monkeypatch.setattr("face_core.old_image_scraper.SCRAPED_DIR", tmp_path / "scraped")
-    monkeypatch.setattr(scraper, "_set_approved_host_and_robots", approved)
+    monkeypatch.setattr(scraper, "_set_approved_host", approved)
     monkeypatch.setattr(scraper, "download_image", downloaded)
     monkeypatch.setattr(scraper, "setup_browser", browser_must_not_start)
 

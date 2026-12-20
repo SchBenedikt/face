@@ -315,3 +315,32 @@ def test_decisions_do_not_depend_on_query_order():
         assert forward[face_id]["action"] == reverse[face_id]["action"]
         assert forward[face_id]["person_id"] == reverse[face_id]["person_id"]
         assert forward[face_id]["reason"] == reverse[face_id]["reason"]
+
+
+def test_same_link_bypass_requires_named_partner_and_assigns_face(tmp_path):
+    store, basis = _named_store(tmp_path)
+    policy = IncrementalPolicy(base_threshold=0.60, margin=0.05)
+    _add(store, "C", _variation(basis[0], 0.86, basis[5]), quality_score=0.9)
+    _add(store, "D", basis[6], quality_score=0.9)
+    person = {"first_name": "Olga", "middle_names": "", "last_name": "Test"}
+    assert store.assign_person_name("C", person, person_id="person-old")
+    assert store.remove_person_name("C", actor="tester") is True
+
+    # Same-link to another unnamed face must not bypass the manual guard.
+    store.record_identity_feedback("same", ["C", "D"], actor="tester")
+    blocked = store.assign_new_faces_incrementally(
+        face_ids=["C"], policy=policy, apply=True
+    )
+    assert blocked["assigned"] == 0
+    assert blocked["decisions"][0]["reason"] == "manual_correction"
+    assert not (store.get_face_by_id("C")["metadata"].get("person_id") or "").strip()
+
+    # A same-link to a named face is an explicit user correction and assigns.
+    store.record_identity_feedback("same", ["C", "A0"], actor="tester")
+    forced = store.assign_new_faces_incrementally(
+        face_ids=["C"], policy=policy, apply=True
+    )
+    assert forced["assigned"] == 1
+    assert forced["decisions"][0]["reason"] == "user_same_link"
+    assert forced["decisions"][0]["person_id"] == "person-a"
+    assert store.get_face_by_id("C")["metadata"]["person_id"] == "person-a"

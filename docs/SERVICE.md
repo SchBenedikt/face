@@ -168,12 +168,21 @@ face embeddings (people grouping stays in Immich):
 - `POST /predict` accepts Immich's multipart form (`entries` JSON field plus
   an `image` file) for `facial-recognition` detection and recognition slots.
   It answers with `{"facial-recognition": [{"boundingBox": {"x1", "y1",
-  "x2", "y2"}, "embedding": "[0.1, ...]", "score": 1.0}],
+  "x2", "y2"}, "embedding": "[0.1, ...]", "score": 0.92}],
   "imageHeight": h, "imageWidth": w}` where `embedding` is a JSON array
-  serialized as a string, matching the upstream Immich ML format.
+  serialized as a string, matching the upstream Immich ML format. `score` is
+  the real detector confidence (clamped to 0..1; 1.0 only when the detector
+  provides no confidence). `detection.options.minScore` is applied per face
+  before embedding extraction, with default 0.7 as in Immich; invalid values
+  return HTTP 422. Detection-only requests skip embedding extraction and
+  return an empty `embedding` string; recognition without detection returns
+  HTTP 400. Uploads larger than `max_image_bytes` return HTTP 413 with code
+  `upload_too_large`.
 - Only facial recognition is implemented. Immich's CLIP smart-search and OCR
-  tasks return HTTP 422 with a clear message; do not enable those tasks in
-  Immich when this service is the only ML URL.
+  tasks, and requests mixing them with facial recognition, return HTTP 422
+  with a clear message; do not enable those tasks in Immich when this service
+  is the only ML URL. Immich performs its own people grouping; this project's
+  grouping algorithm is not used by the Immich ML integration.
 - Point Immich at the service, for example
   `IMMICH_MACHINE_LEARNING_URL=http://127.0.0.1:8000`. Immich stores the
   returned embeddings in its own database; this service's index is not used
@@ -182,10 +191,9 @@ face embeddings (people grouping stays in Immich):
   `Authorization: Bearer <token>`. Immich does not send that header, so keep
   the token unset and bind the service to loopback when you connect Immich
   directly.
-- The detector already applies its own confidence filter, so the returned
-  `score` is `1.0` and Immich's `minScore` cannot be applied per face.
-- Embeddings are returned by `/predict` because Immich performs its own
-  matching. All other endpoints never return embeddings by default;
+- Embeddings are returned by `/predict` when recognition is requested because
+  Immich performs its own matching. All other endpoints never return
+  embeddings by default;
   `POST /detect` returns vectors only when the caller explicitly sets
   `include_embeddings=true`, and Immich keeps the active supported model's
   embedding space (no arbitrary higher-dimensional vectors are returned).
@@ -233,6 +241,14 @@ service or the Python library. The service is not tied to one product:
   JSON-encoded embeddings like `nextcloud/recognize_backend`. The example is
   syntax-checked but was not run against a live Nextcloud server here; test
   it before production use and keep the service on a private network.
+- **Rewritten `nextcloud/recognize_backend`:** a Python backend can depend on
+  the PyPI package `smart-face-recognition[service]` and call
+  `FaceService` directly, or call a running `face-search-service` over HTTP.
+  For the Recognize task output, `POST /predict` already returns the
+  newline-separated JSON embedding list expected by Recognize. Match the
+  model/embedding dimension (Buffalo_L = 512) with the embeddings stored in
+  Nextcloud; existing 128-d data needs re-embedding. Document the API token,
+  data directory and one-writer rule in the backend configuration.
 - **Embedding in Python apps:** subclass or wrap `FaceService`; see
   [`examples/embed_in_your_app.py`](../examples/embed_in_your_app.py).
 

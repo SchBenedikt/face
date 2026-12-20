@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -24,9 +25,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from face_core.evaluation_metrics import clustering_metrics  # noqa: E402
 from face_core.face_grouping import (  # noqa: E402
+    ASSIGNMENT_BLOCK_SIZE,
+    DEFAULT_CORE_MIN_SIZE,
+    _assign_block,
     _merge_close_clusters,
+    _refine_small_clusters,
     group_embeddings,
 )
+from face_core.similarity import normalise_embedding  # noqa: E402
 
 THRESHOLD = 0.55
 
@@ -63,11 +69,13 @@ def make_data(n_ids=200, per_id=8, dim=512, seed=7, noise=80, lookalike_pairs=15
 
 
 def evaluate(clusters: list[list[int]], labels: np.ndarray) -> tuple:
+    """Exact pairwise/B-Cubed metrics plus purity (no random sampling)."""
     count = len(labels)
-    assignment = np.full(count, -1)
+    assignment = np.full(count, -1, dtype=np.int64)
     for cluster_index, indices in enumerate(clusters):
         for index in indices:
-            assignment[index] = cluster_index
+            if 0 <= index < count:
+                assignment[index] = cluster_index
     purity_correct = 0
     for cluster_index in range(len(clusters)):
         members = np.where(assignment == cluster_index)[0]
@@ -75,21 +83,91 @@ def evaluate(clusters: list[list[int]], labels: np.ndarray) -> tuple:
             _, counts = np.unique(labels[members], return_counts=True)
             purity_correct += int(counts.max())
     purity = purity_correct / count
-    rng = np.random.default_rng(1)
-    left = rng.integers(0, count, size=200_000)
-    right = rng.integers(0, count, size=200_000)
-    mask = left != right
-    left, right = left[mask], right[mask]
-    same_true = labels[left] == labels[right]
-    same_pred = assignment[left] == assignment[right]
-    tp = int(np.sum(same_true & same_pred))
-    fp = int(np.sum(~same_true & same_pred))
-    fn = int(np.sum(same_true & ~same_pred))
-    precision = tp / max(1, tp + fp)
-    recall = tp / max(1, tp + fn)
-    f1 = 2 * precision * recall / max(1e-9, precision + recall)
-    quality = clustering_metrics(labels.tolist(), assignment.tolist())
+    predicted_labels = [
+        None if int(label) < 0 else int(label) for label in assignment.tolist()
+    ]
+    quality = clustering_metrics(labels.tolist(), predicted_labels)
+    precision = float(quality.get("pairwise_precision") or 0.0)
+    recall = float(quality.get("pairwise_recall") or 0.0)
+    f1 = float(quality.get("pairwise_f1") or 0.0)
     return purity, precision, recall, f1, len(clusters), quality
+
+
+def identity_breakdown(
+    clusters: list[list[int]], labels: np.ndarray
+) -> dict[str, int]:
+    """Count fully grouped, fragmented and mixed (falsely merged) identities."""
+    assignment: dict[int, int] = {}
+    for cluster_index, indices in enumerate(clusters):
+        for index in indices:
+            assignment[index] = cluster_index
+    identity_clusters: dict[int, set[int]] = {}
+    cluster_identities: dict[int, set[int]] = {}
+    for index, label in enumerate(labels.tolist()):
+        if int(label) < 0 or index not in assignment:
+            continue
+        cluster_index = assignment[index]
+        identity_clusters.setdefault(int(label), set()).add(cluster_index)
+        cluster_identities.setdefault(cluster_index, set()).add(int(label))
+    fully = fragmented = mixed = 0
+    for identity, cluster_indices in identity_clusters.items():
+        if any(len(cluster_identities[c]) > 1 for c in cluster_indices):
+            mixed += 1
+        elif len(cluster_indices) > 1:
+            fragmented += 1
+        else:
+            fully += 1
+    return {
+        "identities": len(identity_clusters),
+        "fully_grouped": fully,
+        "fragmented": fragmented,
+        "mixed": mixed,
+        "singletons": sum(1 for cluster in clusters if len(cluster) == 1),
+    }
+
+
+def hybrid_baseline_group(
+    ids, embeddings, threshold, margin: float = 0.04,
+    core_min_size: int = DEFAULT_CORE_MIN_SIZE,
+):
+    """Unchanged pre-cohesion-split hybrid for direct baseline comparison."""
+    items = sorted(
+        (
+            (str(face_id), normalise_embedding(vector))
+            for face_id, vector in zip(ids, embeddings)
+        ),
+        key=lambda item: item[0],
+    )
+    items = [(face_id, vector) for face_id, vector in items if np.any(vector)]
+    if not items:
+        return []
+    dimension = int(items[0][1].shape[0])
+    centroid_matrix = np.zeros((len(items), dimension), dtype=np.float32)
+    sums = np.zeros((len(items), dimension), dtype=np.float32)
+    members: list = []
+    centroid_count = 0
+    block_size = max(1, ASSIGNMENT_BLOCK_SIZE)
+    for start in range(0, len(items), block_size):
+        block = items[start:start + block_size]
+        block_ids = [face_id for face_id, _ in block]
+        block_vectors = np.stack([vector for _, vector in block]).astype(np.float32)
+        centroid_count = _assign_block(
+            block_ids, block_vectors, members, centroid_matrix, sums,
+            centroid_count, threshold, margin, None,
+        )
+    members = _merge_close_clusters(
+        members, centroid_matrix[:centroid_count].copy(), threshold, None
+    )
+    members = _refine_small_clusters(
+        members, core_min_size, threshold, margin, None,
+        tolerance=0.0, rounds=1,
+    )
+    index_by_id = {str(face_id): index for index, face_id in enumerate(ids)}
+    return [
+        [index_by_id[face_id] for face_id, _ in cluster]
+        for cluster in members
+        if all(face_id in index_by_id for face_id, _ in cluster)
+    ]
 
 
 def legacy_group(ids, embeddings, threshold, margin=0.04):
@@ -221,6 +299,29 @@ def immich_group(ids, embeddings, threshold, min_faces=3):
     return clusters
 
 
+def _format_row(
+    name: str,
+    clusters: list[list[int]],
+    labels: np.ndarray,
+    elapsed: float,
+) -> str:
+    _purity, precision, recall, f1, cluster_count, quality = evaluate(clusters, labels)
+    breakdown = identity_breakdown(clusters, labels)
+    bc_precision = float(quality.get("bcubed_precision") or 0.0)
+    bc_recall = float(quality.get("bcubed_recall") or 0.0)
+    bc_f1 = float(quality.get("bcubed_f1") or 0.0)
+    return (
+        f"{name:36s} time={elapsed:5.2f}s clusters={cluster_count:5d} "
+        f"singletons={breakdown['singletons']:4d} "
+        f"P={precision:.3f} R={recall:.3f} F1={f1:.3f} "
+        f"bcP={bc_precision:.3f} bcR={bc_recall:.3f} bcF1={bc_f1:.3f} "
+        f"ARI={float(quality.get('ari') or 0.0):.3f} "
+        f"frag={float(quality.get('identity_fragmentation') or 0.0):.3f} "
+        f"false={quality.get('false_merge_clusters')} "
+        f"fully/frag/mixed={breakdown['fully_grouped']}/{breakdown['fragmented']}/{breakdown['mixed']}"
+    )
+
+
 def main() -> int:
     ids, embeddings, labels = make_data()
     identities = len({label for label in labels if label >= 0})
@@ -235,9 +336,10 @@ def main() -> int:
         ]
 
     runs = [
-        ("legacy", lambda: legacy_group(ids, embeddings, THRESHOLD)),
-        ("hybrid (core_min_size=3)", lambda: hybrid_clusters()),
-        ("hybrid (core_min_size=1)", lambda: hybrid_clusters(core_min_size=1)),
+        ("legacy centroid", lambda: legacy_group(ids, embeddings, THRESHOLD)),
+        ("hybrid baseline (pre-split)", lambda: hybrid_baseline_group(ids, embeddings, THRESHOLD)),
+        ("hybrid improved (default)", lambda: hybrid_clusters()),
+        ("hybrid (core_min_size=1, core refinement off)", lambda: hybrid_clusters(core_min_size=1)),
         ("immich-style kNN (min_faces=3)", lambda: immich_group(ids, embeddings, THRESHOLD)),
     ]
     try:
@@ -260,24 +362,102 @@ def main() -> int:
         started = time.perf_counter()
         clusters = runner()
         elapsed = time.perf_counter() - started
-        purity, precision, recall, f1, cluster_count, quality = evaluate(
-            clusters, labels
-        )
-        bcubed_f1 = quality["bcubed_f1"]
-        ari = quality["ari"]
-        fragmentation = quality["identity_fragmentation"]
-        false_merges = quality["false_merge_clusters"]
-        print(
-            f"{name:32s} time={elapsed:5.2f}s clusters={cluster_count:4d} "
-            f"purity={purity:.3f} precision={precision:.3f} "
-            f"recall={recall:.3f} f1={f1:.3f} "
-            f"bcubed_f1={bcubed_f1:.3f} ari={ari:.3f} "
-            f"fragmentation={fragmentation:.3f} false_merges={false_merges}"
-        )
+        print(_format_row(name, clusters, labels, elapsed))
+
+    print("\nrobustness across thresholds (hybrid baseline vs improved):")
+    for dataset_name, data_kwargs in (
+        ("200 ids x8", dict(n_ids=200, per_id=8, seed=7, noise=80, lookalike_pairs=15)),
+        ("400 ids x8", dict(n_ids=400, per_id=8, seed=7, noise=100, lookalike_pairs=50)),
+        ("1000 ids x4", dict(n_ids=1000, per_id=4, seed=7, noise=100, lookalike_pairs=50)),
+    ):
+        r_ids, r_embeddings, r_labels = make_data(**data_kwargs)
+        r_index = {face_id: index for index, face_id in enumerate(r_ids)}
+        for threshold in (0.45, 0.50, 0.55):
+            started = time.perf_counter()
+            baseline_clusters = hybrid_baseline_group(
+                r_ids, r_embeddings, threshold
+            )
+            baseline_elapsed = time.perf_counter() - started
+            print(
+                f"[robustness] {dataset_name} th={threshold:.2f} "
+                + _format_row("hybrid baseline", baseline_clusters, r_labels, baseline_elapsed)
+            )
+            started = time.perf_counter()
+            groups = group_embeddings(r_ids, r_embeddings, threshold=threshold)
+            elapsed = time.perf_counter() - started
+            improved_clusters = [
+                [r_index[face_id] for face_id in group["face_ids"]]
+                for group in groups
+            ]
+            print(
+                f"[robustness] {dataset_name} th={threshold:.2f} "
+                + _format_row("hybrid improved", improved_clusters, r_labels, elapsed)
+            )
+
+    print("\norder stability (400 ids x8, improved, shuffled IDs):")
+    stability_ids, stability_embeddings, stability_labels = make_data(
+        n_ids=400, per_id=8, seed=7, noise=100, lookalike_pairs=50
+    )
+    stability_index = {
+        face_id: index for index, face_id in enumerate(stability_ids)
+    }
+    for threshold in (0.45, 0.55):
+        for seed in (0, 1, 2):
+            rng = np.random.default_rng(seed)
+            permutation = rng.permutation(len(stability_ids))
+            shuffled_ids = [
+                f"perm{int(permutation[index]):05d}"
+                for index in range(len(stability_ids))
+            ]
+            shuffled_embeddings = [
+                stability_embeddings[int(permutation[index])]
+                for index in range(len(stability_ids))
+            ]
+            shuffled_labels = stability_labels[permutation]
+            shuffled_index = {
+                face_id: index for index, face_id in enumerate(shuffled_ids)
+            }
+            started = time.perf_counter()
+            groups = group_embeddings(
+                shuffled_ids, shuffled_embeddings, threshold=threshold
+            )
+            elapsed = time.perf_counter() - started
+            clusters = [
+                [shuffled_index[face_id] for face_id in group["face_ids"]]
+                for group in groups
+            ]
+            print(
+                f"[order] th={threshold:.2f} seed={seed} "
+                + _format_row("hybrid improved", clusters, shuffled_labels, elapsed)
+            )
+
+    print("\nblock-size stability (400 ids x8, improved):")
+    import face_core.face_grouping as grouping_module
+
+    original_block_size = grouping_module.ASSIGNMENT_BLOCK_SIZE
+    try:
+        for threshold in (0.45, 0.55):
+            for block_size in (64, 512, 4096):
+                grouping_module.ASSIGNMENT_BLOCK_SIZE = block_size
+                started = time.perf_counter()
+                groups = group_embeddings(
+                    stability_ids, stability_embeddings, threshold=threshold
+                )
+                elapsed = time.perf_counter() - started
+                clusters = [
+                    [stability_index[face_id] for face_id in group["face_ids"]]
+                    for group in groups
+                ]
+                print(
+                    f"[block] th={threshold:.2f} size={block_size:4d} "
+                    + _format_row("hybrid improved", clusters, stability_labels, elapsed)
+                )
+    finally:
+        grouping_module.ASSIGNMENT_BLOCK_SIZE = original_block_size
 
     rng = np.random.default_rng(3)
     dimension = 512
-    print("\nscaling (hybrid):")
+    print("\nscaling (improved hybrid; peak memory from traced second pass):")
     for identity_count, per_identity in ((600, 8), (1500, 8), (3000, 8)):
         bases = rng.normal(size=(identity_count, dimension)).astype(np.float32)
         bases /= np.linalg.norm(bases, axis=1, keepdims=True)
@@ -295,9 +475,14 @@ def main() -> int:
         started = time.perf_counter()
         groups = group_embeddings(scale_ids, scale_embeddings, threshold=THRESHOLD)
         elapsed = time.perf_counter() - started
+        tracemalloc.start()
+        traced_groups = group_embeddings(scale_ids, scale_embeddings, threshold=THRESHOLD)
+        _current, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
         print(
             f"faces={len(scale_ids):6d} identities={identity_count:4d} "
-            f"time={elapsed:5.2f}s groups={len(groups)}"
+            f"time={elapsed:5.2f}s groups={len(groups)} "
+            f"peak_python_mib={peak / (1024 * 1024):6.1f} traced_groups={len(traced_groups)}"
         )
     return 0
 

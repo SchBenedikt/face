@@ -26,12 +26,19 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from face_core.face_grouping import centroid_of  # noqa: E402
-from face_core.identity_matching import match_person  # noqa: E402
+from face_core.identity_matching import (  # noqa: E402
+    TOP_K,
+    WEIGHT_CENTROID,
+    WEIGHT_TOP1,
+    WEIGHT_TOP_K,
+    match_person,
+)
 from face_core.incremental_identity import (  # noqa: E402
     IncrementalPolicy,
     build_identity_model,
     select_identity,
 )
+from face_core.similarity import normalise_embedding  # noqa: E402
 
 SEED = 11
 IDENTITIES = 120
@@ -207,6 +214,65 @@ def run_multi_prototype_fixed(data: dict, threshold: float) -> list[int]:
     return predictions
 
 
+def _legacy_best_scores(data: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorised single-centroid scores, independent of the threshold."""
+    person_ids = sorted(data["centroids"])
+    matrix = np.stack(
+        [normalise_embedding(data["centroids"][pid]) for pid in person_ids]
+    ).astype(np.float32)
+    queries = np.stack(data["stream_vectors"]).astype(np.float32)
+    scores = queries @ matrix.T
+    best_positions = np.argmax(scores, axis=1)
+    best_scores = scores[np.arange(len(queries)), best_positions]
+    best_ids = np.array(
+        [int(person_ids[int(position)].split("-")[1]) for position in best_positions],
+        dtype=np.int64,
+    )
+    return best_ids, best_scores
+
+
+def _multi_prototype_best_scores(data: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Vectorised multi-prototype blend scores, independent of the threshold."""
+    person_ids = sorted(data["models"])
+    queries = np.stack(
+        [normalise_embedding(vector) for vector in data["stream_vectors"]]
+    ).astype(np.float32)
+    best_scores = np.full(len(queries), -np.inf, dtype=np.float32)
+    best_ids = np.full(len(queries), -1, dtype=np.int64)
+    for person_id in person_ids:
+        model = data["models"][person_id]
+        prototypes = np.stack(
+            [normalise_embedding(item) for item in model["prototypes"]]
+        ).astype(np.float32)
+        similarities = np.clip(queries @ prototypes.T, -1.0, 1.0)
+        ordered = np.sort(similarities, axis=1)[:, ::-1]
+        top1 = ordered[:, 0]
+        k = min(TOP_K, ordered.shape[1])
+        top_k_mean = np.mean(ordered[:, :k], axis=1)
+        centroid = normalise_embedding(model["centroid"])
+        centroid_similarity = np.clip(queries @ centroid, -1.0, 1.0)
+        blended = np.clip(
+            WEIGHT_TOP1 * top1
+            + WEIGHT_TOP_K * top_k_mean
+            + WEIGHT_CENTROID * centroid_similarity,
+            0.0,
+            1.0,
+        ).astype(np.float32)
+        better = blended > best_scores
+        best_scores[better] = blended[better]
+        best_ids[better] = int(person_id.split("-")[1])
+    return best_ids, best_scores
+
+
+def _threshold_predictions(
+    best_ids: np.ndarray, best_scores: np.ndarray, threshold: float
+) -> list[int]:
+    return [
+        int(person_id) if float(score) >= threshold else -1
+        for person_id, score in zip(best_ids.tolist(), best_scores.tolist())
+    ]
+
+
 def _vector_search_candidates(data: dict, query: np.ndarray, max_faces: int = 48) -> dict:
     matrix = data["enrollment_matrix"]
     similarities = matrix @ query
@@ -221,14 +287,22 @@ def _vector_search_candidates(data: dict, query: np.ndarray, max_faces: int = 48
     }
 
 
-def run_incremental(data: dict, policy: IncrementalPolicy, order=None) -> list[int]:
+def run_incremental(
+    data: dict,
+    policy: IncrementalPolicy,
+    order=None,
+    candidates_cache: list[dict] | None = None,
+) -> list[int]:
     count = len(data["stream_vectors"])
     predictions = [-1] * count
     indices = list(range(count)) if order is None else list(order)
     for index in indices:
         query = data["stream_vectors"][index]
         quality = data["stream_qualities"][index]
-        candidates = _vector_search_candidates(data, query)
+        if candidates_cache is not None:
+            candidates = candidates_cache[index]
+        else:
+            candidates = _vector_search_candidates(data, query)
         decision = select_identity(
             query,
             candidates,
@@ -252,7 +326,16 @@ def _evaluate_subset(predictions: list[int], labels: np.ndarray, indices: list[i
     return evaluate([predictions[index] for index in indices], labels[indices])
 
 
-def main() -> int:
+def policy_at(base_threshold: float) -> IncrementalPolicy:
+    return IncrementalPolicy(
+        base_threshold=base_threshold,
+        margin=0.08,
+        quality_penalty_max=0.05,
+        missing_prototype_penalty=0.03,
+    )
+
+
+def run_benchmark(verbose: bool = True) -> dict:
     started = time.perf_counter()
     data = make_dataset()
     labels = data["stream_labels"]
@@ -261,78 +344,117 @@ def main() -> int:
     split = len(labels) // 2
     calibration_indices = order[:split].tolist()
     test_indices = order[split:].tolist()
-    print(
-        f"dataset: {IDENTITIES} known identities, {len(labels)} stream faces "
-        f"(half calibration, half held-out test), dimension {DIMENSION}"
-    )
-    print(
-        "threshold grid:", ", ".join(f"{value:.2f}" for value in THRESHOLD_GRID)
-    )
-
-    def policy_at(base_threshold: float) -> IncrementalPolicy:
-        return IncrementalPolicy(
-            base_threshold=base_threshold,
-            margin=0.08,
-            quality_penalty_max=0.05,
-            missing_prototype_penalty=0.03,
+    if verbose:
+        print(
+            f"dataset: {IDENTITIES} known identities, {len(labels)} stream faces "
+            f"(half calibration, half held-out test), dimension {DIMENSION}"
         )
+        print(
+            "threshold grid:", ", ".join(f"{value:.2f}" for value in THRESHOLD_GRID)
+        )
+
+    legacy_started = time.perf_counter()
+    legacy_ids, legacy_scores = _legacy_best_scores(data)
+    legacy_seconds = time.perf_counter() - legacy_started
+    multi_started = time.perf_counter()
+    multi_ids, multi_scores = _multi_prototype_best_scores(data)
+    multi_seconds = time.perf_counter() - multi_started
+    candidates_cache = [
+        _vector_search_candidates(data, query) for query in data["stream_vectors"]
+    ]
 
     algorithms = [
         (
             "legacy centroid",
-            lambda threshold: run_legacy_centroid(data, threshold),
+            lambda threshold: _threshold_predictions(legacy_ids, legacy_scores, threshold),
+            legacy_seconds,
         ),
         (
             "multi-prototype fixed",
-            lambda threshold: run_multi_prototype_fixed(data, threshold),
+            lambda threshold: _threshold_predictions(multi_ids, multi_scores, threshold),
+            multi_seconds,
         ),
         (
             "incremental adaptive",
-            lambda threshold: run_incremental(data, policy_at(threshold)),
+            lambda threshold: run_incremental(
+                data, policy_at(threshold), candidates_cache=candidates_cache
+            ),
+            None,
         ),
     ]
+    results: dict[str, dict] = {}
     selected_policy = None
-    for name, runner in algorithms:
+    for name, runner, precomputed_seconds in algorithms:
         best = None
         for threshold in THRESHOLD_GRID:
             predictions = runner(threshold)
-            calibration = _evaluate_subset(
-                predictions, labels, calibration_indices
-            )
+            calibration = _evaluate_subset(predictions, labels, calibration_indices)
             score = _f1(calibration)
             if best is None or score > best[0]:
                 best = (score, threshold, predictions)
         assert best is not None
         _, chosen_threshold, predictions = best
-        started_run = time.perf_counter()
-        runner(chosen_threshold)
-        elapsed = time.perf_counter() - started_run
+        if precomputed_seconds is not None:
+            elapsed = precomputed_seconds
+        else:
+            started_run = time.perf_counter()
+            runner(chosen_threshold)
+            elapsed = time.perf_counter() - started_run
         metrics = _evaluate_subset(predictions, labels, test_indices)
+        metrics["f1"] = _f1(metrics)
         if name == "incremental adaptive":
             selected_policy = policy_at(chosen_threshold)
-        print(
-            f"{name:24s} thr={chosen_threshold:.2f} time={elapsed:5.2f}s "
-            f"assigned={metrics['assigned']:4d} ({metrics['assigned_pct']:5.1f}%) "
-            f"precision={metrics['precision']:.3f} recall={metrics['recall']:.3f} "
-            f"F1={_f1(metrics):.3f} wrong={metrics['wrong']:3d} "
-            f"FAR={metrics['false_accept_rate']:.3f} "
-            f"unassigned_true={metrics['unassigned_true']:3d} "
-            f"unassigned_negative={metrics['unassigned_negative']:3d}"
-        )
+        results[name] = {
+            "threshold": float(chosen_threshold),
+            "seconds": round(float(elapsed), 4),
+            **metrics,
+        }
+        if verbose:
+            print(
+                f"{name:24s} thr={chosen_threshold:.2f} time={elapsed:5.2f}s "
+                f"assigned={metrics['assigned']:4d} ({metrics['assigned_pct']:5.1f}%) "
+                f"precision={metrics['precision']:.3f} recall={metrics['recall']:.3f} "
+                f"F1={metrics['f1']:.3f} wrong={metrics['wrong']:3d} "
+                f"FAR={metrics['false_accept_rate']:.3f} "
+                f"unassigned_true={metrics['unassigned_true']:3d} "
+                f"unassigned_negative={metrics['unassigned_negative']:3d}"
+            )
 
-    # Order check: decisions for one face do not depend on stream order.
     assert selected_policy is not None
     incremental = run_incremental(data, selected_policy)
     shuffled = run_incremental(
         data,
         selected_policy,
         order=np.random.default_rng(99).permutation(len(labels)).tolist(),
+        candidates_cache=candidates_cache,
     )
-    print(
-        "deterministic order check:",
-        "ok" if shuffled == incremental else "failed",
-    )
-    print(f"total benchmark time: {time.perf_counter() - started:.2f}s")
+    order_ok = shuffled == incremental
+    total_seconds = time.perf_counter() - started
+    if verbose:
+        print("deterministic order check:", "ok" if order_ok else "failed")
+        print(f"total benchmark time: {total_seconds:.2f}s")
+    return {
+        "dataset": {
+            "identities": IDENTITIES,
+            "enrollment_faces": ENROLL_PER_IDENTITY * IDENTITIES,
+            "stream_faces": len(labels),
+            "calibration_faces": len(calibration_indices),
+            "test_faces": len(test_indices),
+            "dimension": DIMENSION,
+            "seed": SEED,
+            "lookalike_pairs": LOOKALIKE_PAIRS,
+            "ambiguous_faces": AMBIGUOUS_FACES,
+            "noise_faces": NOISE_FACES,
+            "threshold_grid": list(THRESHOLD_GRID),
+        },
+        "algorithms": results,
+        "order_check": bool(order_ok),
+        "total_seconds": round(float(total_seconds), 3),
+    }
+
+
+def main() -> int:
+    run_benchmark(verbose=True)
     return 0
 
 

@@ -5,11 +5,26 @@ review suggestions and never assign names automatically.
 
 ## Current pipeline
 
+The grouping code exposes eight explicit stages through
+`group_embeddings_staged` (A input validation, B blocked assignment,
+C cluster merge, C2 cohesion split, D density refinement, D2 post-refine
+split, E constraint application, F proposal generation). It returns the
+same groups as `group_embeddings` plus per-stage counts/timings in `stages`
+and skipped-vector counts in `diagnostics`; `get_face_groups` stores this
+report under `grouping_diagnostics` and computes proposals separately.
+
 1. **Hybrid clustering** (`face_core/face_grouping.py`):
    - blocked vectorised centroid assignment in deterministic face-id order;
    - bounded-memory union-find merge of close centroids;
-   - DBSCAN-style core refinement (`core_min_size=3`) so small clusters do
-     not chain two identities together.
+   - deterministic spherical 2-means cohesion split before refinement
+     (`SPLIT_COHESION_GAIN=0.065`, cluster size >= 4, both sides >= 2) to
+     break lookalike chains; clusters with must-link feedback stay together;
+   - DBSCAN-style core refinement (`core_min_size=3`) with tolerance 0.04
+     over 2 rounds so small valid fragments can join a clear core;
+   - a second cohesion split after refinement cleans false merges created by
+     absorption;
+   - invalid/NaN vectors and rows with a different embedding dimension are
+     skipped and counted (`skipped_invalid`, `skipped_dimension`).
 2. **Learned constraints** (`face_core/identity_feedback.py`):
    - **same person** feedback is a must-link constraint;
    - **not the same people** feedback is a cannot-link constraint;
@@ -33,6 +48,15 @@ review suggestions and never assign names automatically.
      them in **Review groups**, which stores normal same-person or
      different-people feedback.
 
+## Pipeline changes and index migration
+
+A changed embedding model or detector requires new embeddings. Use
+`face_core.index_migration` to build a shadow collection while the live
+index stays searchable, validate it, then promote it with an atomic rename
+sequence. Names are preserved by face id or cross-detector box matching, and
+the old collection remains as a backup for rollback. See
+[RELIABILITY.md](RELIABILITY.md#shadow-index-migration-and-atomic-switching).
+
 ## Quality-aware references
 
 Face crops get a local quality profile (`face_core/face_quality.py`):
@@ -44,25 +68,84 @@ or reviewed. Missing quality metadata on older rows can be backfilled from
 source images and stored boxes without re-embedding (`scripts/refine_quality.py`
 or **Settings → Recognition model profile and face-quality diagnostics**).
 
-## Measured grouping baseline (synthetic)
+## Measured grouping quality (synthetic)
 
 `python scripts/benchmark_grouping.py` (seed 7, 1,520 synthetic faces from
 200 identities, 15 lookalike pairs, 80 noise faces, threshold 0.55; synthetic
 embeddings are not photos):
 
-| Algorithm | Time | Clusters | Precision | Recall | F1 | B-Cubed F1 | ARI | Fragmentation (split identities) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| legacy centroid | 0.05 s | 608 | 1.000 | 0.621 | 0.766 | 0.819 | 0.772 | 0.521 |
-| hybrid (default) | 0.06 s | 503 | 1.000 | 0.752 | 0.859 | 0.886 | 0.862 | 0.386 |
-| hybrid (refinement off) | 0.05 s | 609 | 1.000 | 0.621 | 0.766 | 0.818 | 0.771 | 0.521 |
-| Immich-style sequential kNN | 0.48 s | 814 | 1.000 | 0.420 | 0.592 | 0.679 | 0.572 | 0.657 |
-| agglomerative average (scikit-learn, optional) | 0.62 s | 862 | 1.000 | 0.366 | 0.536 | 0.645 | 0.524 | 0.682 |
+| Algorithm | Time | Clusters | Singletons | Precision | Recall | F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| legacy centroid | 0.03 s | 608 | 420 | 1.000 | 0.629 | 0.773 | 0.819 | 0.772 | 0.521 | 0 |
+| hybrid baseline (pre-split) | 0.05 s | 503 | 315 | 1.000 | 0.758 | 0.862 | 0.886 | 0.862 | 0.386 | 0 |
+| **hybrid improved (default)** | **0.08 s** | **383** | **195** | **1.000** | **0.916** | **0.956** | **0.958** | **0.956** | **0.132** | **0** |
+| hybrid (`core_min_size=1`, core refinement off) | 0.08 s | 609 | 421 | 1.000 | 0.628 | 0.772 | 0.818 | 0.771 | 0.521 | 0 |
+| Immich-style sequential kNN (`min_faces=3`) | 0.33 s | 814 | 630 | 1.000 | 0.401 | 0.573 | 0.679 | 0.572 | 0.657 | 0 |
+| agglomerative average (scikit-learn, optional) | 0.13 s | 862 | 671 | 1.000 | 0.356 | 0.525 | 0.645 | 0.524 | 0.682 | 0 |
 
-All variants had zero false-merge clusters on this set. The agglomerative
-baseline needs scikit-learn and is skipped when it is not installed. HDBSCAN
-is also supported by the benchmark when the optional `hdbscan` package is
-present, but it was not installed for this run. These numbers are one local
-run (CPU) and show behavior on synthetic data only.
+The improved default raises recall from 0.758 to 0.916 and F1 from 0.862 to
+0.956 over the pre-split hybrid baseline at the same 100% pairwise precision,
+with zero false-merge clusters. B-Cubed F1 rises 0.886 -> 0.958, ARI 0.862 ->
+0.956, fragmentation falls 0.386 -> 0.132, and fully grouped identities rise
+from 92 to 163 of 200 (the rest are fragmented or noise, none mixed). The
+agglomerative baseline needs scikit-learn and is skipped when absent; HDBSCAN
+is supported when installed but was not installed for this run. These are one
+local CPU run on synthetic data, not photo accuracy.
+
+Robustness across thresholds (`baseline -> improved`):
+
+| Dataset / threshold | Baseline P / R / F1 / false merges | Improved P / R / F1 / B-Cubed F1 / fragmentation / false merges |
+| --- | --- | --- |
+| 200 ids x8, 0.45 | 0.877 / 0.982 / 0.927 / 12 | 0.998 / 0.984 / 0.991 / 0.991 / 0.021 / 1 |
+| 200 ids x8, 0.50 | 0.932 / 0.953 / 0.942 / 6 | 1.000 / 0.975 / 0.987 / 0.987 / 0.032 / 0 |
+| 200 ids x8, 0.55 | 1.000 / 0.758 / 0.862 / 0 | 1.000 / 0.916 / 0.956 / 0.958 / 0.132 / 0 |
+| 400 ids x8, 0.45 | 0.804 / 0.998 / 0.890 / 44 | 1.000 / 0.998 / 0.999 / 0.999 / 0.004 / 0 |
+| 400 ids x8, 0.50 | 0.892 / 0.969 / 0.929 / 23 | 0.996 / 0.984 / 0.990 / 0.990 / 0.022 / 4 |
+| 400 ids x8, 0.55 | 0.989 / 0.772 / 0.867 / 3 | 0.999 / 0.925 / 0.961 / 0.961 / 0.132 / 1 |
+| 1000 ids x4, 0.45 | 0.938 / 0.915 / 0.927 / 27 | 0.998 / 0.921 / 0.958 / 0.968 / 0.105 / 2 |
+| 1000 ids x4, 0.50 | 0.993 / 0.772 / 0.869 / 4 | 0.996 / 0.799 / 0.887 / 0.920 / 0.228 / 4 |
+| 1000 ids x4, 0.55 | 1.000 / 0.535 / 0.697 / 0 | 0.999 / 0.608 / 0.756 / 0.837 / 0.425 / 1 |
+
+On 400 identities at 0.45, mixed identities fall from 88 to 0 and false-merge
+clusters from 44 to 0. The remaining weak spot is collections of small
+identities (4 faces each) at a high threshold: identities with 2-3 faces can
+stay below `core_min_size` and remain fragmented (recall 0.608, fragmentation
+0.425, one false merge at 0.55).
+
+Order and block-size stability on 400 ids x8: shuffling IDs with seeds 0, 1
+and 2 gives identical results at both 0.45 (503 clusters, F1 0.999, 0 false
+merges) and 0.55 (692 clusters, F1 0.961, 1 false merge), and assignment
+block sizes 64, 512 and 4096 give identical groups.
+
+Small and rare identities are broken down by faces per person (2, 3, 4, 8;
+mean over 3 seeds, 300 identities per run, threshold 0.55) in the generated
+[benchmark report](benchmarks/README.md) with charts in
+[figures/identity_size.svg](benchmarks/figures/identity_size.svg). Mean recall
+/ F1 with the default `core_min_size=3` versus `core_min_size=2`: 2 faces
+0.393 / 0.564 versus 0.393 / 0.563 (false-merge clusters 0.00 -> 0.33);
+3 faces 0.472 / 0.641 versus 0.610 / 0.757; 4 faces 0.630 / 0.772 versus
+0.730 / 0.844; 8 faces 0.936 / 0.967 versus 0.950 / 0.974. The default stays
+at `core_min_size=3` to avoid additional false merges on 2-face identities;
+`core_min_size=2` is not enabled by default. Singletons and fully grouped,
+fragmented and mixed identities are reported separately in the same report.
+
+Scaling and traced memory (improved hybrid, threshold 0.55, 8 faces per
+identity, 512 dimensions):
+
+| Faces | Identities | Time | Groups | Peak traced Python memory |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,800 | 600 | 0.30 s | 833 | 62.1 MiB |
+| 12,000 | 1,500 | 1.07 s | 1,929 | 170.5 MiB |
+| 24,000 | 3,000 | 3.05 s | 3,904 | 280.8 MiB |
+
+Time and memory are from one local CPU run; peak memory is a second pass
+under `tracemalloc`, covering Python allocations of the grouping pass and
+its input/result structures (not model inference or ChromaDB). A fresh
+report run measured 0.40 s / 2.71 s / 6.52 s with the same memory values;
+timings vary with host load (see [benchmarks/README.md](benchmarks/README.md)).
+Real photo accuracy depends on the face model, thresholds and image quality,
+and is not established by these synthetic tests. [ROADMAP.md](ROADMAP.md)
+lists open grouping and evaluation work.
 
 ## Duplicate named-person proposals
 

@@ -32,8 +32,11 @@ device, no cloud, no account.**
 > retrieval 99.7% (1 error in 299 images); incremental identity assignment F1
 > 0.995 versus 0.965 for the centroid baseline with 1 vs 31 wrong assignments;
 > demo cluster optimization F1 0.573 -> 1.000 with 0 false merges, a protected
-> manual identity and full rollback. See the evaluation dashboard for
-> baselines, runtimes, memory and limits.
+> manual identity and full rollback. The generated [benchmark report](docs/benchmarks/README.md)
+> and [HTML dashboard](docs/benchmarks/dashboard.html) add charts, the pipeline
+> diagram, small-identity breakdowns and ANN recall measurements; these are
+> synthetic diagnostics, not real-photo accuracy claims. See the evaluation
+> dashboard for baselines, runtimes, memory and limits.
 
 ![Face library with seeded demo portraits](docs/screenshots/demo-face-library.png)
 
@@ -100,7 +103,7 @@ above were taken in this demo mode.
   default 0.40). Identity grouping defaults to the conservative Maximum
   Accuracy profile
 - **Import & index images** – locally by upload/folder, or via an authorized
-  web import (authorization confirmation, `robots.txt`, public-host checks,
+  web import (authorization confirmation, no robots.txt check, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed
   limit per hostname)
 - **Manage people** – assign names, and turn similar unnamed faces into
@@ -287,6 +290,7 @@ make check            # artifact guard (no private/generated files in Git)
 make demo             # seed synthetic demo data (see above)
 make run              # start the app (or ./scripts/start.sh)
 .venv/bin/python scripts/benchmark_grouping.py   # grouping algorithm comparison/scaling
+.venv/bin/python scripts/benchmark_report.py     # regenerate docs/benchmarks report, charts and dashboard
 ```
 
 Repository layout: `face_core/` (pipeline, vector store, grouping, scraper,
@@ -312,6 +316,8 @@ Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Structure, models/pipeline versioning, data layout |
 | [docs/DETECTION.md](docs/DETECTION.md) | High-recall detection policies, SCRFD, detected-only faces and missed-face rescan |
 | [docs/EVALUATION.md](docs/EVALUATION.md) | Evaluation dashboard: headline statistics, baselines, runtimes, memory, safety and limits |
+| [docs/benchmarks/README.md](docs/benchmarks/README.md) | Generated benchmark report with SVG charts, pipeline diagram and ANN recall; [dashboard.html](docs/benchmarks/dashboard.html) is the standalone visual version |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Honest status of the 14-section improvement roadmap (implemented, partial, open) |
 | [docs/RELEASING.md](docs/RELEASING.md) | How releases publish the Docker image (GHCR) and Python package (PyPI) |
 | [docs/FEATURES.md](docs/FEATURES.md) | Feature status & limits in detail |
 | [docs/TESTING-GUIDE.md](docs/TESTING-GUIDE.md) | Test scope and CI |
@@ -319,8 +325,11 @@ Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 ## 🗺️ Roadmap
 
 Done: Docker containerization and GHCR publishing (v1.0.0/v1.1.0), embeddable
-library + HTTP service. Planned (not included): live-camera mode, mobile
-companion apps, REST gateway beyond the ML service, multi-language UI.
+library + HTTP service. The [roadmap status](docs/ROADMAP.md) lists implemented,
+partial and open items from the 14-section technical roadmap, including the
+real-dataset and live-integration work that is still missing. Planned (not
+included): live-camera mode, mobile companion apps, REST gateway beyond the
+ML service, multi-language UI.
 
 ## 📄 License & acknowledgments
 

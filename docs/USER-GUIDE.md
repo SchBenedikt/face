@@ -35,10 +35,10 @@ The typical flow in the app is:
    use *Process New Images Only* for new images or *Update All Images*
    after a model change (see “Changing the model” below).
 3. Alternatively **Web import**: only for websites you are explicitly
-   authorized to import from. The app asks for authorization, honors
+   authorized to import from. The app asks for authorization, does not check
    `robots.txt`, caps requests per host, and stores a provenance record
-   (source, time, your confirmation) on each image. Only the exact hostname
-   you enter is fetched.
+   (source, time, your confirmation) on each image. Page requests stay on the
+   hostname you enter and linked same-site pages.
 
 On the first face detection the app downloads model weights once (internet
 required); afterwards everything runs locally.
@@ -102,7 +102,8 @@ are excluded from search until you re-index.
    counts already reprocessed images.
 4. Moving/renaming image files: reprocess the new location, then run
    *Prune missing image records*. Names are only carried over when the old
-   and new face boxes match unambiguously (IoU ≥ 0.35).
+   and new face boxes match unambiguously (box matching score ≥ 0.50 from
+   IoU, center distance and area ratio).
 
 ## 7. Delete data (privacy)
 
