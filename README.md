@@ -97,19 +97,19 @@ above were taken in this demo mode.
 
 ## ✨ What the app can do
 
-- **Face search** with Buffalo_L embeddings (RetinaFace-first, aligned
-  crops, tiled retry for small faces in large images), cosine ranking and an
-  adjustable threshold (presets: Balanced / High Precision / High Recall;
-  default 0.40). Identity grouping defaults to the conservative Maximum
-  Accuracy profile
+- **Face search** with Buffalo_L embeddings (SCRFD when its local ONNX
+  model is available, otherwise RetinaFace; aligned crops, tiled retry for
+  small faces in large images), cosine ranking and an adjustable threshold
+  (presets: Balanced / High Precision / High Recall; default 0.40). Identity
+  grouping defaults to the conservative Maximum Accuracy profile
 - **Import & index images** – locally by upload/folder, or via an authorized
   web import (authorization confirmation, no robots.txt check, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed
   limit per hostname)
 - **Manage people** – assign names, and turn similar unnamed faces into
-  reviewed group suggestions using a density-aware hybrid grouping algorithm
-  (blocked vectorised centroid clustering, bounded-memory merge, DBSCAN-like
-  core refinement) that stays fast and memory-bounded on large collections.
+  reviewed group suggestions using a two-tier mutual-kNN grouping algorithm
+  (strong identity cores, unambiguous weak attachments, articulation-point
+  bridge removal) that stays fast and memory-bounded on large collections.
   Review groups are paginated so thousands of groups load quickly. Never
   auto-assigned without review; an opt-in incremental mode can assign new
   faces to existing named people using vector-search candidates, adaptive
@@ -145,8 +145,9 @@ language over HTTP, from Immich as its ML backend, or from a Nextcloud app.
 
 What is included:
 
-- **Python library** `face_service` – tuned Buffalo_L pipeline (RetinaFace
-  detection, aligned embeddings, cosine ranking, versioned pipeline metadata),
+- **Python library** `face_service` – tuned Buffalo_L pipeline (SCRFD when
+  configured, RetinaFace fallback, aligned embeddings, cosine ranking,
+  versioned pipeline metadata),
   index/search by image/bytes/embedding, person directory, name assignment,
   and unnamed-face grouping (`suggest_face_groups` / `cluster_unnamed_faces`).
   Embeddings never leave the API; results are metadata and scores only.

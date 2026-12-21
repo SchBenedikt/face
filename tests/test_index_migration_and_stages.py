@@ -218,16 +218,14 @@ def test_grouping_stages_report_counts_and_match_legacy_result():
     )
     for key in (
         "A_input",
-        "B_blocked_assignment",
-        "C_cluster_merge",
-        "C2_cohesion_split",
-        "D_density_refinement",
-        "D2_post_refine_split",
+        "B_neighbor_graph",
+        "C_graph_components",
         "E_constraint_application",
         "F_proposal_generation",
     ):
         assert key in staged["stages"]
         assert "seconds" in staged["stages"][key]
+    assert staged["stages"]["B_neighbor_graph"]["mutual_edges"] >= 2
     assert staged["stages"]["A_input"]["faces_in"] == 4
     assert staged["stages"]["E_constraint_application"]["must_link_pairs"] == 1
     assert isinstance(staged["merge_proposals"], list)

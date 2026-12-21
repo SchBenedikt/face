@@ -2,10 +2,14 @@
 
 Model weights are **not** bundled and are not downloaded automatically. Set
 ``FACE_SCRFD_MODEL_PATH`` to a locally obtained SCRFD ONNX file (for example an
-InsightFace ``scrfd_10g_bnkps.onnx`` or ``scrfd_2.5g_bnkps.onnx`` export).
-Check the upstream InsightFace/model license before using or redistributing
-weights. When no model is configured or ONNX Runtime is unavailable this
-backend reports itself unavailable and the normal RetinaFace path stays active.
+InsightFace ``det_10g.onnx``, ``scrfd_10g_bnkps.onnx`` or
+``scrfd_2.5g_bnkps.onnx`` export). When the variable is unset, an existing
+local model is auto-discovered from the package data directory,
+``$INSIGHTFACE_HOME/models/buffalo_l``, ``~/.insightface/models/buffalo_l`` and
+``~/.cache/recognize_backend/insightface/models/buffalo_l``. Check the upstream
+InsightFace/model license before using or redistributing weights. When no model
+is found or ONNX Runtime is unavailable this backend reports itself
+unavailable and the normal RetinaFace path stays active.
 
 The post-processing follows the standard SCRFD output layout: for strides
 8, 16 and 32 one score, one box-distance and one 5-point landmark tensor per
@@ -24,6 +28,58 @@ try:  # Runtime is installed through DeepFace, but keep imports optional.
     import cv2
 except Exception:  # pragma: no cover - minimal environments
     cv2 = None
+
+SCRFD_MODEL_FILENAMES = (
+    "det_10g.onnx",
+    "scrfd_10g_bnkps.onnx",
+    "scrfd_2.5g_bnkps.onnx",
+    "scrfd_10g_gnkps.onnx",
+)
+
+
+def discover_scrfd_model_path() -> Optional[Path]:
+    """Return an existing local SCRFD ONNX model, if one is available.
+
+    Discovery is intentionally limited to explicit configuration and common
+    local InsightFace cache locations; no network access or download is done.
+    """
+    configured = (os.environ.get("FACE_SCRFD_MODEL_PATH") or "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        if path.is_file():
+            return path
+    roots: List[Path] = []
+    data_dir = (os.environ.get("FACE_DATA_DIR") or "").strip()
+    if data_dir:
+        roots.extend([
+            Path(data_dir).expanduser() / "models" / "buffalo_l",
+            Path(data_dir).expanduser() / "models",
+        ])
+    insight_home = (os.environ.get("INSIGHTFACE_HOME") or "").strip()
+    if insight_home:
+        roots.append(Path(insight_home).expanduser() / "models" / "buffalo_l")
+    roots.extend([
+        Path.home() / ".insightface" / "models" / "buffalo_l",
+        Path.home() / ".cache" / "recognize_backend" / "insightface" / "models" / "buffalo_l",
+    ])
+    try:
+        from face_core import config as face_config  # noqa: PLC0415
+
+        roots.append(Path(face_config.DATA_DIR) / "models" / "buffalo_l")
+        roots.append(Path(face_config.DATA_DIR) / "models")
+    except Exception:  # pragma: no cover - optional package context
+        pass
+    seen: set[Path] = set()
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        for filename in SCRFD_MODEL_FILENAMES:
+            candidate = root / filename
+            if candidate.is_file():
+                return candidate
+    return None
+
 
 ARC_FACE_TEMPLATE = np.array(
     [
@@ -91,21 +147,37 @@ def _decode_scrfd_outputs(
     if len(outputs) < len(strides) * 3:
         raise ValueError("SCRFD model must expose 9 outputs (score, bbox, kps per stride)")
     tensors = [np.asarray(output) for output in outputs]
-    # Identify the groups by walking outputs in stride order only when shapes
-    # are already ordered; otherwise classify by last dimension.
-    ordered = list(tensors)
-    if not all(array.ndim >= 2 for array in ordered):
-        raise ValueError("unexpected SCRFD output rank")
-    # Common exports order: [score8, bbox8, kps8, score16, bbox16, ...].
+    # Exports use two common layouts: grouped by tensor kind
+    # ([scores8, scores16, scores32, bboxes8, ..., kps8, ...], used by the
+    # InsightFace buffalo_l det_10g export) and interleaved by stride
+    # ([score8, bbox8, kps8, score16, ...]). Classify every tensor by its
+    # last dimension and match tensors by row count so both layouts work.
+    score_tensors = [a.reshape(-1) for a in tensors if a.ndim >= 2 and int(a.shape[-1]) == 1]
+    bbox_tensors = [a.reshape(-1, 4) for a in tensors if a.ndim >= 2 and int(a.shape[-1]) == 4]
+    kps_tensors = [a.reshape(-1, 10) for a in tensors if a.ndim >= 2 and int(a.shape[-1]) == 10]
+    if (
+        len(score_tensors) < len(strides)
+        or len(bbox_tensors) < len(strides)
+        or len(kps_tensors) < len(strides)
+    ):
+        raise ValueError("could not classify SCRFD output tensors by shape")
+    # Feature maps with larger strides have fewer anchors: sort by row count
+    # descending to restore stride order (8, 16, 32).
+    score_tensors.sort(key=lambda a: -a.size)
+    bbox_by_rows: Dict[int, List[np.ndarray]] = {}
+    for array in bbox_tensors:
+        bbox_by_rows.setdefault(int(array.shape[0]), []).append(array)
+    kps_by_rows: Dict[int, List[np.ndarray]] = {}
+    for array in kps_tensors:
+        kps_by_rows.setdefault(int(array.shape[0]), []).append(array)
     grouped: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
-    for stride_index in range(len(strides)):
-        chunk = ordered[stride_index * 3: stride_index * 3 + 3]
-        score = next((a for a in chunk if int(a.shape[-1]) == 1), None)
-        bbox = next((a for a in chunk if int(a.shape[-1]) == 4), None)
-        kps = next((a for a in chunk if int(a.shape[-1]) == 10), None)
-        if score is None or bbox is None or kps is None:
-            raise ValueError("could not classify SCRFD output tensors by shape")
-        grouped.append((score.reshape(-1), bbox.reshape(-1, 4), kps.reshape(-1, 10)))
+    for score in score_tensors[: len(strides)]:
+        rows = int(score.size)
+        if not bbox_by_rows.get(rows) or not kps_by_rows.get(rows):
+            raise ValueError("SCRFD score/bbox/keypoint tensors have mismatched shapes")
+        bbox = bbox_by_rows[rows].pop(0)
+        kps = kps_by_rows[rows].pop(0)
+        grouped.append((score, bbox, kps))
 
     all_boxes: List[np.ndarray] = []
     all_scores: List[np.ndarray] = []
@@ -224,14 +296,15 @@ class SCRFDDetector:
         providers: Optional[Iterable[str]] = None,
         session: Any = None,
     ) -> None:
-        self.model_path = Path(
-            model_path or os.environ.get("FACE_SCRFD_MODEL_PATH", "")
-        ).expanduser() if (model_path or os.environ.get("FACE_SCRFD_MODEL_PATH")) else None
+        configured = model_path or os.environ.get("FACE_SCRFD_MODEL_PATH", "") or None
+        resolved = Path(configured).expanduser() if configured else discover_scrfd_model_path()
+        self.model_path = resolved
         env_size = os.environ.get("FACE_SCRFD_INPUT_SIZE", "").strip()
         self.input_size = int(input_size or env_size or 640)
         self.providers = list(providers) if providers is not None else None
         self._session = session
         self._input_name: Optional[str] = None
+        self._fixed_input_size: Optional[int] = None
         self._error: Optional[str] = None
 
     def available(self) -> bool:
@@ -265,8 +338,25 @@ class SCRFDDetector:
             "error": reason or self._error,
         }
 
+    def _inspect_inputs(self) -> None:
+        """Read input name and static spatial size from the active session."""
+        inputs = self._session.get_inputs() if self._session is not None else []
+        self._input_name = inputs[0].name if inputs else None
+        shape = inputs[0].shape if inputs else None
+        if isinstance(shape, (list, tuple)) and len(shape) >= 4:
+            height, width = shape[-2], shape[-1]
+            if isinstance(height, int) and isinstance(width, int) and height > 0 and width > 0:
+                self._fixed_input_size = int(height) if height == width else None
+                if self._fixed_input_size is not None:
+                    self.input_size = self._fixed_input_size
+
     def _ensure_session(self) -> bool:
         if self._session is not None:
+            if self._input_name is None:
+                try:
+                    self._inspect_inputs()
+                except Exception as exc:  # noqa: BLE001
+                    self._error = str(exc)
             return True
         if not self.available():
             return False
@@ -283,13 +373,7 @@ class SCRFDDetector:
             self._session = ort.InferenceSession(
                 str(self.model_path), sess_options=options, providers=providers
             )
-            inputs = self._session.get_inputs()
-            self._input_name = inputs[0].name if inputs else None
-            shape = inputs[0].shape if inputs else None
-            if isinstance(shape, (list, tuple)) and len(shape) >= 4:
-                height = shape[-2]
-                if isinstance(height, int) and height > 0:
-                    self.input_size = int(height)
+            self._inspect_inputs()
             return True
         except Exception as exc:  # noqa: BLE001
             self._error = str(exc)
@@ -302,8 +386,14 @@ class SCRFDDetector:
         *,
         min_confidence: float = 0.45,
         nms_iou: float = 0.4,
+        input_size: Optional[int] = None,
     ) -> List[SCRFDDetection]:
-        """Run SCRFD and return detections in original image coordinates."""
+        """Run SCRFD and return detections in original image coordinates.
+
+        ``input_size`` overrides the detector input resolution for dynamic-axis
+        models (for example 320 for small aligned crops). Static-shape models
+        keep their fixed input size.
+        """
         if not self._ensure_session():
             return []
         if image_bgr is None or getattr(image_bgr, "size", 0) == 0:
@@ -311,8 +401,35 @@ class SCRFDDetector:
         if image_bgr.ndim == 2:
             image_bgr = np.repeat(image_bgr[:, :, None], 3, axis=2)
         height, width = image_bgr.shape[:2]
-        letterboxed, scale, pad_x, pad_y = _letterbox(image_bgr, self.input_size)
-        blob = (letterboxed.astype(np.float32) - 127.5) / 128.0
+        effective_size = self._fixed_input_size or self.input_size
+        if self._fixed_input_size is None and input_size is not None:
+            requested = int(input_size)
+            effective_size = max(32, int(round(requested / 32.0)) * 32)
+        # Match the reference InsightFace preprocessing exactly: aspect-preserving
+        # resize into the top-left of a square canvas (bottom/right zero padding),
+        # then BGR->RGB and (pixel - 127.5) / 128. This keeps scores and boxes
+        # identical to the InsightFace SCRFD decoder.
+        if cv2 is not None:
+            image_ratio = float(height) / float(width)
+            if image_ratio > 1.0:
+                new_height = effective_size
+                new_width = max(1, int(new_height / image_ratio))
+            else:
+                new_width = effective_size
+                new_height = max(1, int(new_width * image_ratio))
+            resized = cv2.resize(image_bgr, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
+        else:  # pragma: no cover - cv2 is installed with DeepFace
+            new_width, new_height = width, height
+            resized = image_bgr
+        det_scale = float(new_height) / float(height)
+        model_image = np.zeros((effective_size, effective_size, 3), dtype=np.uint8)
+        model_image[:new_height, :new_width] = resized
+        rgb = (
+            model_image[:, :, ::-1]
+            if model_image.ndim == 3 and model_image.shape[2] == 3
+            else model_image
+        )
+        blob = (rgb.astype(np.float32) - 127.5) / 128.0
         blob = np.transpose(blob, (2, 0, 1))[None, ...]
         try:
             outputs = self._session.run(None, {self._input_name: blob})
@@ -320,7 +437,7 @@ class SCRFDDetector:
             self._error = str(exc)
             return []
         try:
-            boxes, scores, keypoints = _decode_scrfd_outputs(outputs, self.input_size)
+            boxes, scores, keypoints = _decode_scrfd_outputs(outputs, effective_size)
         except ValueError as exc:
             self._error = str(exc)
             return []
@@ -332,16 +449,16 @@ class SCRFDDetector:
         detections: List[SCRFDDetection] = []
         for index in keep:
             x1, y1, x2, y2 = boxes[index]
-            x1 = max(0.0, min(float(width - 1), (float(x1) - pad_x) / scale))
-            y1 = max(0.0, min(float(height - 1), (float(y1) - pad_y) / scale))
-            x2 = max(0.0, min(float(width), (float(x2) - pad_x) / scale))
-            y2 = max(0.0, min(float(height), (float(y2) - pad_y) / scale))
+            x1 = max(0.0, min(float(width - 1), float(x1) / det_scale))
+            y1 = max(0.0, min(float(height - 1), float(y1) / det_scale))
+            x2 = max(0.0, min(float(width), float(x2) / det_scale))
+            y2 = max(0.0, min(float(height), float(y2) / det_scale))
             if x2 <= x1 or y2 <= y1:
                 continue
             points = []
             for point in keypoints[index]:
-                px = max(0.0, min(float(width), (float(point[0]) - pad_x) / scale))
-                py = max(0.0, min(float(height), (float(point[1]) - pad_y) / scale))
+                px = max(0.0, min(float(width), float(point[0]) / det_scale))
+                py = max(0.0, min(float(height), float(point[1]) / det_scale))
                 points.append((px, py))
             detections.append(
                 SCRFDDetection(

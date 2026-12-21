@@ -6,39 +6,44 @@ same-person and different-person score ranges depend on the active embedding
 model. This module keeps clustering deterministic and exposes proposals for
 review before names are assigned.
 
-Algorithm (hybrid of centroid clustering and density-based ideas):
+Algorithm (mutual k-nearest-neighbour graph, inspired by Immich's use of a
+cosine distance limit instead of single-linkage centroid chaining):
 
-1. **Blocked centroid assignment.** Faces are sorted by ID and processed in
-   blocks. Each block is compared to the existing cluster centroids with one
-   vectorised matrix product; unmatched faces form new clusters inside the
-   block. This keeps the Python overhead low and avoids loading N x N
-   similarity matrices for large libraries.
-2. **Bounded-memory cluster merge.** Cluster centroids that are clearly closer
-   than the grouping threshold are merged with union-find. The centroid matrix
-   is compared in bounded row blocks, so memory stays small; the previous
-   300-cluster cap is lifted up to ``MAX_MERGE_CLUSTERS``.
-3. **Cohesion split.** Every cluster large enough to be a lookalike merge is
-   checked with deterministic spherical 2-means. If splitting it into two
-   sub-clusters raises the mean within-cluster pairwise similarity by at least
-   ``SPLIT_COHESION_GAIN``, the cluster is treated as a chain of two people and
-   split. This repairs false merges that greedy assignment or centroid merge
-   created below the grouping threshold without splitting compact identities.
-4. **Density refinement (DBSCAN-style core concept, as used by Immich).**
-   Clusters with at least ``core_min_size`` faces are stable "core" clusters.
-   A face in a smaller cluster may move to a core cluster if it matches within
-   ``threshold - REFINE_TOLERANCE`` and clearly beats the runner-up. Core
-   centroids are more reliable than a single face, so this absorbs genuine
-   low-similarity members without letting small clusters chain. Two rounds
-   let faces that arrive in a later round follow earlier moves.
+1. **Two-tier mutual kNN graph.** Every face is compared with all other faces
+   in bounded row blocks (exact cosine top-k, no N x N matrix retained). An
+   edge exists only when both faces rank each other among their top
+   ``k_neighbors`` and their cosine similarity reaches ``threshold``. Strong
+   mutual edges (>= ``threshold + margin``) form dense identity cores. Weak
+   mutual edges only attach a singleton to exactly one core, or pair two
+   singletons pointing exclusively at each other; they never merge two
+   multi-face cores. A single borderline face therefore cannot chain unrelated
+   identities, even in small libraries.
+2. **Connected components.** Components formed by strong edges plus validated
+   weak attachments become identity clusters. A final articulation check
+   detaches single faces that bridge two otherwise unrelated components (the
+   remaining parts have clearly different centroids). Isolated faces stay
+   singletons for manual review; small valid pairs (2 photos) are kept instead
+   of being dropped by a growing minimum cluster size.
+3. **Constraints.** User-confirmed ``must_link`` pairs merge components,
+   ``cannot_link`` pairs are checked before every union so they stay apart even
+   transitively.
 
 Only numpy is used; no additional clustering dependency is required. Results
-are stable across reruns because input order is fixed by face ID.
+are stable across reruns because input order is fixed by face ID. The legacy
+centroid helpers (``_merge_close_clusters``, ``_split_incoherent_clusters``,
+``_refine_small_clusters``) remain available for benchmarks and tests but are
+not part of the default grouping path anymore.
+
+For incremental Nextcloud grouping, ``assign_new_faces_incremental`` compares
+new detections against existing cluster candidates (multi-member vote) and
+groups remaining new/ungrouped faces with the same mutual-kNN graph, so
+cluster IDs and titles are preserved instead of being deleted and recreated.
 """
 from __future__ import annotations
 
 import heapq
 import time
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 import numpy as np
 
@@ -47,6 +52,11 @@ from face_core.config import FACE_GROUPING_MARGIN, FACE_GROUPING_THRESHOLD
 
 DEFAULT_GROUPING_THRESHOLD = FACE_GROUPING_THRESHOLD
 DEFAULT_GROUPING_MARGIN = FACE_GROUPING_MARGIN
+# Mutual kNN graph parameters. Top-20 neighbours give identity clusters enough
+# connectivity while bounding the degree of every face.
+DEFAULT_NEIGHBOR_COUNT = 20
+# Maximum similarity values per neighbour-search block (~32 MiB float32).
+NEIGHBOR_BLOCK_VALUES = 8_000_000
 # Two clusters are merged only when their centroids are clearly closer than the
 # grouping threshold. This repairs order effects without joining look-alikes.
 MERGE_MARGIN = 0.05
@@ -683,6 +693,386 @@ def _apply_must_link(
     return list(grouped.values())
 
 
+def _top_k_neighbors(
+    matrix: np.ndarray, k_neighbors: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return exact top-``k`` cosine neighbours for every row of a unit matrix.
+
+    Similarity blocks are bounded by ``NEIGHBOR_BLOCK_VALUES`` so memory does
+    not grow with N^2. Only the N x k result arrays are retained.
+    """
+    count = int(matrix.shape[0])
+    if count <= 1:
+        width = 0 if count <= 1 else max(1, min(int(k_neighbors), count - 1))
+        return (
+            np.zeros((count, width), dtype=np.int32),
+            np.zeros((count, width), dtype=np.float32),
+        )
+    k_eff = max(1, min(int(k_neighbors), count - 1))
+    indices = np.empty((count, k_eff), dtype=np.int32)
+    similarities = np.empty((count, k_eff), dtype=np.float32)
+    block_rows = max(1, min(count, NEIGHBOR_BLOCK_VALUES // max(1, count)))
+    for start in range(0, count, block_rows):
+        stop = min(count, start + block_rows)
+        block = matrix[start:stop] @ matrix.T
+        rows = np.arange(stop - start)
+        block[rows, start + rows] = -2.0
+        if k_eff >= count - 1:
+            order = np.argsort(-block, axis=1)[:, :k_eff]
+            indices[start:stop] = order.astype(np.int32)
+            similarities[start:stop] = np.take_along_axis(block, order, axis=1)
+            continue
+        part = np.argpartition(block, -k_eff, axis=1)[:, -k_eff:]
+        values = np.take_along_axis(block, part, axis=1)
+        order = np.argsort(-values, axis=1)
+        indices[start:stop] = np.take_along_axis(part, order, axis=1).astype(np.int32)
+        similarities[start:stop] = np.take_along_axis(values, order, axis=1)
+    return indices, similarities
+
+
+def _mutual_graph_components(
+    vectors: np.ndarray,
+    k_neighbors: int,
+    threshold: float,
+    forbidden_by_index: Dict[int, set[int]] | None = None,
+    strong_margin: float = DEFAULT_GROUPING_MARGIN,
+) -> Tuple[List[List[int]], Dict[str, Any]]:
+    """Build a two-tier mutual top-k graph and return connected components.
+
+    Strong mutual edges (similarity >= threshold + ``strong_margin``) form
+    dense identity cores. Weak mutual edges (threshold <= similarity < strong
+    threshold) may attach a singleton to exactly one core, or pair two
+    singletons that point exclusively at each other. A weak edge never merges
+    two multi-face components, so one borderline face cannot bridge unrelated
+    identities. This keeps small clusters safe while preserving the recall of
+    low-similarity members inside larger identities.
+    """
+    started = time.perf_counter()
+    count = int(vectors.shape[0])
+    if count == 0:
+        return [], {
+            "neighbors": 0,
+            "candidates": 0,
+            "mutual_edges": 0,
+            "strong_edges": 0,
+            "weak_edges": 0,
+            "weak_attachments": 0,
+            "seconds": 0.0,
+        }
+    indices, similarities = _top_k_neighbors(vectors, k_neighbors)
+    k_eff = int(indices.shape[1])
+    valid = similarities >= float(threshold)
+    neighbor_sets = [
+        set(indices[row][valid[row]].tolist()) for row in range(count)
+    ]
+    candidates = int(valid.sum())
+    strong_threshold = min(0.999, float(threshold) + max(0.0, float(strong_margin)))
+
+    parent = list(range(count))
+    sizes = [1] * count
+    member_sets: List[set[int]] | None = None
+    forbidden_sets: List[set[int]] | None = None
+    if forbidden_by_index:
+        member_sets = [{index} for index in range(count)]
+        forbidden_sets = [
+            set(forbidden_by_index.get(index, ())) for index in range(count)
+        ]
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def union_safe(left: int, right: int) -> bool:
+        left_root, right_root = find(left), find(right)
+        if left_root == right_root:
+            return False
+        if forbidden_sets is not None and member_sets is not None:
+            if (member_sets[left_root] & forbidden_sets[right_root]) or (
+                member_sets[right_root] & forbidden_sets[left_root]
+            ):
+                return False
+        if sizes[left_root] < sizes[right_root]:
+            left_root, right_root = right_root, left_root
+        parent[right_root] = left_root
+        sizes[left_root] += sizes[right_root]
+        if forbidden_sets is not None and member_sets is not None:
+            member_sets[left_root] |= member_sets[right_root]
+            forbidden_sets[left_root] |= forbidden_sets[right_root]
+        return True
+
+    mutual_edges = 0
+    strong_edges = 0
+    weak_edges: List[Tuple[int, int]] = []
+    for left in range(count):
+        for right in neighbor_sets[left]:
+            if right <= left or left not in neighbor_sets[right]:
+                continue
+            mutual_edges += 1
+            similarity = float(np.dot(vectors[left], vectors[right]))
+            if similarity >= strong_threshold:
+                strong_edges += 1
+                union_safe(left, right)
+            else:
+                weak_edges.append((left, right))
+
+    # Collect distinct core targets of remaining singleton components via weak
+    # edges. A singleton with weak edges to two different cores is ambiguous
+    # and stays ungrouped instead of bridging them.
+    weak_targets: List[set[int]] = [set() for _ in range(count)]
+    for left, right in weak_edges:
+        left_root, right_root = find(left), find(right)
+        if left_root == right_root:
+            continue
+        if sizes[left_root] == 1:
+            weak_targets[left].add(right_root)
+        if sizes[right_root] == 1:
+            weak_targets[right].add(left_root)
+
+    weak_attachments = 0
+    # Phase 1: attach unambiguous singletons to multi-face cores.
+    for index in range(count):
+        if sizes[find(index)] != 1:
+            continue
+        targets = weak_targets[index]
+        if len(targets) != 1:
+            continue
+        target_root = find(next(iter(targets)))
+        if target_root == find(index) or sizes[target_root] < 2:
+            continue
+        if union_safe(index, target_root):
+            weak_attachments += 1
+    # Phase 2: pair remaining singletons only when both point exclusively to
+    # each other (valid 2-photo identities with borderline similarity).
+    for index in range(count):
+        if sizes[find(index)] != 1:
+            continue
+        targets = weak_targets[index]
+        if len(targets) != 1:
+            continue
+        target = next(iter(targets))
+        target_root = find(target)
+        index_root = find(index)
+        if target_root == index_root or sizes[target_root] != 1:
+            continue
+        if weak_targets[target] != {index_root}:
+            continue
+        if union_safe(index, target):
+            weak_attachments += 1
+
+    components: Dict[int, List[int]] = {}
+    for index in range(count):
+        components.setdefault(find(index), []).append(index)
+    raw_groups = sorted(
+        (sorted(members) for members in components.values()),
+        key=lambda members: members[0],
+    )
+    bridge_split_threshold = max(0.0, float(threshold) - 0.15)
+    groups, bridges_removed = _split_articulation_bridges(
+        raw_groups,
+        vectors,
+        neighbor_sets,
+        bridge_split_threshold,
+    )
+    return groups, {
+        "neighbors": k_eff,
+        "candidates": candidates,
+        "mutual_edges": mutual_edges,
+        "strong_edges": strong_edges,
+        "weak_edges": len(weak_edges),
+        "weak_attachments": weak_attachments,
+        "strong_threshold": round(strong_threshold, 6),
+        "bridge_removed": bridges_removed,
+        "components": len(groups),
+        "seconds": round(time.perf_counter() - started, 6),
+    }
+
+
+def _split_articulation_bridges(
+    groups: List[List[int]],
+    vectors: np.ndarray,
+    neighbor_sets: List[set[int]],
+    split_threshold: float,
+    max_rounds: int = 3,
+) -> Tuple[List[List[int]], int]:
+    """Detach single faces that bridge two otherwise unrelated identities.
+
+    A bridge face is an articulation point of the mutual graph whose removal
+    leaves at least two sizeable parts with clearly different centroids
+    (cross-centroid similarity below ``split_threshold``). Genuine members of
+    one identity stay attached because the remaining parts are still similar.
+    """
+    big_groups = [members for members in groups if len(members) >= 5]
+    if not big_groups:
+        return groups, 0
+    group_of: Dict[int, int] = {}
+    for group_index, members in enumerate(big_groups):
+        for member in members:
+            group_of[member] = group_index
+    # Mutually connected edges restricted to each final component. Skipped
+    # weak edges between different components must not reconnect them here.
+    adjacency: Dict[int, set[int]] = {}
+    for member in group_of:
+        adjacency[member] = {
+            other
+            for other in neighbor_sets[member]
+            if member in neighbor_sets[other]
+            and group_of.get(other) == group_of[member]
+        }
+
+    removed: set[int] = set()
+    for _ in range(max(1, int(max_rounds))):
+        active = set(group_of) - removed
+        active_groups: List[List[int]] = []
+        seen: set[int] = set()
+        for start in sorted(active):
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [start]
+            component: List[int] = []
+            while stack:
+                node = stack.pop()
+                component.append(node)
+                for other in adjacency[node]:
+                    if other in active and other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+            active_groups.append(component)
+
+        flagged: set[int] = set()
+        for component in active_groups:
+            if len(component) < 5:
+                continue
+            allowed = set(component)
+            for bridge in _articulation_points(component, adjacency, allowed):
+                # Collect the connected parts that remain after removing the
+                # articulation point, starting from its direct neighbours.
+                visited = {bridge}
+                parts: List[List[int]] = []
+                for neighbor in adjacency[bridge]:
+                    if neighbor not in allowed or neighbor in visited:
+                        continue
+                    visited.add(neighbor)
+                    stack = [neighbor]
+                    part: List[int] = []
+                    while stack:
+                        node = stack.pop()
+                        part.append(node)
+                        for other in adjacency[node]:
+                            if other in allowed and other not in visited:
+                                visited.add(other)
+                                stack.append(other)
+                    parts.append(part)
+                substantial = [part for part in parts if len(part) >= 2]
+                if len(substantial) < 2:
+                    continue
+                centroids = []
+                for part in substantial:
+                    mean = vectors[part].mean(axis=0)
+                    norm = float(np.linalg.norm(mean))
+                    centroids.append(mean / norm if norm > 0 else mean)
+                centroid_matrix = np.stack(centroids).astype(np.float32, copy=False)
+                similarities = centroid_matrix @ centroid_matrix.T
+                min_cross = float(similarities.min())
+                if min_cross < float(split_threshold):
+                    flagged.add(bridge)
+        if not flagged:
+            break
+        removed |= flagged
+
+    if not removed:
+        return groups, 0
+    # Replace the affected large components with the pieces that remain after
+    # removing bridge nodes. Removed nodes become singletons.
+    remaining_by_component: Dict[int, List[List[int]]] = {}
+    for group_index, members in enumerate(big_groups):
+        remaining = [member for member in members if member not in removed]
+        if not remaining:
+            remaining_by_component[group_index] = []
+            continue
+        active = set(remaining)
+        seen = set()
+        pieces: List[List[int]] = []
+        for start in sorted(remaining):
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [start]
+            piece: List[int] = []
+            while stack:
+                node = stack.pop()
+                piece.append(node)
+                for other in adjacency[node]:
+                    if other in active and other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+            pieces.append(sorted(piece))
+        remaining_by_component[group_index] = pieces
+
+    result: List[List[int]] = [
+        members for members in groups if len(members) < 5
+    ]
+    for group_index in range(len(big_groups)):
+        result.extend(remaining_by_component.get(group_index, []))
+    for bridge in sorted(removed):
+        result.append([bridge])
+    result.sort(key=lambda members: members[0])
+    return result, len(removed)
+
+
+def _articulation_points(
+    nodes: Sequence[int],
+    adjacency: Mapping[int, set[int]],
+    allowed: set[int],
+) -> set[int]:
+    """Iterative Tarjan articulation-point search (no recursion limit issues)."""
+    discovery: Dict[int, int] = {}
+    low: Dict[int, int] = {}
+    parent: Dict[int, int | None] = {}
+    child_count: Dict[int, int] = {}
+    articulation: set[int] = set()
+    timer = 0
+    for start in nodes:
+        if start in discovery:
+            continue
+        parent[start] = None
+        discovery[start] = low[start] = timer
+        timer += 1
+        stack = [(start, iter(adjacency.get(start, ())))]
+        while stack:
+            node, neighbors = stack[-1]
+            try:
+                other = next(neighbors)
+            except StopIteration:
+                stack.pop()
+                node_parent = parent.get(node)
+                if node_parent is not None:
+                    if low[node] < low[node_parent]:
+                        low[node_parent] = low[node]
+                    if (
+                        parent.get(node_parent) is not None
+                        and low[node] >= discovery[node_parent]
+                    ):
+                        articulation.add(node_parent)
+                elif child_count.get(node, 0) > 1:
+                    articulation.add(node)
+                continue
+            if other not in allowed:
+                continue
+            if other not in discovery:
+                parent[other] = node
+                child_count[node] = child_count.get(node, 0) + 1
+                discovery[other] = low[other] = timer
+                timer += 1
+                stack.append((other, iter(adjacency.get(other, ()))))
+            elif other != parent.get(node):
+                if discovery[other] < low[node]:
+                    low[node] = discovery[other]
+    return articulation
+
+
 def group_embeddings(
     face_ids: Sequence[str],
     embeddings: Sequence[np.ndarray],
@@ -691,8 +1081,9 @@ def group_embeddings(
     core_min_size: int = DEFAULT_CORE_MIN_SIZE,
     must_link: ConstraintPairs | None = None,
     cannot_link: ConstraintPairs | None = None,
+    k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
 ) -> List[Dict[str, Any]]:
-    """Group unit-length embeddings into identity clusters."""
+    """Group unit-length embeddings into identity clusters (mutual kNN graph)."""
     return group_embeddings_staged(
         face_ids,
         embeddings,
@@ -702,6 +1093,7 @@ def group_embeddings(
         must_link=must_link,
         cannot_link=cannot_link,
         include_proposals=False,
+        k_neighbors=k_neighbors,
     )["groups"]
 
 
@@ -714,38 +1106,39 @@ def group_embeddings_staged(
     must_link: ConstraintPairs | None = None,
     cannot_link: ConstraintPairs | None = None,
     include_proposals: bool = True,
+    k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
 ) -> Dict[str, Any]:
     """Run the grouping pipeline and return groups plus diagnostics.
 
-    A face joins an existing cluster only if its similarity to that centroid
-    reaches ``threshold`` *and* beats the second-best cluster by ``margin``.
-    The margin prevents a face that looks similar to two different people from
-    silently joining one of them. Faces that fit nowhere become a new cluster.
-    After a cohesion check splits lookalike chains, faces in clusters smaller
-    than ``core_min_size`` may move to a core cluster when they match within
-    ``threshold - REFINE_TOLERANCE``; small clusters never chain into each
-    other and can never attract faces from other clusters.
+    Two faces are connected when their cosine similarity reaches ``threshold``
+    and each face ranks the other among its top ``k_neighbors`` neighbours
+    (mutual kNN). Strong mutual edges (similarity >= threshold + ``margin``)
+    form identity cores; weak mutual edges only attach an unambiguous singleton
+    or form an exclusive singleton pair, never merging two multi-face cores.
+    This avoids greedy centroid chaining and single-linkage bridges that
+    produced mixed clusters when low-quality detections connected unrelated
+    identities.
 
     ``must_link`` pairs (user-confirmed same person) keep their faces in one
     cluster even below the threshold. ``cannot_link`` pairs (user-confirmed
-    different people) are never grouped together even above the threshold.
+    different people) are never grouped together, including transitively.
     When both constraints contradict each other, ``cannot_link`` wins.
+
+    ``core_min_size`` is accepted for API compatibility with older callers;
+    the mutual-kNN path does not need a growing minimum cluster size.
+    ``k_neighbors`` bounds the graph degree and is clamped to ``n - 1``.
 
     Stages:
       A input_validation: normalize valid vectors, skip invalid or
         mixed-dimension rows and sort deterministically
-      B blocked_assignment: memory-bounded centroid assignment
-      C cluster_merge: bounded union-find merge of close centroids
-      C2 cohesion_split: split lookalike chains whose 2-means split raises
-        pairwise cohesion clearly
-      D density_refinement: tolerant core-cluster refinement, up to two rounds
-      D2 post_refine_split: cohesion split again after refinement
+      B neighbor_graph: bounded exact top-k cosine neighbour search and mutual
+        edge construction
+      C graph_components: connected components with cannot-link checks
       E constraint_application: learned must-link/cannot-link constraints
       F proposal_generation: merge and split review proposals (optional)
 
-    Input order is fixed by face ID, the merge is memory-bounded and the block
-    size is fixed. Returned clusters include singletons; callers decide which
-    minimum size they want to display.
+    Input order is fixed by face ID and results are deterministic. Returned
+    clusters include singletons; callers decide which minimum size to show.
     """
     stages: Dict[str, Dict[str, Any]] = {}
     started = time.perf_counter()
@@ -817,91 +1210,56 @@ def group_embeddings_staged(
     must_pairs -= cannot_pairs
     forbidden = _forbidden_index(cannot_pairs) if cannot_pairs else None
 
-    dimension = items[0][1].shape[0]
     face_count = len(items)
-    centroid_matrix = np.zeros((face_count, dimension), dtype=np.float32)
-    sums = np.zeros((face_count, dimension), dtype=np.float32)
-    members: List[List[ClusterMember]] = []
-    centroid_count = 0
-
-    block_started = time.perf_counter()
-    block_size = max(1, ASSIGNMENT_BLOCK_SIZE)
-    block_count = 0
-    for start in range(0, face_count, block_size):
-        block_count += 1
-        stop = min(face_count, start + block_size)
-        block_items = items[start:stop]
-        block_ids = [face_id for face_id, _ in block_items]
-        block_vectors = np.stack([vector for _, vector in block_items]).astype(np.float32)
-        centroid_count = _assign_block(
-            block_ids,
-            block_vectors,
-            members,
-            centroid_matrix,
-            sums,
-            centroid_count,
-            threshold,
-            margin,
-            forbidden,
-        )
-    stages["B_blocked_assignment"] = {
-        "blocks": block_count,
-        "clusters": len(members),
-        "seconds": round(time.perf_counter() - block_started, 6),
-    }
-
-    merge_started = time.perf_counter()
-    clusters_before_merge = len(members)
-    members = _merge_close_clusters(
-        members, centroid_matrix[:centroid_count].copy(), threshold, forbidden
+    graph_matrix = np.stack([vector for _, vector in items]).astype(
+        np.float32, copy=False
     )
-    stages["C_cluster_merge"] = {
-        "clusters_before": clusters_before_merge,
-        "clusters_after": len(members),
-        "seconds": round(time.perf_counter() - merge_started, 6),
+    index_of = {
+        face_id: index for index, (face_id, _) in enumerate(items)
     }
+    forbidden_by_index: Dict[int, set[int]] | None = None
+    if forbidden:
+        forbidden_by_index = {}
+        for face_id, blocked_ids in forbidden.items():
+            index = index_of.get(face_id)
+            if index is None:
+                continue
+            blocked_indices = {
+                index_of[other] for other in blocked_ids if other in index_of
+            }
+            if blocked_indices:
+                forbidden_by_index[index] = blocked_indices
 
-    split_started = time.perf_counter()
-    clusters_before_split = len(members)
-    members = _split_incoherent_clusters(members, must_pairs=must_pairs)
-    stages["C2_cohesion_split"] = {
-        "clusters_before": clusters_before_split,
-        "clusters_after": len(members),
-        "gain_threshold": float(SPLIT_COHESION_GAIN),
-        "seconds": round(time.perf_counter() - split_started, 6),
-    }
-
-    refine_started = time.perf_counter()
-    clusters_before_refine = len(members)
-    members = _refine_small_clusters(
-        members,
-        core_min_size,
+    graph_started = time.perf_counter()
+    components, graph_info = _mutual_graph_components(
+        graph_matrix,
+        k_neighbors,
         threshold,
-        margin,
-        forbidden,
-        tolerance=REFINE_TOLERANCE,
-        rounds=REFINE_MAX_ROUNDS,
+        forbidden_by_index,
+        strong_margin=margin,
     )
-    stages["D_density_refinement"] = {
-        "core_min_size": int(core_min_size),
-        "tolerance": float(REFINE_TOLERANCE),
-        "rounds": int(REFINE_MAX_ROUNDS),
-        "clusters_before": clusters_before_refine,
-        "clusters_after": len(members),
-        "seconds": round(time.perf_counter() - refine_started, 6),
+    graph_elapsed = time.perf_counter() - graph_started
+    stages["B_neighbor_graph"] = {
+        "neighbors": int(graph_info["neighbors"]),
+        "candidate_edges": int(graph_info["candidates"]),
+        "mutual_edges": int(graph_info["mutual_edges"]),
+        "strong_edges": int(graph_info.get("strong_edges", 0)),
+        "weak_edges": int(graph_info.get("weak_edges", 0)),
+        "weak_attachments": int(graph_info.get("weak_attachments", 0)),
+        "bridge_removed": int(graph_info.get("bridge_removed", 0)),
+        "threshold": float(threshold),
+        "strong_threshold": float(graph_info.get("strong_threshold", threshold)),
+        "seconds": round(float(graph_info["seconds"]), 6),
     }
-
-    # Refinement can absorb a coherent small lookalike group into a larger
-    # core. A second cohesion check separates such pairs while compact pure
-    # clusters stay intact.
-    split_started = time.perf_counter()
-    clusters_before_split = len(members)
-    members = _split_incoherent_clusters(members, must_pairs=must_pairs)
-    stages["D2_post_refine_split"] = {
-        "clusters_before": clusters_before_split,
-        "clusters_after": len(members),
-        "gain_threshold": float(SPLIT_COHESION_GAIN),
-        "seconds": round(time.perf_counter() - split_started, 6),
+    members: List[List[ClusterMember]] = [
+        [items[index] for index in component] for component in components
+    ]
+    stages["C_graph_components"] = {
+        "clusters": len(members),
+        "singletons": sum(1 for cluster in members if len(cluster) == 1),
+        "seconds": round(
+            max(0.0, graph_elapsed - float(graph_info["seconds"])), 6
+        ),
     }
 
     constraint_started = time.perf_counter()
@@ -980,6 +1338,7 @@ def group_embeddings_staged(
         "merge_proposals": merge_proposals,
         "split_proposals": split_proposals,
         "diagnostics": {
+            "algorithm": "mutual_knn_graph",
             "faces_in": face_count_in,
             "faces_valid": len(items),
             "skipped_invalid": skipped_invalid,
@@ -989,9 +1348,288 @@ def group_embeddings_staged(
             "threshold": float(threshold),
             "margin": float(margin),
             "core_min_size": int(core_min_size),
-            "refine_tolerance": float(REFINE_TOLERANCE),
-            "cohesion_split_gain": float(SPLIT_COHESION_GAIN),
+            "k_neighbors": int(graph_info["neighbors"]),
+            "mutual_edges": int(graph_info["mutual_edges"]),
         },
+    }
+
+
+def _normalise_known_vectors(
+    vectors: Sequence[np.ndarray], dimension: int | None = None
+) -> List[np.ndarray]:
+    """Normalise valid vectors and drop invalid or wrong-dimension rows."""
+    result: List[np.ndarray] = []
+    for embedding in vectors:
+        vector = normalise_embedding(embedding)
+        if vector.size == 0 or not np.all(np.isfinite(vector)) or not np.any(vector):
+            continue
+        if dimension is not None and int(vector.shape[0]) != int(dimension):
+            continue
+        result.append(vector)
+    return result
+
+
+def assign_new_faces_incremental(
+    existing_clusters: Any | None,
+    new_face_ids: Sequence[str],
+    new_embeddings: Sequence[np.ndarray],
+    *,
+    ungrouped_face_ids: Sequence[str] = (),
+    ungrouped_embeddings: Sequence[np.ndarray] = (),
+    threshold: float = DEFAULT_GROUPING_THRESHOLD,
+    margin: float = DEFAULT_GROUPING_MARGIN,
+    min_votes: int = 2,
+    k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
+) -> Dict[str, Any]:
+    """Plan incremental assignments while preserving existing clusters.
+
+    ``existing_clusters`` maps a caller-defined cluster key (for example the
+    Nextcloud cluster ID) to either a sequence of member embeddings or a
+    mapping with ``members``/``embeddings`` and an optional precomputed
+    ``centroid``. Existing clusters are never split or merged here.
+
+    A new face joins an existing cluster only when at least ``min_votes`` of
+    its members (all members for size-2 clusters, one for a singleton) are at
+    least ``threshold`` similar and its centroid match clearly beats the next
+    candidate by ``margin``. This multi-member vote is the incremental analogue
+    of Immich's minimum-match rule and prevents one ambiguous face from
+    dragging a new identity into the wrong person.
+
+    Remaining new faces are grouped together with candidate existing ungrouped
+    faces using the same mutual-kNN graph as batch grouping, so identities that
+    arrive across upload batches can still form a new cluster. Returned
+    ``new_groups`` may contain existing ungrouped face IDs as well as new ones;
+    the caller assigns all returned IDs. Singletons are not returned as groups;
+    unmatched new faces are listed in ``unmatched_new``.
+
+    Results:
+      existing_assignments: ``{new_face_id: cluster_key}``
+      new_groups: list of group dicts (``face_ids``, ``centroid``,
+        ``mean_similarity``, ``min_similarity``)
+      unmatched_new: new face IDs that joined neither an existing cluster nor
+        a new multi-face group
+      diagnostics: counts and timing information
+    """
+    started = time.perf_counter()
+    if len(new_face_ids) != len(new_embeddings):
+        raise ValueError("new_face_ids and new_embeddings must have the same length")
+    if len(ungrouped_face_ids) != len(ungrouped_embeddings):
+        raise ValueError(
+            "ungrouped_face_ids and ungrouped_embeddings must have the same length"
+        )
+
+    new_valid_ids: List[str] = []
+    new_valid_vectors: List[np.ndarray] = []
+    dimension: int | None = None
+    for raw_id, embedding in zip(new_face_ids, new_embeddings):
+        vector = normalise_embedding(embedding)
+        if vector.size == 0 or not np.all(np.isfinite(vector)) or not np.any(vector):
+            continue
+        if dimension is None:
+            dimension = int(vector.shape[0])
+        elif int(vector.shape[0]) != dimension:
+            continue
+        new_valid_ids.append(str(raw_id))
+        new_valid_vectors.append(vector)
+
+    cluster_keys: List[Any] = []
+    cluster_centroids: List[np.ndarray] = []
+    cluster_members: Dict[Any, List[np.ndarray]] = {}
+    for key, value in (existing_clusters or {}).items():
+        raw_members: Any
+        raw_centroid: Any = None
+        if isinstance(value, Mapping):
+            # Avoid truth-value tests on numpy arrays/tensors: a non-empty
+            # array raises "truth value is ambiguous" in Python.
+            raw_members = value.get("members")
+            if raw_members is None:
+                raw_members = value.get("embeddings")
+            if raw_members is None:
+                raw_members = []
+            raw_centroid = value.get("centroid")
+        else:
+            raw_members = value if value is not None else []
+        if dimension is None:
+            for candidate in raw_members:
+                probe = normalise_embedding(candidate)
+                if probe.size and np.all(np.isfinite(probe)) and np.any(probe):
+                    dimension = int(probe.shape[0])
+                    break
+        if dimension is None:
+            continue
+        members = _normalise_known_vectors(raw_members, dimension)
+        if not members:
+            continue
+        centroid = (
+            normalise_embedding(raw_centroid)
+            if raw_centroid is not None
+            else centroid_of(members)
+        )
+        if (
+            centroid.size != dimension
+            or not np.all(np.isfinite(centroid))
+            or not np.any(centroid)
+        ):
+            centroid = centroid_of(members)
+        cluster_keys.append(key)
+        cluster_centroids.append(centroid.astype(np.float32, copy=False))
+        cluster_members[key] = members
+
+    existing_assignments: Dict[str, Any] = {}
+    diagnostics: Dict[str, Any] = {
+        "new_faces": len(new_valid_ids),
+        "existing_clusters": len(cluster_keys),
+        "attached_existing": 0,
+        "ungrouped_candidates": 0,
+        "new_groups": 0,
+        "unmatched_new": 0,
+        "threshold": float(threshold),
+        "margin": float(margin),
+        "min_votes": int(min_votes),
+    }
+
+    if not new_valid_ids:
+        diagnostics["seconds"] = round(time.perf_counter() - started, 6)
+        return {
+            "existing_assignments": existing_assignments,
+            "new_groups": [],
+            "unmatched_new": [],
+            "diagnostics": diagnostics,
+        }
+
+    assert dimension is not None
+    new_matrix = np.stack(new_valid_vectors).astype(np.float32, copy=False)
+
+    # 1) Attach new faces to existing clusters with a multi-member vote.
+    attached_indices: set[int] = set()
+    if cluster_keys:
+        centroid_matrix = np.stack(cluster_centroids).astype(np.float32, copy=False)
+        centroid_sims = new_matrix @ centroid_matrix.T
+        top_count = min(len(cluster_keys), max(8, int(min_votes) + 4))
+        member_matrices: Dict[Any, np.ndarray] = {}
+        for row_index, face_id in enumerate(new_valid_ids):
+            row = centroid_sims[row_index]
+            if len(cluster_keys) <= top_count:
+                candidates = np.argsort(-row).tolist()
+            else:
+                shortlist = np.argpartition(row, -top_count)[-top_count:]
+                candidates = shortlist[np.argsort(-row[shortlist])].tolist()
+            valid_candidates: List[Tuple[float, int, int, float]] = []
+            for candidate_index in candidates:
+                centroid_similarity = float(row[candidate_index])
+                if centroid_similarity < float(threshold) - 1e-6:
+                    break
+                key = cluster_keys[candidate_index]
+                members = cluster_members[key]
+                matrix = member_matrices.get(key)
+                if matrix is None:
+                    matrix = np.stack(members).astype(np.float32, copy=False)
+                    member_matrices[key] = matrix
+                member_similarities = matrix @ new_valid_vectors[row_index]
+                votes = int(np.sum(member_similarities >= float(threshold)))
+                required = min(max(1, int(min_votes)), len(members))
+                if votes < required:
+                    continue
+                if centroid_similarity < float(threshold) - 1e-6:
+                    continue
+                valid_candidates.append(
+                    (centroid_similarity, votes, candidate_index, float(member_similarities.max()))
+                )
+            if not valid_candidates:
+                continue
+            valid_candidates.sort(key=lambda item: (-item[0], -item[1], -item[3], item[2]))
+            best = valid_candidates[0]
+            if len(valid_candidates) > 1:
+                second = valid_candidates[1]
+                if best[0] - second[0] < float(margin):
+                    continue
+            existing_assignments[face_id] = cluster_keys[best[2]]
+            attached_indices.add(row_index)
+    diagnostics["attached_existing"] = len(existing_assignments)
+
+    # 2) Group remaining new faces with nearby existing ungrouped faces.
+    remaining_indices = [
+        index for index in range(len(new_valid_ids)) if index not in attached_indices
+    ]
+    ungrouped_valid_ids: List[str] = []
+    ungrouped_valid_vectors: List[np.ndarray] = []
+    for raw_id, embedding in zip(ungrouped_face_ids, ungrouped_embeddings):
+        vector = normalise_embedding(embedding)
+        if (
+            vector.size != dimension
+            or not np.all(np.isfinite(vector))
+            or not np.any(vector)
+        ):
+            continue
+        ungrouped_valid_ids.append(str(raw_id))
+        ungrouped_valid_vectors.append(vector)
+
+    candidate_old_indices: set[int] = set()
+    if remaining_indices and ungrouped_valid_vectors:
+        old_matrix = np.stack(ungrouped_valid_vectors).astype(np.float32, copy=False)
+        remaining_matrix = new_matrix[remaining_indices]
+        old_count = len(ungrouped_valid_ids)
+        k_take = max(1, min(int(k_neighbors), old_count))
+        block_rows = max(
+            1, min(len(remaining_indices), NEIGHBOR_BLOCK_VALUES // max(1, old_count))
+        )
+        for start in range(0, len(remaining_indices), block_rows):
+            stop = min(len(remaining_indices), start + block_rows)
+            block = remaining_matrix[start:stop] @ old_matrix.T
+            if old_count <= k_take:
+                order = np.argsort(-block, axis=1)
+            else:
+                part = np.argpartition(block, -k_take, axis=1)[:, -k_take:]
+                values = np.take_along_axis(block, part, axis=1)
+                order = np.take_along_axis(
+                    part, np.argsort(-values, axis=1), axis=1
+                )
+            for row_offset in range(stop - start):
+                for old_index in order[row_offset].tolist():
+                    if float(block[row_offset, old_index]) < float(threshold):
+                        break
+                    candidate_old_indices.add(old_index)
+    diagnostics["ungrouped_candidates"] = len(candidate_old_indices)
+
+    local_ids = [new_valid_ids[index] for index in remaining_indices]
+    local_vectors = [new_valid_vectors[index] for index in remaining_indices]
+    for old_index in sorted(candidate_old_indices):
+        local_ids.append(ungrouped_valid_ids[old_index])
+        local_vectors.append(ungrouped_valid_vectors[old_index])
+
+    new_groups: List[Dict[str, Any]] = []
+    grouped_new_ids: set[str] = set()
+    if len(local_ids) >= 2:
+        remaining_new_ids = set(local_ids[: len(remaining_indices)])
+        staged = group_embeddings_staged(
+            local_ids,
+            local_vectors,
+            threshold=threshold,
+            margin=margin,
+            core_min_size=2,
+            include_proposals=False,
+            k_neighbors=k_neighbors,
+        )
+        for group in staged["groups"]:
+            if len(group["face_ids"]) < 2:
+                continue
+            new_groups.append(group)
+            grouped_new_ids.update(
+                face_id for face_id in group["face_ids"] if face_id in remaining_new_ids
+            )
+    diagnostics["new_groups"] = len(new_groups)
+    unmatched_new = [
+        new_valid_ids[index]
+        for index in remaining_indices
+        if new_valid_ids[index] not in grouped_new_ids
+    ]
+    diagnostics["unmatched_new"] = len(unmatched_new)
+    diagnostics["seconds"] = round(time.perf_counter() - started, 6)
+    return {
+        "existing_assignments": existing_assignments,
+        "new_groups": new_groups,
+        "unmatched_new": unmatched_new,
+        "diagnostics": diagnostics,
     }
 
 

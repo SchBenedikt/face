@@ -763,8 +763,24 @@ class FaceRecognitionEngine:
                 if view_rgb.ndim == 3 and view_rgb.shape[2] == 3
                 else view_rgb
             )
+            # Small aligned crops (for example 112 px CASIA/CFP thumbnails)
+            # are upscaled too much by a fixed 640 px SCRFD input; the 10G
+            # detector finds them reliably at 320 px. Large photos and tiles
+            # keep the configured input size.
+            scrfd_input_size: int | None = None
+            configured_size = int(getattr(policy, "detector_input_size", 0) or 0)
+            view_max_dim = max(view_rgb.shape[:2])
+            if configured_size > 0:
+                scrfd_input_size = configured_size
+            elif view_max_dim <= 512 and int(detector.input_size) > 320:
+                scrfd_input_size = 320
+            diagnostics.setdefault("scrfd_input_sizes", [])
+            if scrfd_input_size and scrfd_input_size not in diagnostics["scrfd_input_sizes"]:
+                diagnostics["scrfd_input_sizes"].append(scrfd_input_size)
             raw_detections = detector.detect(
-                bgr, min_confidence=float(policy.min_confidence)
+                bgr,
+                min_confidence=float(policy.min_confidence),
+                input_size=scrfd_input_size,
             )
         except Exception as exc:  # noqa: BLE001 - optional backend
             logger.debug("SCRFD detection failed: %s", exc)

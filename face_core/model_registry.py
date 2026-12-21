@@ -47,7 +47,9 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         normalization="base",
         alignment="retinaface-5point-aligned",
         similarity_threshold=0.40,
-        grouping_threshold=0.35,
+        # Mutual-kNN grouping calibration: base 0.43, 0.45 with the
+        # maximum_accuracy profile (+0.02) used by production.
+        grouping_threshold=0.43,
         license="Model weights: see InsightFace upstream terms; DeepFace wrapper: MIT",
         source="https://github.com/deepinsight/insightface",
         notes=(

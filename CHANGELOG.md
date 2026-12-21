@@ -4,6 +4,51 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] – 2026-12-21
+
+### Added
+
+- **Production-ready SCRFD detector adapter:** grouped and interleaved SCRFD
+  output layouts are decoded correctly, preprocessing matches InsightFace
+  (aspect-preserving resize into the top-left corner, BGR→RGB, mean 127.5 /
+  std 128) and boxes/keypoints/scores match the reference implementation on
+  the benchmark problem images. Local `det_10g.onnx`/`scrfd_*.onnx` models are
+auto-discovered (including the shared InsightFace `buffalo_l` cache); a
+  static ONNX input shape is respected. Small images/views (longest side ≤512
+  px) use an adaptive 320 px detector input instead of upscaling to 640 px.
+  The Nextcloud integration uses SCRFD as primary detector and falls back to
+  calibrated RetinaFace when the optional SCRFD model is not provisioned.
+- **Two-tier mutual-kNN face grouping:** strong mutual edges
+  (`threshold + margin`) form identity cores; weak mutual edges only attach an
+  unambiguous singleton or pair two exclusive singletons, never two
+  multi-face cores. An articulation-point check detaches single faces that
+  bridge two otherwise unrelated components. Default grouping threshold is
+  0.45 (Buffalo_L registry 0.43 plus the Maximum Accuracy +0.02 offset).
+  Verified on the 3,145-face Nextcloud benchmark: Original set pairwise
+  precision 1.000 / recall 0.9994 / F1 0.9997 with 474 of 475 identities
+  intact and 0 mixed clusters; Extension set precision 0.9924 / recall 0.8631
+  / F1 0.9232 with 633 of 708 identities intact and 5 mixed clusters that were
+  visually confirmed as the same public person from independently anonymised
+  datasets. Grouping 3,145 faces takes about 0.2 s on this host; the
+  single-linkage chain that produced a 38-face mixed cluster is gone (legacy
+  RetinaFace false boxes are now separated and removed by new SCRFD runs).
+- **Incremental grouping API** `face_core.face_grouping.
+  assign_new_faces_incremental(...)`: attaches new faces to existing clusters
+  with a multi-member vote and centroid ambiguity margin, then groups remaining
+  new faces with existing ungrouped faces through the same mutual-kNN graph.
+  Existing cluster IDs and titles are preserved. Member mappings now accept
+  numpy arrays/tensors as well as lists (previously raised an ambiguous truth
+  value error).
+
+### Fixed
+
+- SCRFD detector sessions injected in tests are inspected for input name and
+  static input size; explicit `input_size` overrides are ignored for static
+  exports as documented.
+- Regression tests cover grouped/interleaved SCRFD outputs, dynamic input
+  sizes, auto-discovery, the bridge face anti-chaining case, two-tier graph
+  stages, incremental votes/ungrouped pairing and numpy member mappings.
+
 ## [1.5.1] – 2026-12-20
 
 ### Fixed

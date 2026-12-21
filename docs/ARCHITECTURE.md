@@ -6,7 +6,7 @@
 Streamlit UI -> image loader & face detector -> aligned face crop
              -> face quality profile -> model-registry normalization
              -> embedding -> ChromaDB (cosine-ranked search)
-             -> multi-prototype identity matching / hybrid clustering
+             -> multi-prototype identity matching / mutual-kNN grouping
              -> learned same/different feedback constraints
 ```
 
@@ -34,6 +34,12 @@ local ChromaDB collection and indexed image paths.
   store, grouping, privacy, duplicate and scraper modules.
 - **`face_core/face_recognition_engine.py`** – face detection, aligned crops,
   detector confidence, quality profiles and model embeddings.
+- **`face_core/scrfd_detector.py`** – optional ONNX Runtime SCRFD detector
+  with local model discovery, InsightFace-compatible preprocessing and
+  adaptive input size.
+- **`face_core/face_grouping.py`** – two-tier mutual-kNN identity grouping,
+  articulation-point bridge removal, constraints and incremental multi-vote
+  assignment (`assign_new_faces_incremental`).
 - **`face_core/model_registry.py`** – model metadata, preprocessing contract
   and model-specific thresholds.
 - **`face_core/face_quality.py`** – per-face reliability profile (size,

@@ -305,7 +305,9 @@ a0 = basis[0]
 embeddings = {{
     "A0": a0,
     "A1": variation(a0, 0.70, basis[2]),
-    "N0": variation(a0, 0.33, basis[3]),
+    # Borderline near-threshold face: below the 0.45 grouping threshold, but
+    # within the merge-proposal margin of the A0/A1 cluster centroid.
+    "N0": variation(a0, 0.42, basis[3]),
 }}
 store = FaceVectorStore()
 for index, (face_id, embedding) in enumerate(embeddings.items()):

@@ -122,26 +122,37 @@ probability.
 
 `face_core/scrfd_detector.py` is a modular ONNX Runtime adapter. Weights are
 **not bundled and not downloaded**. To enable SCRFD, place a locally obtained
-SCRFD ONNX export (standard 9-output score/bbox/5-point layout, for example
-`scrfd_10g_bnkps.onnx` or `scrfd_2.5g_bnkps.onnx`) on disk and set:
+SCRFD ONNX export (for example the `det_10g.onnx` from Buffalo_L, or
+`scrfd_10g_bnkps.onnx` / `scrfd_2.5g_bnkps.onnx`) on disk and either set
+`FACE_SCRFD_MODEL_PATH` or use a discovered cache path:
 
 ```bash
 export FACE_SCRFD_MODEL_PATH=/path/to/scrfd_10g_bnkps.onnx
-export FACE_SCRFD_INPUT_SIZE=640   # optional; default 640x640, square export
+export FACE_SCRFD_INPUT_SIZE=640   # optional; default 640x640 for dynamic exports
 ```
+
+Auto-discovery checks `FACE_SCRFD_MODEL_PATH`, `<data dir>/models[/buffalo_l]`,
+`$INSIGHTFACE_HOME/models/buffalo_l`, `~/.insightface/models/buffalo_l` and
+`~/.cache/recognize_backend/insightface/models/buffalo_l` for `det_10g.onnx`,
+`scrfd_10g_bnkps.onnx`, `scrfd_2.5g_bnkps.onnx` or `scrfd_10g_gnkps.onnx`.
 
 Then select `scrfd` as the detector backend or use it as the secondary
 detector. On CPU it uses ONNX Runtime; CUDA is selected when available. The
-adapter letterboxes the image, decodes the anchor grid, applies NMS and maps
+adapter uses InsightFace-compatible preprocessing (aspect-preserving resize
+into the top-left corner of a padded square, BGR→RGB, mean 127.5 / std 128),
+decodes both grouped (3×score, 3×bbox, 3×kps) and interleaved standard
+9-output layouts on the stride-8/16/32 anchor grids, applies NMS and maps
 boxes/landmarks back to source pixels. Five-point landmarks are used to align
-crops for embedding.
+crops for embedding. Views whose longest side is ≤512 px use an adaptive
+320 px detector input (unless a policy input size is set); static ONNX input
+shapes are always respected and ignore overrides.
 
-Without `FACE_SCRFD_MODEL_PATH` (or when ONNX Runtime is missing), SCRFD
-reports `available: false` and normal RetinaFace behavior stays active. Only
-standard square SCRFD exports have been implemented; other variants or input
-resolutions are accepted only when the ONNX input shape matches. See the
-InsightFace upstream license and model terms before using or redistributing
-weights. The project does not redistribute them.
+The Nextcloud integration configures SCRFD as primary detector and falls back
+to RetinaFace only when the SCRFD model is unavailable. Without a discoverable
+model (or when ONNX Runtime is missing), SCRFD reports `available: false` and
+normal RetinaFace behavior stays active. See the InsightFace upstream license
+and model terms before using or redistributing weights. The project does not
+redistribute them.
 
 ## Detected but unrecognized faces
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from face_core.scrfd_detector import (
     SCRFDDetector,
@@ -90,3 +91,82 @@ def test_scrfd_without_weights_reports_unavailable_without_crashing(monkeypatch)
     assert detector.status()["available"] is False
     image = np.zeros((64, 64, 3), dtype=np.uint8)
     assert detector.detect(image) == []
+
+
+def test_decode_supports_insightface_grouped_output_layout():
+    """buffalo_l det_10g emits 3 scores, 3 bboxes, 3 keypoint tensors."""
+    interleaved = _outputs_for_stride(64)
+    scores = interleaved[0::3]
+    bboxes = interleaved[1::3]
+    keypoints = interleaved[2::3]
+    grouped = scores + bboxes + keypoints
+    boxes_a, scores_a, _ = _decode_scrfd_outputs(interleaved, 64)
+    boxes_b, scores_b, _ = _decode_scrfd_outputs(grouped, 64)
+    assert np.allclose(boxes_a, boxes_b)
+    assert np.allclose(scores_a, scores_b)
+    assert (scores_b >= 0.5).sum() == 1
+
+
+def test_scrfd_detect_accepts_dynamic_input_size_and_maps_boxes():
+    class FakeInput:
+        name = "input.1"
+        shape = [1, 3, "?", "?"]
+
+    class FakeSession:
+        input_shape = None
+
+        def get_inputs(self):
+            return [FakeInput()]
+
+        def run(self, _outputs, feed):
+            blob = next(iter(feed.values()))
+            FakeSession.input_shape = blob.shape
+            # Return outputs matching the actual input size with one confident box.
+            return _outputs_for_stride(blob.shape[2], score_value=0.9)
+
+    detector = SCRFDDetector(session=FakeSession(), input_size=640)
+    image = np.zeros((112, 112, 3), dtype=np.uint8)
+    found = detector.detect(image, min_confidence=0.5, input_size=320)
+    assert FakeSession.input_shape == (1, 3, 320, 320)
+    assert len(found) == 1
+    assert found[0].confidence == pytest.approx(0.9, abs=1e-6)
+    top, right, bottom, left = found[0].location
+    assert 0 <= top < bottom <= 112
+    assert 0 <= left < right <= 112
+    # The synthetic box spans 16 model pixels (2 * stride 8) and is clipped
+    # at the 112 px image border after mapping back from the 320 px input.
+    assert bottom - top == pytest.approx(112 / 320 * 16, abs=1.5)
+
+
+def test_scrfd_model_auto_discovery_from_insightface_home(monkeypatch, tmp_path):
+    model_dir = tmp_path / "models" / "buffalo_l"
+    model_dir.mkdir(parents=True)
+    model = model_dir / "det_10g.onnx"
+    model.write_bytes(b"not-a-real-model")
+    monkeypatch.delenv("FACE_SCRFD_MODEL_PATH", raising=False)
+    monkeypatch.setenv("INSIGHTFACE_HOME", str(tmp_path))
+    from face_core.scrfd_detector import discover_scrfd_model_path
+
+    assert discover_scrfd_model_path() == model
+    detector = SCRFDDetector()
+    assert detector.model_path == model
+
+
+def test_scrfd_static_input_size_ignores_override():
+    class FakeInput:
+        name = "input.1"
+        shape = [1, 3, 64, 64]
+
+    class FakeSession:
+        seen = None
+
+        def get_inputs(self):
+            return [FakeInput()]
+
+        def run(self, _outputs, feed):
+            FakeSession.seen = next(iter(feed.values())).shape
+            return _outputs_for_stride(64)
+
+    detector = SCRFDDetector(session=FakeSession(), input_size=64)
+    detector.detect(np.zeros((64, 64, 3), dtype=np.uint8), input_size=320)
+    assert FakeSession.seen == (1, 3, 64, 64)

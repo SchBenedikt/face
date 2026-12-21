@@ -13,7 +13,7 @@ the `.env`** – it is excluded via `.gitignore`.
 | `FACE_DATA_DIR` | `./data` | Location of the index (ChromaDB), images, backups and `settings.json`. Relative paths resolve from the project folder. In Docker fixed to `/app/data` (volume). |
 | `FACE_PYTHON` | – | (Setup scripts only) path/command of a specific Python 3.11/3.12, e.g. `FACE_PYTHON=/usr/bin/python3.12 ./scripts/setup.sh`. |
 | `FACE_FORCE_CPU` | off | `1` forces CPU mode (`CUDA_VISIBLE_DEVICES=-1`). Without it, a compatible GPU backend uses the graphics card. CPU thread limits are separate: `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `NUMEXPR_NUM_THREADS`, `OPENBLAS_NUM_THREADS` (default `1` each, see `face_core/setup_env.py`). |
-| `FACE_GROUPING_THRESHOLD` | `0.35` | Starting threshold for **suggestions** for identity grouping (Buffalo_L). Suggestions are always reviewed by you and never adopted automatically. |
+| `FACE_GROUPING_THRESHOLD` | `0.45` | Starting threshold for **suggestions** for identity grouping (Buffalo_L). Suggestions are always reviewed by you and never adopted automatically. |
 | `FACE_GROUPING_MARGIN` | `0.04` | Additional safety margin for grouping suggestions. |
 | `FACE_AUTO_ASSIGN_THRESHOLD` | `0.68` | Conservative threshold of the legacy API; the UI always requires review. |
 | `FACE_AUTH_REQUIRED` | off | `1` enables the login requirement for shared deployments (see below). |

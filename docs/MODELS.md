@@ -6,7 +6,7 @@ preprocessing, calibrated starting thresholds and licensing notes.
 
 | Model id | DeepFace name | Dimensions | Input | Normalization | Search threshold | Grouping threshold | UI selector |
 | --- | --- | ---: | --- | --- | ---: | ---: | --- |
-| `buffalo_l` | `Buffalo_L` | 512 | 112 x 112 | `base` | 0.40 | 0.35 | yes (default) |
+| `buffalo_l` | `Buffalo_L` | 512 | 112 x 112 | `base` | 0.40 | 0.43 | yes (default; 0.45 active with Maximum Accuracy) |
 | `arcface` | `ArcFace` | 512 | 112 x 112 | `base` | 0.40 | 0.55 | yes |
 | `facenet512` | `Facenet512` | 512 | 160 x 160 | `base` | 0.60 | 0.60 | no (engine/API only) |
 | `sface` | `SFace` | 128 | 112 x 112 | `base` | 0.60 | 0.60 | no (engine/API only) |

@@ -357,8 +357,110 @@ def test_grouping_stages_skip_invalid_vectors_and_mixed_dimensions():
     assert diagnostics["skipped_invalid"] == 2
     assert diagnostics["skipped_dimension"] == 1
     assert [sorted(group["face_ids"]) for group in staged["groups"]] == [["a", "a2"]]
-    assert "C2_cohesion_split" in staged["stages"]
-    assert "D2_post_refine_split" in staged["stages"]
+    assert "B_neighbor_graph" in staged["stages"]
+    assert "C_graph_components" in staged["stages"]
+    assert staged["diagnostics"]["algorithm"] == "mutual_knn_graph"
+    assert staged["diagnostics"]["k_neighbors"] >= 1
+
+
+def test_mutual_knn_does_not_chain_two_identities_through_bridge_face():
+    from face_core.face_grouping import group_embeddings
+
+    basis = _basis(size=32, count=10)
+    a, b = basis[0], basis[1]
+    a_faces = [
+        (f"A{index}", _variation(a, cosine, basis[2 + index]))
+        for index, cosine in enumerate((0.90, 0.86, 0.82, 0.80))
+    ]
+    b_faces = [
+        (f"B{index}", _variation(b, cosine, basis[6 + index]))
+        for index, cosine in enumerate((0.90, 0.86, 0.82, 0.80))
+    ]
+    # A single low-quality face sits halfway between one A and one B face,
+    # above the grouping threshold to both. Greedy single-linkage or centroid
+    # chaining used to merge the two identities through such a bridge.
+    bridge = (a + b) / np.linalg.norm(a + b)
+    faces = a_faces + b_faces + [("X", bridge.astype(np.float32))]
+    ids = [face_id for face_id, _ in faces]
+    vectors = [vector for _, vector in faces]
+
+    groups = group_embeddings(ids, vectors, threshold=0.55, k_neighbors=4)
+    assignment = {
+        face_id: index
+        for index, group in enumerate(groups)
+        for face_id in group["face_ids"]
+    }
+    assert assignment["A0"] == assignment["A3"]
+    assert assignment["B0"] == assignment["B3"]
+    assert assignment["A0"] != assignment["B0"]
+
+
+def test_mutual_knn_keeps_valid_pairs_at_threshold():
+    from face_core.face_grouping import group_embeddings
+
+    basis = _basis(size=16, count=4)
+    a0 = basis[0]
+    a1 = _variation(a0, 0.70, basis[1])
+    c0 = basis[2]
+    groups = group_embeddings(["A0", "A1", "C0"], [a0, a1, c0], threshold=0.60)
+    sets = [set(group["face_ids"]) for group in groups]
+    assert {"A0", "A1"} in sets
+    assert {"C0"} in sets
+
+
+def test_incremental_assignment_needs_multiple_member_votes_and_preserves_clusters():
+    from face_core.face_grouping import assign_new_faces_incremental
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    b = basis[1]
+    existing = {
+        42: {
+            "centroid": a,
+            "members": [
+                _variation(a, 0.95, basis[2]),
+                _variation(a, 0.82, basis[3]),
+            ],
+        }
+    }
+    clear_a = _variation(a, 0.80, basis[4])
+    weak_a = _variation(a, 0.50, basis[5])
+    clear_b = _variation(b, 0.88, basis[6])
+    result = assign_new_faces_incremental(
+        existing,
+        ["new_clear", "new_weak", "new_b"],
+        [clear_a, weak_a, clear_b],
+        threshold=0.60,
+        margin=0.05,
+        min_votes=2,
+    )
+    # A clear match joins the existing cluster ID 42 (no cluster is recreated).
+    assert result["existing_assignments"].get("new_clear") == 42
+    # One weak match is not enough to attach to a two-member cluster.
+    assert "new_weak" not in result["existing_assignments"]
+    assert "new_b" not in result["existing_assignments"]
+    assert all(set(group["face_ids"]) != {"new_clear"} for group in result["new_groups"])
+
+
+def test_incremental_assignment_groups_new_with_existing_ungrouped_faces():
+    from face_core.face_grouping import assign_new_faces_incremental
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    old = _variation(a, 0.90, basis[2])
+    new = _variation(a, 0.84, basis[3])
+    unrelated = basis[1]
+    result = assign_new_faces_incremental(
+        {},
+        ["new_a", "new_other"],
+        [new, unrelated],
+        ungrouped_face_ids=["old_a"],
+        ungrouped_embeddings=[old],
+        threshold=0.55,
+    )
+    grouped = [set(group["face_ids"]) for group in result["new_groups"]]
+    assert {"new_a", "old_a"} in grouped
+    assert result["unmatched_new"] == ["new_other"]
 
 
 def test_cohesion_split_separates_lookalike_identities_and_respects_must_link():
@@ -419,3 +521,30 @@ def test_refine_tolerance_recovers_small_valid_fragments():
         for face_id, _ in next(group for group in with_tolerance if len(group) > 1)
     }
     assert "near_a" in absorbed
+
+
+def test_incremental_assignment_accepts_numpy_member_arrays():
+    from face_core.face_grouping import assign_new_faces_incremental
+
+    basis = _basis(size=32, count=6)
+    a = basis[0]
+    existing = {
+        42: {
+            "members": np.stack(
+                [
+                    _variation(a, 0.95, basis[2]),
+                    _variation(a, 0.84, basis[3]),
+                ]
+            ),
+            "centroid": a,
+        }
+    }
+    result = assign_new_faces_incremental(
+        existing,
+        ["new_face"],
+        [_variation(a, 0.90, basis[4])],
+        threshold=0.60,
+        margin=0.05,
+        min_votes=2,
+    )
+    assert result["existing_assignments"].get("new_face") == 42
