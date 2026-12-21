@@ -7,17 +7,20 @@ model. This module keeps clustering deterministic and exposes proposals for
 review before names are assigned.
 
 Algorithm (mutual k-nearest-neighbour graph, inspired by Immich's use of a
-cosine distance limit instead of single-linkage centroid chaining):
+cosine distance limit and DBSCAN-style core points instead of single-linkage
+centroid chaining):
 
 1. **Two-tier mutual kNN graph.** Every face is compared with all other faces
    in bounded row blocks (exact cosine top-k, no N x N matrix retained). An
    edge exists only when both faces rank each other among their top
-   ``k_neighbors`` and their cosine similarity reaches ``threshold``. Strong
-   mutual edges (>= ``threshold + margin``) form dense identity cores. Weak
-   mutual edges only attach a singleton to exactly one core, or pair two
-   singletons pointing exclusively at each other; they never merge two
-   multi-face cores. A single borderline face therefore cannot chain unrelated
-   identities, even in small libraries.
+   ``k_neighbors`` and their cosine similarity reaches the weak threshold
+   (``threshold - weak_margin`` by default). Strong mutual edges (>= the core
+   threshold ``threshold``) form dense identity cores. Weak mutual edges only
+   attach a singleton to exactly one core, or pair two singletons pointing
+   exclusively at each other; they never merge two multi-face cores. Like
+   Immich's ``minFaces`` core-point rule, only cores with at least
+   ``core_min_size`` faces absorb weak attachments. A single borderline face
+   therefore cannot chain unrelated identities, even in small libraries.
 2. **Connected components.** Components formed by strong edges plus validated
    weak attachments become identity clusters. A final articulation check
    detaches single faces that bridge two otherwise unrelated components (the
@@ -48,10 +51,15 @@ from typing import Any, Dict, List, Mapping, Sequence, Tuple
 import numpy as np
 
 from face_core.similarity import normalise_embedding
-from face_core.config import FACE_GROUPING_MARGIN, FACE_GROUPING_THRESHOLD
+from face_core.config import (
+    FACE_GROUPING_MARGIN,
+    FACE_GROUPING_THRESHOLD,
+    FACE_GROUPING_WEAK_MARGIN,
+)
 
 DEFAULT_GROUPING_THRESHOLD = FACE_GROUPING_THRESHOLD
 DEFAULT_GROUPING_MARGIN = FACE_GROUPING_MARGIN
+DEFAULT_WEAK_MARGIN = FACE_GROUPING_WEAK_MARGIN
 # Mutual kNN graph parameters. Top-20 neighbours give identity clusters enough
 # connectivity while bounding the degree of every face.
 DEFAULT_NEIGHBOR_COUNT = 20
@@ -735,20 +743,29 @@ def _mutual_graph_components(
     k_neighbors: int,
     threshold: float,
     forbidden_by_index: Dict[int, set[int]] | None = None,
-    strong_margin: float = DEFAULT_GROUPING_MARGIN,
+    strong_margin: float | None = None,
+    core_min_size: int = 2,
+    weak_threshold: float | None = None,
 ) -> Tuple[List[List[int]], Dict[str, Any]]:
     """Build a two-tier mutual top-k graph and return connected components.
 
-    Strong mutual edges (similarity >= threshold + ``strong_margin``) form
-    dense identity cores. Weak mutual edges (threshold <= similarity < strong
-    threshold) may attach a singleton to exactly one core, or pair two
-    singletons that point exclusively at each other. A weak edge never merges
-    two multi-face components, so one borderline face cannot bridge unrelated
-    identities. This keeps small clusters safe while preserving the recall of
-    low-similarity members inside larger identities.
+    Mutual edges at or above ``threshold`` are strong identity edges that form
+    dense cores. Weaker mutual edges down to ``weak_threshold`` (default
+    ``threshold - DEFAULT_WEAK_MARGIN``) may attach a singleton to exactly one
+    core, or pair two singletons that point exclusively at each other. A weak
+    edge never merges two multi-face components, so one borderline face cannot
+    bridge unrelated identities. Like Immich's DBSCAN core-point rule, only
+    cores with at least ``core_min_size`` faces (including the face itself)
+    absorb weak attachments; valid exclusive 2-photo pairs are still kept.
+    ``strong_margin`` is accepted for backwards compatibility and ignored.
     """
     started = time.perf_counter()
     count = int(vectors.shape[0])
+    strong_threshold = min(0.999, float(threshold))
+    if weak_threshold is None:
+        weak_floor = max(0.0, strong_threshold - DEFAULT_WEAK_MARGIN)
+    else:
+        weak_floor = max(0.0, min(strong_threshold, float(weak_threshold)))
     if count == 0:
         return [], {
             "neighbors": 0,
@@ -757,16 +774,17 @@ def _mutual_graph_components(
             "strong_edges": 0,
             "weak_edges": 0,
             "weak_attachments": 0,
+            "strong_threshold": round(strong_threshold, 6),
+            "weak_threshold": round(weak_floor, 6),
             "seconds": 0.0,
         }
     indices, similarities = _top_k_neighbors(vectors, k_neighbors)
     k_eff = int(indices.shape[1])
-    valid = similarities >= float(threshold)
+    valid = similarities >= weak_floor
     neighbor_sets = [
         set(indices[row][valid[row]].tolist()) for row in range(count)
     ]
     candidates = int(valid.sum())
-    strong_threshold = min(0.999, float(threshold) + max(0.0, float(strong_margin)))
 
     parent = list(range(count))
     sizes = [1] * count
@@ -839,7 +857,10 @@ def _mutual_graph_components(
         if len(targets) != 1:
             continue
         target_root = find(next(iter(targets)))
-        if target_root == find(index) or sizes[target_root] < 2:
+        if (
+            target_root == find(index)
+            or sizes[target_root] < max(2, int(core_min_size))
+        ):
             continue
         if union_safe(index, target_root):
             weak_attachments += 1
@@ -883,6 +904,7 @@ def _mutual_graph_components(
         "weak_edges": len(weak_edges),
         "weak_attachments": weak_attachments,
         "strong_threshold": round(strong_threshold, 6),
+        "weak_threshold": round(weak_floor, 6),
         "bridge_removed": bridges_removed,
         "components": len(groups),
         "seconds": round(time.perf_counter() - started, 6),
@@ -1082,6 +1104,7 @@ def group_embeddings(
     must_link: ConstraintPairs | None = None,
     cannot_link: ConstraintPairs | None = None,
     k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
+    weak_threshold: float | None = None,
 ) -> List[Dict[str, Any]]:
     """Group unit-length embeddings into identity clusters (mutual kNN graph)."""
     return group_embeddings_staged(
@@ -1094,6 +1117,7 @@ def group_embeddings(
         cannot_link=cannot_link,
         include_proposals=False,
         k_neighbors=k_neighbors,
+        weak_threshold=weak_threshold,
     )["groups"]
 
 
@@ -1107,26 +1131,34 @@ def group_embeddings_staged(
     cannot_link: ConstraintPairs | None = None,
     include_proposals: bool = True,
     k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
+    weak_threshold: float | None = None,
 ) -> Dict[str, Any]:
     """Run the grouping pipeline and return groups plus diagnostics.
 
-    Two faces are connected when their cosine similarity reaches ``threshold``
-    and each face ranks the other among its top ``k_neighbors`` neighbours
-    (mutual kNN). Strong mutual edges (similarity >= threshold + ``margin``)
-    form identity cores; weak mutual edges only attach an unambiguous singleton
-    or form an exclusive singleton pair, never merging two multi-face cores.
-    This avoids greedy centroid chaining and single-linkage bridges that
-    produced mixed clusters when low-quality detections connected unrelated
-    identities.
+    Two faces are connected when their cosine similarity reaches the weak
+    threshold and each face ranks the other among its top ``k_neighbors``
+    neighbours (mutual kNN). Strong mutual edges (similarity >= ``threshold``)
+    form identity cores; weak mutual edges (>= ``weak_threshold``, default
+    ``threshold - 0.09``) only attach an unambiguous singleton to a core with
+    at least ``core_min_size`` faces or form an exclusive singleton pair,
+    never merging two multi-face cores. This adopts Immich's density core /
+    minFaces idea while avoiding greedy centroid chaining and single-linkage
+    bridges that produced mixed clusters when low-quality detections connected
+    unrelated identities.
 
     ``must_link`` pairs (user-confirmed same person) keep their faces in one
     cluster even below the threshold. ``cannot_link`` pairs (user-confirmed
     different people) are never grouped together, including transitively.
     When both constraints contradict each other, ``cannot_link`` wins.
 
-    ``core_min_size`` is accepted for API compatibility with older callers;
-    the mutual-kNN path does not need a growing minimum cluster size.
-    ``k_neighbors`` bounds the graph degree and is clamped to ``n - 1``.
+    ``core_min_size`` is the minimum strong-core size (including the face
+    itself) that may absorb weak-edge singletons, inspired by Immich's
+    ``minFaces`` core-point rule. Exclusive 2-photo pairs remain valid.
+    ``weak_threshold`` overrides the weak-edge floor explicitly; by default it
+    is ``threshold - DEFAULT_WEAK_MARGIN`` (0.36 for the calibrated 0.45 core
+    threshold). ``margin`` is the centroid ambiguity margin for incremental
+    assignment. ``k_neighbors`` bounds the graph degree and is clamped to
+    ``n - 1``.
 
     Stages:
       A input_validation: normalize valid vectors, skip invalid or
@@ -1231,12 +1263,18 @@ def group_embeddings_staged(
                 forbidden_by_index[index] = blocked_indices
 
     graph_started = time.perf_counter()
+    effective_weak_threshold = (
+        max(0.0, min(float(threshold), float(weak_threshold)))
+        if weak_threshold is not None
+        else max(0.0, float(threshold) - DEFAULT_WEAK_MARGIN)
+    )
     components, graph_info = _mutual_graph_components(
         graph_matrix,
         k_neighbors,
         threshold,
         forbidden_by_index,
-        strong_margin=margin,
+        core_min_size=core_min_size,
+        weak_threshold=effective_weak_threshold,
     )
     graph_elapsed = time.perf_counter() - graph_started
     stages["B_neighbor_graph"] = {
@@ -1249,6 +1287,7 @@ def group_embeddings_staged(
         "bridge_removed": int(graph_info.get("bridge_removed", 0)),
         "threshold": float(threshold),
         "strong_threshold": float(graph_info.get("strong_threshold", threshold)),
+        "weak_threshold": float(graph_info.get("weak_threshold", effective_weak_threshold)),
         "seconds": round(float(graph_info["seconds"]), 6),
     }
     members: List[List[ClusterMember]] = [
@@ -1346,6 +1385,7 @@ def group_embeddings_staged(
             "clusters": len(groups),
             "total_seconds": round(time.perf_counter() - started, 6),
             "threshold": float(threshold),
+            "weak_threshold": float(effective_weak_threshold),
             "margin": float(margin),
             "core_min_size": int(core_min_size),
             "k_neighbors": int(graph_info["neighbors"]),
@@ -1380,6 +1420,9 @@ def assign_new_faces_incremental(
     margin: float = DEFAULT_GROUPING_MARGIN,
     min_votes: int = 2,
     k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
+    core_min_size: int = DEFAULT_CORE_MIN_SIZE,
+    weak_threshold: float | None = None,
+    create_groups: bool = True,
 ) -> Dict[str, Any]:
     """Plan incremental assignments while preserving existing clusters.
 
@@ -1396,18 +1439,25 @@ def assign_new_faces_incremental(
     dragging a new identity into the wrong person.
 
     Remaining new faces are grouped together with candidate existing ungrouped
-    faces using the same mutual-kNN graph as batch grouping, so identities that
-    arrive across upload batches can still form a new cluster. Returned
+    faces using the same two-tier mutual-kNN graph as batch grouping, so
+    identities that arrive across upload batches can still form a new cluster.
+    The graph uses ``threshold`` as core similarity, ``weak_threshold``
+    (default ``threshold - 0.09``) for weak attachments and ``core_min_size``
+    as the minimum strong core size (Immich ``minFaces`` semantics). Returned
     ``new_groups`` may contain existing ungrouped face IDs as well as new ones;
     the caller assigns all returned IDs. Singletons are not returned as groups;
     unmatched new faces are listed in ``unmatched_new``.
+
+    With ``create_groups=False`` the call only attaches faces to existing
+    clusters (used for Immich-style periodic re-matching of ungrouped faces)
+    and skips mutual-kNN grouping of unattached faces.
 
     Results:
       existing_assignments: ``{new_face_id: cluster_key}``
       new_groups: list of group dicts (``face_ids``, ``centroid``,
         ``mean_similarity``, ``min_similarity``)
-      unmatched_new: new face IDs that joined neither an existing cluster nor
-        a new multi-face group
+      unmatched_new: face IDs that joined neither an existing cluster nor a
+        new multi-face group
       diagnostics: counts and timing information
     """
     started = time.perf_counter()
@@ -1476,6 +1526,11 @@ def assign_new_faces_incremental(
         cluster_members[key] = members
 
     existing_assignments: Dict[str, Any] = {}
+    effective_weak_threshold = (
+        max(0.0, min(float(threshold), float(weak_threshold)))
+        if weak_threshold is not None
+        else max(0.0, float(threshold) - DEFAULT_WEAK_MARGIN)
+    )
     diagnostics: Dict[str, Any] = {
         "new_faces": len(new_valid_ids),
         "existing_clusters": len(cluster_keys),
@@ -1484,8 +1539,11 @@ def assign_new_faces_incremental(
         "new_groups": 0,
         "unmatched_new": 0,
         "threshold": float(threshold),
+        "weak_threshold": float(effective_weak_threshold),
         "margin": float(margin),
         "min_votes": int(min_votes),
+        "core_min_size": int(core_min_size),
+        "create_groups": bool(create_groups),
     }
 
     if not new_valid_ids:
@@ -1551,6 +1609,16 @@ def assign_new_faces_incremental(
     remaining_indices = [
         index for index in range(len(new_valid_ids)) if index not in attached_indices
     ]
+    if not create_groups:
+        unmatched_new = [new_valid_ids[index] for index in remaining_indices]
+        diagnostics["unmatched_new"] = len(unmatched_new)
+        diagnostics["seconds"] = round(time.perf_counter() - started, 6)
+        return {
+            "existing_assignments": existing_assignments,
+            "new_groups": [],
+            "unmatched_new": unmatched_new,
+            "diagnostics": diagnostics,
+        }
     ungrouped_valid_ids: List[str] = []
     ungrouped_valid_vectors: List[np.ndarray] = []
     for raw_id, embedding in zip(ungrouped_face_ids, ungrouped_embeddings):
@@ -1586,7 +1654,7 @@ def assign_new_faces_incremental(
                 )
             for row_offset in range(stop - start):
                 for old_index in order[row_offset].tolist():
-                    if float(block[row_offset, old_index]) < float(threshold):
+                    if float(block[row_offset, old_index]) < effective_weak_threshold:
                         break
                     candidate_old_indices.add(old_index)
     diagnostics["ungrouped_candidates"] = len(candidate_old_indices)
@@ -1606,9 +1674,10 @@ def assign_new_faces_incremental(
             local_vectors,
             threshold=threshold,
             margin=margin,
-            core_min_size=2,
+            core_min_size=core_min_size,
             include_proposals=False,
             k_neighbors=k_neighbors,
+            weak_threshold=effective_weak_threshold,
         )
         for group in staged["groups"]:
             if len(group["face_ids"]) < 2:

@@ -48,6 +48,11 @@ SIMILARITY_THRESHOLD = 0.40  # Buffalo_L threshold from the identity-balanced LF
 # with the measured LFW operating point and require user confirmation.
 FACE_GROUPING_THRESHOLD = float(os.environ.get("FACE_GROUPING_THRESHOLD", "0.45"))
 FACE_GROUPING_MARGIN = float(os.environ.get("FACE_GROUPING_MARGIN", "0.04"))
+# Weak mutual edges may sit this far below the core threshold. They only
+# attach an unambiguous singleton to a dense core (or pair two exclusive
+# singletons) and never merge two cores, inspired by Immich's density core
+# rule with minFaces. Calibrated operating point: core 0.45, weak 0.36.
+FACE_GROUPING_WEAK_MARGIN = float(os.environ.get("FACE_GROUPING_WEAK_MARGIN", "0.09"))
 # Legacy auto-assignment API stays conservative; the UI requires review.
 FACE_AUTO_ASSIGN_THRESHOLD = float(os.environ.get("FACE_AUTO_ASSIGN_THRESHOLD", "0.68"))
 FACE_AUTO_ASSIGN_AMBIGUITY_MARGIN = 0.05

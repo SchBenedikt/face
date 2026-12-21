@@ -548,3 +548,70 @@ def test_incremental_assignment_accepts_numpy_member_arrays():
         min_votes=2,
     )
     assert result["existing_assignments"].get("new_face") == 42
+
+def test_core_min_size_controls_weak_attachments():
+    from face_core.face_grouping import group_embeddings
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    weak = _variation(a, 0.57, basis[4])
+    three_core = [
+        ("A0", _variation(a, 0.98, basis[1])),
+        ("A1", _variation(a, 0.96, basis[2])),
+        ("A2", _variation(a, 0.94, basis[3])),
+    ]
+    groups = group_embeddings(
+        [face_id for face_id, _ in three_core] + ["weak"],
+        [vector for _, vector in three_core] + [weak],
+        threshold=0.60,
+        weak_threshold=0.55,
+        core_min_size=3,
+        k_neighbors=5,
+    )
+    sets = [set(group["face_ids"]) for group in groups]
+    assert {"A0", "A1", "A2", "weak"} in sets
+
+    two_core = three_core[:2]
+    for core_min_size, expect_attached in ((3, False), (2, True)):
+        groups = group_embeddings(
+            [face_id for face_id, _ in two_core] + ["weak"],
+            [vector for _, vector in two_core] + [weak],
+            threshold=0.60,
+            weak_threshold=0.55,
+            core_min_size=core_min_size,
+            k_neighbors=5,
+        )
+        sets = [set(group["face_ids"]) for group in groups]
+        attached = {"A0", "A1", "weak"} in sets
+        assert attached is expect_attached
+        assert ({"weak"} in sets) is not expect_attached
+
+
+def test_incremental_attach_only_rematching_skips_new_groups():
+    from face_core.face_grouping import assign_new_faces_incremental
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    existing = {
+        7: {
+            "members": [
+                _variation(a, 0.95, basis[2]),
+                _variation(a, 0.85, basis[3]),
+            ],
+            "centroid": a,
+        }
+    }
+    result = assign_new_faces_incremental(
+        existing,
+        ["ungrouped_match", "ungrouped_other"],
+        [_variation(a, 0.80, basis[4]), basis[1]],
+        threshold=0.45,
+        margin=0.05,
+        min_votes=2,
+        create_groups=False,
+    )
+    assert result["existing_assignments"] == {"ungrouped_match": 7}
+    assert result["new_groups"] == []
+    assert result["unmatched_new"] == ["ungrouped_other"]
+    assert result["diagnostics"]["create_groups"] is False
+

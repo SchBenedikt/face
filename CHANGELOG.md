@@ -4,6 +4,40 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] – 2026-12-21
+
+### Changed
+
+- **Immich-inspired core-point / minFaces grouping:** the mutual-kNN grouper
+  now treats `threshold` (0.45 for the calibrated Buffalo_L operating point)
+  as the strong/core similarity, adds a weak-edge floor `weak_threshold`
+  (`threshold - 0.09`, so 0.36 by default; `FACE_GROUPING_WEAK_MARGIN`
+  configurable) for singleton-to-core attachments and exclusive 2-photo pairs,
+  and uses `core_min_size` (default 3) as a real Immich-style `minFaces`
+  requirement: only strong cores with at least this many faces absorb weak
+  attachments. Exclusive 2-photo pairs remain valid; weak edges still never
+  merge two multi-face cores. `margin` remains the centroid ambiguity margin
+  for incremental matching. On the 3,109-image Nextcloud benchmark (original +
+  extension) the original set stays at 475/475 intact identities, pairwise
+  precision/recall/F1 1.000 and 0 mixed clusters; the extension set improves
+  from pairwise F1 0.955 to **0.981** (recall 0.918 → **0.967**, precision
+  0.9948), fully intact identities 662 → **683** of 712, splits 1 → **0**,
+  all-noise identities 22 → **11**, mixed clusters unchanged (4, 22 faces).
+- **Incremental grouping API:** `assign_new_faces_incremental` accepts
+  `weak_threshold`, `core_min_size` and `create_groups=False`. The opt-in
+  attach-only mode re-matches ungrouped faces against existing clusters with
+  the same multi-vote + margin rule and skips new-group creation, enabling an
+  Immich-style periodic unassigned-face pass while preserving cluster IDs and
+  titles. Existing-cluster votes remain at `threshold` + `margin`.
+- **SCRFD model status / docs:** package version 1.7.0; default grouping
+  parameters are `threshold=0.45`, `margin=0.04` (active profile 0.05),
+  `weak_threshold=0.36`, `core_min_size=3`, `k_neighbors=20`.
+
+### Tests
+
+- Add regression tests for the `core_min_size` weak-attachment gate (3-face
+  core vs 2-face pair) and attach-only incremental re-matching.
+
 ## [1.6.0] – 2026-12-21
 
 ### Added
