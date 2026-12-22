@@ -32,11 +32,17 @@ device, no cloud, no account.**
 > retrieval 99.7% (1 error in 299 images); incremental identity assignment F1
 > 0.995 versus 0.965 for the centroid baseline with 1 vs 31 wrong assignments;
 > demo cluster optimization F1 0.573 -> 1.000 with 0 false merges, a protected
-> manual identity and full rollback. The generated [benchmark report](docs/benchmarks/README.md)
-> and [HTML dashboard](docs/benchmarks/dashboard.html) add charts, the pipeline
+> manual identity and full rollback. On the reproducible 3,109-image Nextcloud
+> 2026 grouping cache (1.8.0), extension fully intact identities rise 683 ->
+> 684 of 712 (pairwise F1 0.9808 -> 0.9813, splits 0, mixed clusters 4) while
+> the original benchmark stays 475/475 intact with 1.000 precision/recall/F1;
+> synthetic 100k CASIA-WebFace grouping is 3.8x faster with IVF (32.6 s vs
+> 123.4 s) at nearly identical precision/recall. The generated
+> [benchmark report](docs/benchmarks/README.md) and
+> [HTML dashboard](docs/benchmarks/dashboard.html) add charts, the pipeline
 > diagram, small-identity breakdowns and ANN recall measurements; these are
-> synthetic diagnostics, not real-photo accuracy claims. See the evaluation
-> dashboard for baselines, runtimes, memory and limits.
+> diagnostics, not real-photo accuracy claims. The full 1.8.0 audit is in
+> [the technical report](docs/reports/FACE_1.8.0_TECHNICAL_REPORT.md).
 
 ![Face library with seeded demo portraits](docs/screenshots/demo-face-library.png)
 
@@ -108,15 +114,20 @@ above were taken in this demo mode.
   limit per hostname)
 - **Manage people** – assign names, and turn similar unnamed faces into
   reviewed group suggestions using a two-tier mutual-kNN grouping algorithm
-  (strong identity cores, unambiguous weak attachments, articulation-point
-  bridge removal) that stays fast and memory-bounded on large collections.
-  Review groups are paginated so thousands of groups load quickly. Never
-  auto-assigned without review; an opt-in incremental mode can assign new
-  faces to existing named people using vector-search candidates, adaptive
-  thresholds and permanent user corrections (off by default). An opt-in
-  background cluster optimizer finds duplicate groups with indexed searches,
-  suggests splits/outliers, protects manual identities and checkpoints
-  reversible merges
+  (strong identity cores, unambiguous weak attachments, bounded core
+  attachment for isolated singleton faces, articulation-point bridge removal)
+  that stays fast and memory-bounded on large collections. Grouping switches
+  from exact blocked cosine search to a deterministic IVF-Flat index from
+  50,000 valid faces (`neighbor_backend="auto"`), with measured 100k-face
+  scaling and quality diagnostics. Review groups are paginated so thousands
+  of groups load quickly. Never auto-assigned without review; an opt-in
+  incremental mode can assign new faces to existing named people using
+  vector-search candidates, adaptive thresholds, confidence tiers (ranking
+  diagnostics, not probabilities), trust-bounded prototype updates and
+  permanent user corrections (off by default). An opt-in background cluster
+  optimizer finds duplicate groups with indexed searches, suggests
+  splits/outliers, protects manual identities and checkpoints reversible
+  merges
 - **Library & organization** – search, filter, CSV/ZIP export and restore,
   duplicate detection with preview list and recovery archive
 - **Backups & migration** – versioned portable ZIPs (images and embeddings
@@ -208,6 +219,11 @@ curl http://127.0.0.1:8000/health
 curl -F file=@portrait.jpg -F limit=5 http://127.0.0.1:8000/search/image
 curl -X POST http://127.0.0.1:8000/index/image -F file=@photo.jpg
 curl "http://127.0.0.1:8000/faces/groups?min_size=2&core_min_size=3"
+curl -X POST http://127.0.0.1:8000/faces/assign \
+  -H 'Content-Type: application/json' -d '{"apply": false}'
+curl -X POST http://127.0.0.1:8000/cluster/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"embeddings": [[0.9, 0.1], [0.88, 0.12], [0.1, 0.9]], "threshold": 0.35}'
 curl "http://127.0.0.1:8000/search/name?q=Alex"
 ```
 

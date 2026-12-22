@@ -180,3 +180,25 @@ def test_match_person_ignores_bad_dimensions_and_non_finite_queries():
     assert np.all(np.isfinite(scores))
     assert scores[0, 0] == pytest.approx(1.0, abs=1e-6)
     assert scores[1, 0] == 0.0
+
+
+def test_select_prototypes_honours_trusted_initial_indices():
+    basis = _basis()
+    embeddings = [basis[0], _variation(basis[0], 0.99, basis[2]), basis[1]]
+    face_ids = ["trusted1", "trusted2", "outlier"]
+    qualities = [0.7, 0.69, 0.99]
+    # Without seeds the diverse high-quality outlier wins the second slot.
+    plain = select_prototypes(face_ids, embeddings, qualities, max_prototypes=2)
+    assert plain == [2, 0]
+    seeded = select_prototypes(
+        face_ids, embeddings, qualities,
+        max_prototypes=2, initial_indices=[0],
+    )
+    assert seeded[0] == 0
+    assert len(seeded) == 2
+    assert set(seeded) <= {0, 1, 2}
+    full = select_prototypes(
+        face_ids, embeddings, qualities,
+        max_prototypes=2, initial_indices=[0, 1],
+    )
+    assert full == [0, 1]

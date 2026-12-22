@@ -4,6 +4,104 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] – 2026-12-22
+
+### Added
+
+- **Bounded core-attachment refinement (grouping stage D, default on):**
+  `group_embeddings_staged(..., refine=True)` now lets unambiguous singleton
+  faces attach to a larger strong core cluster down to
+  `threshold - attach_tolerance` (default **0.015**), still applying the
+  ambiguity margin. A core centroid must beat the singleton's strongest
+  single-face neighbour by the ambiguity margin, so a lookalike singleton is
+  not absorbed by a wrong core. Multi-face clusters are never split, and
+  must-link clusters and cannot-link pairs are respected. On the reproducible
+  Nextcloud 2026 grouping cache (3,109 images, original + extension grouped
+  together) the original benchmark stays at **475/475** intact identities,
+  pairwise precision/recall/F1 **1.000**, 0 splits, 0 mixed clusters; the
+  extension benchmark improves from 683 to **684** intact of 712 (pairwise
+  precision 0.994780 -> **0.994786**, recall 0.967147 -> **0.968216**, F1
+  0.980769 -> **0.981321**, splits 0, all-noise 11, mixed clusters 4/22
+  faces); combined 770 -> **771** intact of 799 (F1 0.980578 -> **0.980895**).
+  Opt-in singleton-pair recovery (`pair_recovery_margin`, default `None`/off)
+  is available for review workflows but stays off because it caused one split
+  identity in the extension benchmark (pairwise recall 0.969017 but split 1,
+  clustered recall 0.993428).
+- **Confidence tiers and uncertainty diagnostics for incremental identity
+  assignment:** every decision now carries `confidence_tier` (`high`,
+  `provisional`, `ambiguous`, `unknown`, `unrecognized`, `blocked`) and an
+  `uncertainty` dict (`score_minus_threshold`, `margin_minus_requirement`,
+  `prototype_support`). They are ranking diagnostics, not calibrated
+  probabilities. `assignment_history` records the tier, and
+  `assign_new_faces_incrementally` returns `confidence_tier_counts` and
+  `assigned_tier_counts`.
+- **Trust-aware prototype updates / drift prevention:** unreviewed automatic
+  assignments are bounded evidence. `assignment_trust_weight` gives manual or
+  legacy faces 1.0, high-tier automatic faces 0.5 and provisional faces 0.15.
+  Trusted anchors fill prototype slots first; provisional faces can only add
+  supplemental diversity and cannot pull the centroid towards themselves.
+  `build_prototype_model` is shared by `FaceVectorStore._person_prototypes`
+  and `get_person_profile`. In the deterministic synthetic drift benchmark
+  (24 identities, 5 manual anchors each, 4 sessions, 3 arrival orders;
+  synthetic embeddings only) bounded trust raises precision 0.9686 -> 0.9724
+  and recall 0.5347 -> 0.6111 at the same mean 5 wrong assignments, keeps
+  100% manual prototypes vs 36.8% for legacy, raises mean centroid similarity
+  to the true base 0.9832 -> 0.9838, and removes order sensitivity (range 0
+  vs legacy precision range 0.0118 and 4-6 wrong assignments across orders).
+- **New HTTP endpoint `POST /faces/assign`** for dry-run or applied
+  conservative incremental assignment of unassigned faces, with optional
+  `face_ids`, `limit`, `actor`, `candidate_results` and validated `policy`
+  overrides. Dry run is the default (`apply=false`). `FaceService` exposes
+  the same operation as `assign_unassigned_faces(...)`.
+- **Scalable neighbor search backend (`face_core/neighbor_index.py`):** a
+  dependency-free, deterministic, memory-bounded IVF-Flat index for large
+  grouping runs. `group_embeddings_staged` accepts `neighbor_backend`
+  (`"auto"` default: exact below 50,000 valid faces, IVF at/above it;
+  `"exact"`; `"ivf"`), `ivf_nlist` and `ivf_nprobe`; candidates are
+  exact-reranked, returned similarities are exact cosine dots, and diagnostics
+  record the backend/index parameters. On 100,000 CASIA-WebFace embeddings
+  (512-d) grouping time fell from **123.4 s** (exact) to **32.6 s** (IVF,
+  3.8x) at nearly unchanged quality (precision 0.993534 -> 0.993624, recall
+  0.782271 -> 0.781890 on raw noisy labels; mixed clusters 464 -> 423).
+  Measured 1k-100k results are in `docs/benchmarks/scaling_results.json`;
+  1M faces were **not** measured. `GET /faces/groups` and
+  `FaceService.suggest_face_groups` expose `neighbor_backend`, `ivf_nlist`
+  and `ivf_nprobe` in addition to `weak_threshold` and `k_neighbors`.
+- **Reproducible 1.8.0 benchmark scripts and artifacts:**
+  `scripts/evaluate_nextcloud_grouping_cache.py` (grouping-only re-evaluation
+  with the reference evaluator),
+  `scripts/benchmark_scaling.py` (exact/IVF scaling and pairwise quality),
+  `scripts/benchmark_identity_drift.py` (incremental drift simulation),
+  `scripts/benchmark_refinement_ablation.py` (synthetic stage D ablation), and
+  machine-readable results under `docs/benchmarks/`.
+
+### Changed
+
+- **`FaceService.cluster_embeddings` defaults to the deterministic hybrid
+  engine:** it uses the same two-tier mutual-kNN graph and bounded core
+  refinement as indexed grouping while preserving singleton output
+  (`min_size=1` default), sorted deterministically by size then first input
+  index. `engine="greedy"` keeps the legacy centroid algorithm; `margin`,
+  `core_min_size` and `min_size` are validated. The HTTP
+  `POST /cluster/embeddings` endpoint accepts `engine`, `margin`,
+  `core_min_size` and `min_size` (backward-compatible defaults).
+- **`_refine_small_clusters`** accepts `locked_face_ids`, `max_source_size`
+  and `max_affinity`; its older standalone use remains backward compatible.
+- No embedding model, preprocessing or pipeline version changed, so no
+  re-indexing is required; existing person IDs, names, manual corrections and
+  learned constraints are preserved. No new mandatory dependency was added.
+
+### Tests
+
+- Add regression coverage for singleton attachment with lookalike guard,
+  must-link lock preservation, opt-in pair recovery, IVF determinism and
+  grouping parity, confidence tiers/uncertainty, trust-aware prototypes and
+  the `/faces/assign` HTTP endpoint (dry run, apply, policy/history, input
+  validation).
+- Full 1.8.0 verification, experiment log, technical report and draft release
+  notes: `docs/reports/FACE_1.8.0_TECHNICAL_REPORT.md`,
+  `docs/reports/FACE_1.8.0_EXPERIMENT_LOG.md`, `docs/releases/1.8.0.md`.
+
 ## [1.7.0] – 2026-12-21
 
 ### Changed

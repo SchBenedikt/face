@@ -33,6 +33,8 @@ Endpoints (JSON; OpenAPI docs at ``/docs`` when enabled by FastAPI defaults):
 ``GET  /persons/{id}/faces``       faces of a person
 ``GET  /persons/{id}/candidates``  similar *unassigned* faces (review hints)
 ``GET  /faces/groups``     unnamed-face clusters (suggestions, largest first)
+``POST /faces/assign``     dry-run/apply incremental identity assignment to
+                           named people (decisions carry confidence tiers)
 ``POST /cluster/embeddings`` ``{"embeddings": [[...]], "threshold": 0.35}``
 ``GET  /faces``            list faces (``?limit=&offset=&sort_by=&descending=``)
 ``GET  /faces/{face_id}``  one face (404 if unknown)
@@ -468,9 +470,15 @@ def create_app(
     @app.get("/faces/groups", dependencies=[Depends(require_token)])
     def face_groups(
         threshold: float | None = None,
+        margin: float | None = None,
         min_size: int = 1,
         limit: int | None = None,
         core_min_size: int | None = None,
+        weak_threshold: float | None = None,
+        k_neighbors: int | None = None,
+        neighbor_backend: str | None = None,
+        ivf_nlist: int | None = None,
+        ivf_nprobe: int | None = None,
     ) -> dict[str, Any]:
         try:
             clusters = faces.suggest_face_groups(
@@ -478,10 +486,115 @@ def create_app(
                 min_size=min_size,
                 limit=limit,
                 core_min_size=core_min_size,
+                margin=margin,
+                weak_threshold=weak_threshold,
+                k_neighbors=k_neighbors,
+                neighbor_backend=neighbor_backend,
+                ivf_nlist=ivf_nlist,
+                ivf_nprobe=ivf_nprobe,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
         return {"clusters": [cluster.to_dict() for cluster in clusters]}
+
+    @app.post("/faces/assign", dependencies=[Depends(require_token)])
+    def faces_assign(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        from face_core.incremental_identity import IncrementalPolicy
+
+        body = payload if isinstance(payload, dict) else {}
+        face_ids = body.get("face_ids")
+        if face_ids is not None and (
+            not isinstance(face_ids, list)
+            or not all(isinstance(item, str) and item for item in face_ids)
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "face_ids must be a list of strings"),
+            )
+        raw_limit = body.get("limit")
+        try:
+            limit = int(raw_limit) if raw_limit is not None else None
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be an integer"),
+            ) from exc
+        if limit is not None and limit < 0:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be >= 0"),
+            )
+        raw_candidates = body.get("candidate_results", 80)
+        try:
+            candidate_results = int(raw_candidates)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "candidate_results must be an integer"),
+            ) from exc
+        if candidate_results < 1:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "candidate_results must be >= 1"),
+            )
+        policy = None
+        raw_policy = body.get("policy")
+        if raw_policy is not None:
+            if not isinstance(raw_policy, dict):
+                raise HTTPException(
+                    status_code=422,
+                    detail=error_detail("invalid_request", "policy must be an object"),
+                )
+            allowed = set(IncrementalPolicy.__dataclass_fields__)
+            unknown = sorted(set(raw_policy) - allowed)
+            if unknown:
+                raise HTTPException(
+                    status_code=422,
+                    detail=error_detail(
+                        "invalid_request",
+                        f"unknown policy field(s): {', '.join(unknown)}",
+                    ),
+                )
+            overrides: dict[str, Any] = {}
+            for key, value in raw_policy.items():
+                if key in {"secondary_threshold", "secondary_margin"} and value is None:
+                    overrides[key] = None
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=error_detail("invalid_request", f"policy.{key} must be numeric"),
+                    ) from exc
+                if not 0.0 <= number <= 1.0:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=error_detail("invalid_request", f"policy.{key} must be between 0 and 1"),
+                    )
+                if key in {
+                    "min_prototypes_for_full_support",
+                }:
+                    if not float(number).is_integer():
+                        raise HTTPException(
+                            status_code=422,
+                            detail=error_detail("invalid_request", f"policy.{key} must be an integer"),
+                        )
+                    overrides[key] = int(number)
+                else:
+                    overrides[key] = number
+            policy = IncrementalPolicy(**overrides)
+        try:
+            return faces.assign_unassigned_faces(
+                face_ids=face_ids,
+                apply=bool(body.get("apply", False)),
+                limit=limit,
+                policy=policy,
+                actor=str(body.get("actor") or "incremental"),
+                candidate_results=candidate_results,
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
 
     @app.post("/cluster/embeddings", dependencies=[Depends(require_token)])
     def cluster_embeddings(payload: dict[str, Any]) -> dict[str, Any]:
@@ -495,7 +608,12 @@ def create_app(
             )
         try:
             clusters = faces.cluster_embeddings(
-                embeddings, threshold=float(payload.get("threshold", 0.35))
+                embeddings,
+                threshold=float(payload.get("threshold", 0.35)),
+                engine=str(payload.get("engine", "hybrid")),
+                margin=float(payload.get("margin", 0.05)),
+                core_min_size=int(payload.get("core_min_size", 3)),
+                min_size=int(payload.get("min_size", 1)),
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)

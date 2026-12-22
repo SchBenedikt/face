@@ -17,6 +17,7 @@ opt-in; no new threshold is enabled silently.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
@@ -47,6 +48,10 @@ class IncrementalPolicy:
     secondary_threshold: Optional[float] = None
     secondary_margin: Optional[float] = None
     candidate_lower_offset: float = 0.20
+    # Decision tiers are ranking diagnostics, never calibrated probabilities.
+    high_confidence_score_boost: float = 0.05
+    high_confidence_margin_boost: float = 0.03
+    ambiguous_band: float = 0.10
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -67,6 +72,45 @@ def _clamp(value: Any, default: float = 1.0) -> float:
     if not np.isfinite(number):
         return default
     return max(0.0, min(1.0, number))
+
+
+def assignment_trust_weight(
+    metadata: Optional[Mapping[str, Any]],
+    *,
+    manual_weight: float = 1.0,
+    high_confidence_weight: float = 0.5,
+    provisional_weight: float = 0.15,
+) -> float:
+    """Return how strongly a face may shape identity prototypes.
+
+    Manual assignments and legacy rows without history stay fully trusted.
+    Unreviewed incremental assignments are bounded evidence: high-tier
+    decisions contribute half weight, provisional decisions much less. This
+    prevents a mistaken automatic assignment from immediately steering later
+    matches, without freezing identity profiles or mutating stored labels.
+    """
+    metadata = metadata or {}
+    try:
+        history = json.loads(metadata.get("assignment_history") or "[]")
+    except (TypeError, ValueError):
+        return float(manual_weight)
+    if not isinstance(history, list) or not history:
+        return float(manual_weight)
+    assigned = [
+        event for event in history
+        if isinstance(event, dict) and event.get("action") == "assigned"
+    ]
+    if not assigned:
+        return float(manual_weight)
+    latest = assigned[-1]
+    source = str(latest.get("source") or "")
+    reviewed = latest.get("reviewed", True)
+    if source != "incremental_identity" or reviewed is True:
+        return float(manual_weight)
+    tier = str(latest.get("confidence_tier") or "provisional").lower()
+    if tier == "high":
+        return float(high_confidence_weight)
+    return float(provisional_weight)
 
 
 def quality_penalty(policy: IncrementalPolicy, query_quality: Any) -> float:
@@ -230,6 +274,8 @@ def select_identity(
         "action": "leave_unassigned",
         "person_id": None,
         "reason": "no_candidates",
+        "confidence_tier": "unknown",
+        "uncertainty": None,
         "score": None,
         "top1": None,
         "runner_up_person_id": None,
@@ -244,11 +290,13 @@ def select_identity(
     }
     if not np.any(query):
         base_decision["reason"] = "invalid_embedding"
+        base_decision["confidence_tier"] = "unrecognized"
         return base_decision
 
     quality = _clamp(query_quality, 1.0) if query_quality is not None else 1.0
     if quality < policy.min_quality:
         base_decision["reason"] = "low_quality"
+        base_decision["confidence_tier"] = "unrecognized"
         return base_decision
 
     face_to_person = face_to_person or {}
@@ -275,6 +323,7 @@ def select_identity(
     base_decision["candidates"] = scored[:5]
     if not scored:
         base_decision["reason"] = "all_candidates_blocked" if blocked else "no_candidates"
+        base_decision["confidence_tier"] = "blocked" if blocked else "unknown"
         return base_decision
 
     # User same-links are explicit corrections. They force the linked person
@@ -283,10 +332,12 @@ def select_identity(
         linked = sorted(same_linked)
         if len(linked) > 1 or any(person_id in blocked for person_id in linked):
             base_decision["reason"] = "conflicting_user_links"
+            base_decision["confidence_tier"] = "blocked"
             return base_decision
         forced_person = linked[0]
         if forced_person not in identities:
             base_decision["reason"] = "forced_person_not_candidate"
+            base_decision["confidence_tier"] = "blocked"
             return base_decision
         forced_score = next(
             (item["score"] for item in scored if item["person_id"] == forced_person),
@@ -296,6 +347,7 @@ def select_identity(
             "action": "assign",
             "person_id": forced_person,
             "reason": "user_same_link",
+            "confidence_tier": "high",
             "score": forced_score,
             "top1": next(
                 (item["top1"] for item in scored if item["person_id"] == forced_person),
@@ -322,6 +374,11 @@ def select_identity(
         "effective_margin": effective_margin,
         "prototype_count": int(best["prototype_count"]),
         "quality_penalty": penalty,
+        "uncertainty": {
+            "score_minus_threshold": round(float(best["score"]) - effective_threshold, 6),
+            "margin_minus_requirement": round(best_margin - effective_margin, 6),
+            "prototype_support": int(best["prototype_count"]),
+        },
     })
 
     passes_threshold = (
@@ -329,6 +386,10 @@ def select_identity(
         and best["top1"] >= effective_threshold
     )
     margin_ok = best_margin >= effective_margin
+    strong_match = (
+        best["score"] >= effective_threshold + policy.high_confidence_score_boost
+        and best_margin >= effective_margin + policy.high_confidence_margin_boost
+    )
     difficult = (
         (passes_threshold and not margin_ok)
         or (not passes_threshold and best["score"] >= effective_threshold - policy.secondary_band)
@@ -338,6 +399,7 @@ def select_identity(
             "action": "assign",
             "person_id": best["person_id"],
             "reason": "high_confidence_match",
+            "confidence_tier": "high" if strong_match else "provisional",
         })
         return base_decision
 
@@ -363,10 +425,20 @@ def select_identity(
         )
         base_decision["secondary_used"] = True
         if resolved is not None:
+            resolved_runner_up = float(resolved.get("runner_up_score", -1.0))
+            resolved_margin = (
+                float(resolved["score"]) - resolved_runner_up
+                if resolved_runner_up >= 0.0 else 1.0
+            )
+            resolved_tier = "high" if (
+                float(resolved["score"]) >= effective_threshold + policy.high_confidence_score_boost
+                and resolved_margin >= effective_margin + policy.high_confidence_margin_boost
+            ) else "provisional"
             base_decision.update({
                 "action": "assign",
                 "person_id": resolved["person_id"],
                 "reason": "secondary_model_match",
+                "confidence_tier": resolved_tier,
                 "score": resolved["score"],
                 "runner_up_score": (
                     resolved["runner_up_score"]
@@ -378,9 +450,15 @@ def select_identity(
         base_decision["reason"] = (
             "ambiguous_margin" if passes_threshold else "below_threshold"
         ) + "_secondary_unresolved"
+        base_decision["confidence_tier"] = "ambiguous"
         return base_decision
 
     base_decision["reason"] = "ambiguous_margin" if passes_threshold else "below_threshold"
+    base_decision["confidence_tier"] = (
+        "ambiguous"
+        if passes_threshold or best["score"] >= effective_threshold - policy.ambiguous_band
+        else "unknown"
+    )
     return base_decision
 
 

@@ -29,6 +29,7 @@ from face_core.config import (
 )
 from face_core.face_grouping import (
     DEFAULT_CORE_MIN_SIZE,
+    DEFAULT_NEIGHBOR_COUNT,
     centroid_of,
     group_embeddings,
     group_embeddings_staged,
@@ -38,10 +39,10 @@ from face_core.face_grouping import (
 from face_core.image_provenance import read_image_provenance
 from face_core.identity_matching import (
     DEFAULT_MAX_PROTOTYPES,
+    build_prototype_model,
     match_person,
     match_person_matrix,
     profile_selection_indices,
-    select_prototypes,
 )
 from face_core.face_quality import quality_weight
 from face_core.identity_feedback import (
@@ -56,6 +57,7 @@ from face_core.identity_feedback import (
 from face_core.incremental_identity import (
     DEFAULT_POLICY as DEFAULT_INCREMENTAL_POLICY,
     IncrementalPolicy,
+    assignment_trust_weight,
     select_identity,
 )
 from face_core.cluster_optimizer import (
@@ -1953,6 +1955,7 @@ class FaceVectorStore:
         suggested_similarity: Optional[float] = None,
         actor: str = "local-user",
         reviewed: bool = True,
+        confidence_tier: Optional[str] = None,
     ) -> Optional[str]:
         """
         Assign extended person data to a face
@@ -2084,6 +2087,9 @@ class FaceVectorStore:
                 "to_name": full_name,
                 "to_fields": to_fields,
                 "reviewed": bool(reviewed),
+                "confidence_tier": (
+                    str(confidence_tier)[:32] if confidence_tier is not None else None
+                ),
             })
 
             # A manual reassignment is a permanent correction: remember that
@@ -2617,6 +2623,7 @@ class FaceVectorStore:
             face_ids_by_person: Dict[str, List[str]] = {}
             qualities_by_person: Dict[str, List[float]] = {}
             raw_qualities_by_person: Dict[str, List[Any]] = {}
+            trust_weights_by_person: Dict[str, List[float]] = {}
             metadata_by_person: Dict[str, Dict[str, Any]] = {}
             for face_id, embedding, metadata in zip(
                 rows.get('ids') or [], embeddings, rows.get('metadatas') or []
@@ -2636,12 +2643,16 @@ class FaceVectorStore:
                 raw_qualities_by_person.setdefault(person_id, []).append(
                     0.0 if metadata.get('embedding_trust') == 'low' else metadata.get('quality_score')
                 )
+                trust_weights_by_person.setdefault(person_id, []).append(
+                    assignment_trust_weight(metadata)
+                )
                 metadata_by_person.setdefault(person_id, metadata)
             models: Dict[str, Dict[str, Any]] = {}
             for person_id, person_vectors in vectors.items():
                 face_ids = face_ids_by_person[person_id]
                 qualities = qualities_by_person[person_id]
                 raw_qualities = raw_qualities_by_person[person_id]
+                trust_weights = trust_weights_by_person[person_id]
                 dimension_counts: Dict[int, int] = {}
                 first_seen: Dict[int, int] = {}
                 for index, vector in enumerate(person_vectors):
@@ -2662,22 +2673,25 @@ class FaceVectorStore:
                         face_ids = [face_ids[index] for index in keep]
                         qualities = [qualities[index] for index in keep]
                         raw_qualities = [raw_qualities[index] for index in keep]
+                        trust_weights = [trust_weights[index] for index in keep]
                 eligible = profile_selection_indices(raw_qualities)
                 eligible_face_ids = [face_ids[index] for index in eligible]
                 eligible_vectors = [person_vectors[index] for index in eligible]
                 eligible_qualities = [qualities[index] for index in eligible]
-                selected = select_prototypes(
+                eligible_trust = [trust_weights[index] for index in eligible]
+                # Trusted/manual anchors are chosen first; unreviewed
+                # incremental assignments may only add supplemental diversity
+                # with bounded weight, so a mistaken auto-assignment cannot
+                # immediately replace the person's real reference faces.
+                model = build_prototype_model(
                     eligible_face_ids,
                     eligible_vectors,
                     eligible_qualities,
+                    trust_weights=eligible_trust,
                     max_prototypes=max_prototypes,
                 )
-                prototypes = [eligible_vectors[index] for index in selected]
                 models[person_id] = {
-                    'centroid': centroid_of(eligible_vectors),
-                    'prototypes': prototypes,
-                    'prototype_face_ids': [eligible_face_ids[index] for index in selected],
-                    'prototype_qualities': [eligible_qualities[index] for index in selected],
+                    **model,
                     'face_ids': list(face_ids),
                     'metadata': metadata_by_person.get(person_id, {}),
                 }
@@ -2718,6 +2732,7 @@ class FaceVectorStore:
             vectors: List[np.ndarray] = []
             qualities: List[float] = []
             raw_qualities: List[Any] = []
+            trust_weights: List[float] = []
             for face_id, embedding, metadata in zip(ids, embeddings, metadatas):
                 vector = normalise_embedding(embedding)
                 if not np.any(vector):
@@ -2729,22 +2744,31 @@ class FaceVectorStore:
                 raw_qualities.append(
                     0.0 if metadata.get("embedding_trust") == "low" else metadata.get("quality_score")
                 )
+                trust_weights.append(assignment_trust_weight(metadata))
             eligible = profile_selection_indices(raw_qualities)
             eligible_ids = [face_ids[index] for index in eligible]
             eligible_vectors = [vectors[index] for index in eligible]
             eligible_qualities = [qualities[index] for index in eligible]
             eligible_raw_qualities = [raw_qualities[index] for index in eligible]
-            selected = select_prototypes(
+            eligible_trust = [trust_weights[index] for index in eligible]
+            model = build_prototype_model(
                 eligible_ids,
                 eligible_vectors,
                 eligible_qualities,
+                trust_weights=eligible_trust,
                 max_prototypes=max_prototypes,
             )
+            raw_quality_by_id = dict(zip(eligible_ids, eligible_raw_qualities))
+            prototype_ids = list(model["prototype_face_ids"])
             return {
                 "person_id": str(person_id),
                 "face_count": len(face_ids),
-                "prototype_face_ids": [eligible_ids[index] for index in selected],
-                "prototype_qualities": [eligible_raw_qualities[index] for index in selected],
+                "prototype_face_ids": prototype_ids,
+                "prototype_qualities": [
+                    raw_quality_by_id.get(face_id) for face_id in prototype_ids
+                ],
+                "trusted_face_ids": model.get("trusted_face_ids", []),
+                "provisional_face_ids": model.get("provisional_face_ids", []),
             }
         except Exception as exc:  # noqa: BLE001 - profile display must stay optional
             logger.warning(f"Could not build person profile: {exc}")
@@ -3154,6 +3178,8 @@ class FaceVectorStore:
             "assigned": 0,
             "unassigned": 0,
             "reason_counts": {},
+            "confidence_tier_counts": {},
+            "assigned_tier_counts": {},
             "decisions": [],
             "error": None,
         }
@@ -3202,6 +3228,8 @@ class FaceVectorStore:
 
             decisions: List[Dict[str, Any]] = []
             reason_counts: Dict[str, int] = {}
+            tier_counts: Dict[str, int] = {}
+            assigned_tier_counts: Dict[str, int] = {}
             planned = 0
             assigned = 0
             for face_id in query_ids:
@@ -3287,6 +3315,7 @@ class FaceVectorStore:
                             suggested_similarity=decision.get("score"),
                             actor=actor,
                             reviewed=False,
+                            confidence_tier=decision.get("confidence_tier"),
                         )
                         if assigned_person:
                             assigned += 1
@@ -3309,6 +3338,10 @@ class FaceVectorStore:
                 if decision.get("action") != "assign":
                     reason = str(decision.get("reason") or "unassigned")
                     reason_counts[reason] = reason_counts.get(reason, 0) + 1
+                tier = str(decision.get("confidence_tier") or "unknown")
+                tier_counts[tier] = tier_counts.get(tier, 0) + 1
+                if decision.get("action") == "assign":
+                    assigned_tier_counts[tier] = assigned_tier_counts.get(tier, 0) + 1
                 decisions.append(decision)
 
             result.update({
@@ -3316,6 +3349,8 @@ class FaceVectorStore:
                 "assigned": assigned,
                 "unassigned": sum(reason_counts.values()),
                 "reason_counts": reason_counts,
+                "confidence_tier_counts": tier_counts,
+                "assigned_tier_counts": assigned_tier_counts,
                 "decisions": decisions,
             })
             return result
@@ -3653,6 +3688,11 @@ class FaceVectorStore:
         margin: float | None = None,
         min_size: int = 1,
         core_min_size: int = DEFAULT_CORE_MIN_SIZE,
+        weak_threshold: float | None = None,
+        k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
+        neighbor_backend: str = "auto",
+        ivf_nlist: int | None = None,
+        ivf_nprobe: int | None = None,
     ) -> Dict[str, Any]:
         """Group unnamed faces into reviewed identity suggestions.
 
@@ -3677,6 +3717,9 @@ class FaceVectorStore:
             'singletons': 0,
             'threshold': threshold,
             'margin': margin,
+            'weak_threshold': weak_threshold,
+            'k_neighbors': int(k_neighbors),
+            'neighbor_backend': neighbor_backend,
             'merge_proposals': [],
             'split_proposals': [],
             'grouping_diagnostics': {},
@@ -3735,6 +3778,11 @@ class FaceVectorStore:
                 must_link=same_constraints,
                 cannot_link=different_constraints,
                 include_proposals=False,
+                k_neighbors=max(1, int(k_neighbors)),
+                weak_threshold=weak_threshold,
+                neighbor_backend=neighbor_backend,
+                ivf_nlist=ivf_nlist,
+                ivf_nprobe=ivf_nprobe,
             )
             clusters = grouping_result["groups"]
             clusters = [

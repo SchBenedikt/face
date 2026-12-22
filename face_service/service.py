@@ -55,6 +55,7 @@ from face_core.detection_policy import (
     get_detection_policy,
 )
 from face_core.detection_rescan_job import detection_rescan_jobs
+from face_core.incremental_identity import IncrementalPolicy
 from face_core.model_registry import MODEL_REGISTRY
 from face_core.recognition_policy import normalise_profile
 from face_core.scrfd_detector import get_scrfd_detector
@@ -952,6 +953,12 @@ class FaceService:
         min_size: int = 1,
         limit: int | None = None,
         core_min_size: int | None = None,
+        margin: float | None = None,
+        weak_threshold: float | None = None,
+        k_neighbors: int | None = None,
+        neighbor_backend: str | None = None,
+        ivf_nlist: int | None = None,
+        ivf_nprobe: int | None = None,
     ) -> list[FaceCluster]:
         """Group unnamed faces into reviewed same-person suggestions.
 
@@ -970,6 +977,31 @@ class FaceService:
         group_kwargs = {"threshold": threshold, "min_size": int(min_size)}
         if core_min_size is not None:
             group_kwargs["core_min_size"] = max(1, int(core_min_size))
+        if margin is not None:
+            group_kwargs["margin"] = float(margin)
+        if weak_threshold is not None:
+            group_kwargs["weak_threshold"] = float(weak_threshold)
+        if k_neighbors is not None:
+            if int(k_neighbors) < 1:
+                raise ValueError("k_neighbors must be >= 1")
+            group_kwargs["k_neighbors"] = int(k_neighbors)
+        if neighbor_backend is not None:
+            from face_core.face_grouping import VALID_NEIGHBOR_BACKENDS
+
+            backend = str(neighbor_backend)
+            if backend not in VALID_NEIGHBOR_BACKENDS:
+                raise ValueError(
+                    f"neighbor_backend must be one of {VALID_NEIGHBOR_BACKENDS}"
+                )
+            group_kwargs["neighbor_backend"] = backend
+        if ivf_nlist is not None:
+            if int(ivf_nlist) < 1:
+                raise ValueError("ivf_nlist must be >= 1")
+            group_kwargs["ivf_nlist"] = int(ivf_nlist)
+        if ivf_nprobe is not None:
+            if int(ivf_nprobe) < 1:
+                raise ValueError("ivf_nprobe must be >= 1")
+            group_kwargs["ivf_nprobe"] = int(ivf_nprobe)
         result = self._ensure_store().get_face_groups(**group_kwargs) or {}
         if result.get("error"):
             raise FaceServiceError(str(result["error"]))
@@ -983,6 +1015,44 @@ class FaceService:
 
     # Immich-style naming alias.
     cluster_unnamed_faces = suggest_face_groups
+
+    def assign_unassigned_faces(
+        self,
+        *,
+        face_ids: Sequence[str] | None = None,
+        apply: bool = False,
+        limit: int | None = None,
+        policy: IncrementalPolicy | None = None,
+        actor: str = "incremental",
+        candidate_results: int = 80,
+    ) -> dict[str, Any]:
+        """Plan or apply conservative incremental identity assignments.
+
+        Dry run by default (``apply=False``). The store's vector-search
+        candidates, multi-prototype scoring, adaptive quality/support
+        thresholds, ambiguity margins, user constraints and trust tiers are
+        reused unchanged. Decisions include ``confidence_tier`` ranking
+        diagnostics (``high``, ``provisional``, ``ambiguous``, ``unknown``,
+        ``unrecognized`` or ``blocked``) that are not probabilities.
+        """
+        if limit is not None and int(limit) < 0:
+            raise ValueError("limit must be >= 0")
+        if int(candidate_results) < 1:
+            raise ValueError("candidate_results must be >= 1")
+        store = self._ensure_store()
+        result = store.assign_new_faces_incrementally(
+            list(face_ids) if face_ids is not None else None,
+            policy=policy,
+            apply=bool(apply),
+            limit=int(limit) if limit is not None else None,
+            candidate_results=int(candidate_results),
+            actor=actor,
+        )
+        if not isinstance(result, dict):
+            raise FaceServiceError("incremental assignment returned no result")
+        if not result.get("success"):
+            raise FaceServiceError(str(result.get("error") or "incremental assignment failed"))
+        return result
 
     def search_by_images(
         self,
@@ -1074,16 +1144,24 @@ class FaceService:
 
     @staticmethod
     def cluster_embeddings(
-        embeddings: Sequence[Sequence[float]], *, threshold: float = 0.35
+        embeddings: Sequence[Sequence[float]],
+        *,
+        threshold: float = 0.35,
+        engine: str = "hybrid",
+        margin: float = 0.05,
+        core_min_size: int = 3,
+        min_size: int = 1,
     ) -> list[EmbeddingCluster]:
-        """Stateless greedy centroid clustering of embedding vectors.
+        """Stateless embedding clustering with two selectable strategies.
 
-        Vectors are normalised, then assigned in input order to the first
-        cluster whose centroid has cosine similarity >= ``threshold``
-        (default: the tuned Buffalo_L grouping threshold). Returns clusters
-        sorted by size descending (then first index). Deterministic for a
-        fixed input order. This lets callers cluster faces they obtained
-        elsewhere (e.g. from their own pipeline) without an index.
+        ``engine="hybrid"`` (default) uses the same deterministic two-tier
+        mutual-kNN graph and bounded core refinement as the indexed pipeline.
+        ``engine="greedy"`` keeps the legacy input-order centroid algorithm for
+        clients that depend on it. Input order does not change hybrid results;
+        clusters containing at least ``min_size`` faces are returned (default 1
+        preserves singleton clusters), sorted by size descending then first
+        input index. Named/user constraints are not available here; use the
+        indexed API for those.
         """
         vectors: list[list[float]] = []
         for vector in embeddings:
@@ -1098,6 +1176,36 @@ class FaceService:
             raise ValueError("all embeddings must have the same dimension")
         if not -1.0 <= float(threshold) <= 1.0:
             raise ValueError("threshold must be between -1.0 and 1.0")
+        if engine not in {"hybrid", "greedy"}:
+            raise ValueError("engine must be 'hybrid' or 'greedy'")
+        if int(min_size) < 1:
+            raise ValueError("min_size must be >= 1")
+        if int(core_min_size) < 1:
+            raise ValueError("core_min_size must be >= 1")
+        if not math.isfinite(float(margin)) or not 0.0 <= float(margin) <= 0.5:
+            raise ValueError("margin must be between 0.0 and 0.5")
+
+        if engine == "hybrid":
+            from face_core.face_grouping import group_embeddings_staged
+
+            face_ids = [str(index) for index in range(len(vectors))]
+            grouped = group_embeddings_staged(
+                face_ids,
+                vectors,
+                threshold=float(threshold),
+                margin=float(margin),
+                core_min_size=int(core_min_size),
+                include_proposals=False,
+            )["groups"]
+            result = [
+                EmbeddingCluster.from_indices(
+                    sorted(int(face_id) for face_id in group["face_ids"])
+                )
+                for group in grouped
+                if len(group["face_ids"]) >= int(min_size)
+            ]
+            result.sort(key=lambda c: (-c.size, c.indices[0] if c.indices else 0))
+            return result
 
         def normalised(values: Sequence[float]) -> list[float]:
             norm = math.sqrt(sum(v * v for v in values))
@@ -1119,7 +1227,11 @@ class FaceService:
                     break
             if not placed:
                 clusters.append(([index], list(unit)))
-        result = [EmbeddingCluster.from_indices(indices) for indices, _ in clusters]
+        result = [
+            EmbeddingCluster.from_indices(indices)
+            for indices, _ in clusters
+            if len(indices) >= int(min_size)
+        ]
         result.sort(key=lambda c: (-c.size, c.indices[0]))
         return result
 

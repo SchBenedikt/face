@@ -3,10 +3,17 @@
 This page summarizes the diagnostic measurements recorded in this
 repository. All values are **diagnostics on public test datasets or synthetic
 embeddings** – no guarantee for another photo collection and no proof of
-identity. The generated [benchmark report](benchmarks/README.md) and
-[HTML dashboard](benchmarks/dashboard.html) contain the latest charts, the
-pipeline diagram, small-identity breakdowns and ANN recall measurements;
-[ROADMAP.md](ROADMAP.md) lists what remains open.
+identity. For **1.8.0**, see the dedicated [technical report](reports/FACE_1.8.0_TECHNICAL_REPORT.md)
+and [experiment log](reports/FACE_1.8.0_EXPERIMENT_LOG.md), and the
+machine-readable grouping-cache, 100k-scaling and identity-drift results in
+[`benchmarks/nextcloud_grouping_180.json`](benchmarks/nextcloud_grouping_180.json),
+[`benchmarks/scaling_results.json`](benchmarks/scaling_results.json),
+[`benchmarks/identity_drift_results.json`](benchmarks/identity_drift_results.json)
+and [`benchmarks/synthetic_refinement_ablation.json`](benchmarks/synthetic_refinement_ablation.json).
+The generated [benchmark report](benchmarks/README.md) and
+[HTML dashboard](benchmarks/dashboard.html) contain older pre-1.8 synthetic
+hybrid charts, the pipeline diagram, small-identity breakdowns and ANN recall
+measurements; [ROADMAP.md](ROADMAP.md) lists what remains open.
 
 - **Top-1**: the first result has the correct identity. **Top-5**: the
   correct identity appears among the first five.
@@ -17,12 +24,72 @@ pipeline diagram, small-identity breakdowns and ANN recall measurements;
 - **AUC** summarizes discrimination across all thresholds; **EER** is the
   point where false-accept and false-reject rates are equal.
 
+## Face 1.8.0 measurements
+
+**Nextcloud 2026 grouping cache (3,109 images, 3,101 detections; original
+475 ids + extension 712 ids grouped together, evaluated separately with the
+reference evaluator).** Raw benchmark labels, ungrouped faces counted as
+singletons in pairwise metrics:
+
+| Set | 1.7.0 intact / split / ungrouped / P / R / F1 | 1.8.0 intact / split / ungrouped / P / R / F1 |
+| --- | --- | --- |
+| Original (475 ids) | 475 / 0 / 0 / 1.000 / 1.000 / 1.000 | 475 / 0 / 0 / 1.000 / 1.000 / 1.000 |
+| Extension (712 ids) | 683 / 0 / 44 / 0.994780 / 0.967147 / 0.980769 | **684 / 0 / 43 / 0.994786 / 0.968216 / 0.981321** |
+| Combined (799 ids) | 770 / 0 / 44 / 0.980273 / 0.980883 / 0.980578 | **771 / 0 / 43 / 0.980286 / 0.981505 / 0.980895** |
+
+Mixed clusters stay at 4 (22 faces) in the extension / 6 (55 faces)
+combined; all-noise identities stay 11. Stage D bounded refinement attaches
+one CASIA face in 1.8.0 without splits. Aspirational targets (695/712 intact,
+>=0.98 recall, >=0.987 F1, <=5 ungrouped) are **not met** with raw labels;
+28 CASIA labels with obvious same-person overlap were audited but not
+modified. Optional singleton-pair recovery (off by default) gives 685/772
+intact but one split identity (clustered recall 0.993428).
+
+**Synthetic refinement ablation (seed 7, same graph, stage D off in 1.7.0 vs
+on in 1.8.0):** across 200x8, 400x8 and 1000x4 at thresholds 0.45/0.50/0.55,
+1.8.0 adds **zero** false-merge clusters and non-decreasing pairwise
+precision; recall/F1 improve at 200x8 0.50/0.55, 400x8 0.45/0.50/0.55 and
+1000x4 0.55, and are unchanged elsewhere. The max-affinity guard rejects a
+lookalike singleton when its strongest neighbour beats the candidate core
+centroid by the ambiguity margin. Pair recovery remains opt-in.
+
+**Incremental identity holdout (667 held-out detections, 15% per multi-face
+cluster of the combined cache):** 652/667 attached (coverage 0.977511), 650
+correct, 2 wrong (precision 0.996933), unchanged from 1.7.0 policy. `POST
+/faces/assign` dry-runs this pass and records confidence tiers in history.
+
+**Identity drift simulation (synthetic; 24 identities, 5 manual anchors, 4
+sessions, 3 arrival orders):** trust-bounded prototypes raise precision
+0.9686 -> 0.9724, recall 0.5347 -> 0.6111 at 5 wrong assignments, keep
+100% manual prototypes vs 36.8% for legacy, raise mean centroid similarity to
+true base 0.9832 -> 0.9838, and make output order-invariant (legacy precision
+ranged 0.9627-0.9745 with 4-6 wrong assignments across orders). Synthetic
+embeddings only.
+
+**Grouping scaling (100,000 CASIA-WebFace embeddings, 512-d, raw noisy
+labels):** exact blocked search 123.437 s, P 0.993534 / R 0.782271 / F1
+0.875335; IVF-Flat 32.623 s (3.8x), P 0.993624 / R 0.781890 / F1 0.875132,
+process high-water RSS 1,291 / 1,422 MB (includes archive load). 1k-100k
+rows are in [`benchmarks/scaling_results.json`](benchmarks/scaling_results.json);
+500k/1M were not measured. `neighbor_backend="auto"` uses exact search below
+50,000 faces and IVF at/above it.
+
+```bash
+.venv/bin/python scripts/evaluate_nextcloud_grouping_cache.py
+.venv/bin/python scripts/benchmark_scaling.py
+.venv/bin/python scripts/benchmark_identity_drift.py
+.venv/bin/python scripts/evaluate_face_search.py --lfw-people --max-images 300 --seed 2026
+```
+
 ## Evaluation at a glance
 
 The tables below are reproducible diagnostic measurements. They show where
 the current pipeline improves on simpler baselines under the same test
 protocol. They do not prove superiority on every real photo collection and
-do not claim a live comparison with Immich.
+do not claim a live comparison with Immich. The synthetic grouping rows below
+are retained from the pre-1.8 hybrid report (regenerate with
+`scripts/benchmark_report.py`); see the 1.8.0 section above for current
+grouping-cache, refinement, drift and 100k scaling results.
 
 ### Headline measured improvements
 
@@ -32,7 +99,7 @@ do not claim a live comparison with Immich.
 | Base verification safety (LFW pairs, threshold 0.40) | - | 87.2% same-person recall; 0 of 43,975 different-person pairs accepted |
 | Incremental identity assignment (synthetic stream) | Legacy centroid F1 0.965, 31 wrong assignments | Adaptive multi-prototype F1 0.995, 1 wrong assignment (96.8% fewer); false accepts 6.7% -> 0.2% |
 | Incremental assignment speed (synthetic stream, vectorised baselines) | Legacy centroid 0.01 s; fixed multi-prototype 0.79 s | Adaptive single-pass 1.76 s; correctness improved (1 vs 31 wrong assignments), not speed. An earlier unvectorised fixed scan took 4.19 s. Timings vary between runs. |
-| Face grouping (synthetic, 1,520 faces) | Legacy centroid F1 0.773; pre-split hybrid F1 0.862; sequential kNN F1 0.573 | Hybrid with cohesion split + tolerant refinement F1 0.956, B-Cubed F1 0.958, 100% pairwise precision, fragmentation 0.386 -> 0.132, 0 false merges |
+| Face grouping (pre-1.8 synthetic hybrid report, 1,520 faces) | Legacy centroid F1 0.773; pre-split hybrid F1 0.862; sequential kNN F1 0.573 | Hybrid with cohesion split + tolerant refinement F1 0.956, B-Cubed F1 0.958, 100% pairwise precision, fragmentation 0.386 -> 0.132, 0 false merges (historical; 1.8.0 default is mutual-kNN + bounded refinement, see above) |
 | Continuous cluster optimization (synthetic, 1,200 faces) | Initial fragmented F1 0.600; earlier pre-split hybrid F1 0.949 with 7 false-merge clusters | Improved full grouping alone F1 1.000, 0 false merges; optimizer F1 0.977, 0 false merges, fragmentation 1.000 -> 0.080 |
 | Indexed candidate search (same 1,200-face benchmark) | 44,850 possible cluster pairs | 174 candidate pairs (99.6% fewer); 0.15 s runtime |
 | End-to-end demo collection (128 faces, real store) | Fragmented F1 0.573, recall 0.402, fragmentation 0.952 | F1 1.000, recall 1.000, fragmentation 0.000, 0 false merges |

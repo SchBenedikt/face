@@ -63,6 +63,11 @@ DEFAULT_WEAK_MARGIN = FACE_GROUPING_WEAK_MARGIN
 # Mutual kNN graph parameters. Top-20 neighbours give identity clusters enough
 # connectivity while bounding the degree of every face.
 DEFAULT_NEIGHBOR_COUNT = 20
+# Neighbour search backends: exact blocked BLAS search for small/medium sets;
+# IVF-Flat for large sets; auto switches to IVF at this many valid faces.
+DEFAULT_NEIGHBOR_BACKEND = "auto"
+VALID_NEIGHBOR_BACKENDS = ("exact", "ivf", "auto")
+AUTO_IVF_MIN_FACES = 50_000
 # Maximum similarity values per neighbour-search block (~32 MiB float32).
 NEIGHBOR_BLOCK_VALUES = 8_000_000
 # Two clusters are merged only when their centroids are clearly closer than the
@@ -80,6 +85,13 @@ MERGE_BLOCK_VALUES = 8_000_000
 # A cluster with this many faces is dense enough ("core") to absorb faces from
 # smaller clusters during density refinement. Set to 1 to disable.
 DEFAULT_CORE_MIN_SIZE = 3
+# A small cluster may join a core slightly below the strong threshold because
+# the averaged core centroid is more reliable than one face; the ambiguity
+# margin still applies. Confident singleton pairs may be recovered just below
+# the weak threshold when they are mutual best matches with a clear margin.
+DEFAULT_ATTACH_TOLERANCE = 0.015
+DEFAULT_PAIR_RECOVERY_DROP = 0.02
+DEFAULT_PAIR_RECOVERY_MARGIN = 0.04
 # Core clusters have reliable centroids, so they may absorb faces from small
 # clusters down to threshold - tolerance. The ambiguity margin still applies.
 REFINE_TOLERANCE = 0.04
@@ -548,6 +560,9 @@ def _refine_small_clusters(
     *,
     tolerance: float = 0.0,
     rounds: int = 1,
+    locked_face_ids: set[str] | None = None,
+    max_source_size: int | None = None,
+    max_affinity: Mapping[str, float] | None = None,
 ) -> List[List[ClusterMember]]:
     """Move faces of small clusters into clearly matching core clusters.
 
@@ -557,11 +572,16 @@ def _refine_small_clusters(
     clusters may absorb down to ``threshold - tolerance`` because their
     averaged centroid is more reliable than a single face; the ambiguity
     margin still applies. Faces marked as different people never move into a
-    conflicting core cluster.
+    conflicting core cluster. Clusters containing a user-confirmed must-link
+    face in ``locked_face_ids`` are never split or moved. When ``max_affinity``
+    is supplied, a core centroid must also beat the face's strongest
+    single-face neighbour by the ambiguity margin; a singleton with a closer
+    lookalike match elsewhere is therefore not absorbed by a wrong core.
     """
     if core_min_size <= 1 or len(members) < 2:
         return members
     attach_threshold = float(threshold) - max(0.0, float(tolerance))
+    locked = locked_face_ids or set()
     current = members
     for _ in range(max(1, int(rounds))):
         core_indices = [
@@ -571,6 +591,7 @@ def _refine_small_clusters(
         small_indices = [
             index for index, cluster in enumerate(current)
             if len(cluster) < core_min_size
+            and (max_source_size is None or len(cluster) <= max_source_size)
         ]
         if not core_indices or not small_indices:
             break
@@ -586,6 +607,8 @@ def _refine_small_clusters(
 
         changed = False
         for small_index in small_indices:
+            if locked and any(face_id in locked for face_id, _ in current[small_index]):
+                continue
             remaining: List[ClusterMember] = []
             for face_id, vector in current[small_index]:
                 similarities = core_centroids @ vector
@@ -630,7 +653,15 @@ def _refine_small_clusters(
                     second_similarity < 0.0
                     or (best_similarity - second_similarity) >= margin
                 )
-                if best_similarity >= attach_threshold and unambiguous:
+                neighbor_similarity = (
+                    max_affinity.get(face_id) if max_affinity is not None else None
+                )
+                support_ok = (
+                    neighbor_similarity is None
+                    or best_similarity
+                    >= float(neighbor_similarity) + max(0.0, float(margin))
+                )
+                if best_similarity >= attach_threshold and unambiguous and support_ok:
                     current[core_indices[best_index]].append((face_id, vector))
                     if core_member_ids is not None:
                         core_member_ids[best_index].add(face_id)
@@ -643,6 +674,146 @@ def _refine_small_clusters(
             break
         current = [cluster for cluster in current if cluster]
     return current
+
+
+def _recover_confident_singletons(
+    members: List[List[ClusterMember]],
+    weak_threshold: float,
+    forbidden: Dict[str, set[str]] | None = None,
+    *,
+    pair_drop: float = DEFAULT_PAIR_RECOVERY_DROP,
+    recovery_margin: float = DEFAULT_PAIR_RECOVERY_MARGIN,
+    locked_face_ids: set[str] | None = None,
+) -> Tuple[List[List[ClusterMember]], int]:
+    """Recover exclusive mutual-best singleton pairs just below the weak floor.
+
+    Lowering the graph threshold globally would merge lookalike identities.
+    Instead this narrow recovery only considers mutual best singletons that
+    both clear ``weak_threshold - pair_drop`` with a clear margin over their
+    next-best singleton. Faces with user constraints are never paired.
+    """
+    if len(members) < 2 or recovery_margin < 0.0:
+        return members, 0
+    locked = locked_face_ids or set()
+    singletons = [
+        index for index, cluster in enumerate(members)
+        if len(cluster) == 1 and cluster[0][0] not in locked
+    ]
+    if len(singletons) < 2:
+        return members, 0
+    pair_threshold = max(0.0, float(weak_threshold) - max(0.0, float(pair_drop)))
+    count = len(singletons)
+    vectors = np.stack([members[index][0][1] for index in singletons]).astype(
+        np.float32, copy=False
+    )
+    similarities = vectors @ vectors.T
+    np.fill_diagonal(similarities, -2.0)
+    best: List[int] = []
+    best_margin: List[float] = []
+    for row in range(count):
+        order = np.argsort(-similarities[row])
+        first = int(order[0])
+        second_similarity = float(similarities[row, int(order[1])]) if count > 2 else -2.0
+        best.append(first)
+        best_margin.append(float(similarities[row, first]) - second_similarity)
+    used: set[int] = set()
+    pairs: List[List[ClusterMember]] = []
+    for position in range(count):
+        if position in used:
+            continue
+        other = best[position]
+        if other == position or other in used or best[other] != position:
+            continue
+        similarity = float(similarities[position, other])
+        if similarity < pair_threshold:
+            continue
+        if best_margin[position] < recovery_margin or best_margin[other] < recovery_margin:
+            continue
+        first_id = members[singletons[position]][0][0]
+        second_id = members[singletons[other]][0][0]
+        if forbidden and (
+            second_id in forbidden.get(first_id, ())
+            or first_id in forbidden.get(second_id, ())
+        ):
+            continue
+        pair = sorted(
+            [(first_id, members[singletons[position]][0][1]),
+             (second_id, members[singletons[other]][0][1])],
+            key=lambda item: item[0],
+        )
+        pairs.append(pair)
+        used.add(position)
+        used.add(other)
+    if not pairs:
+        return members, 0
+    used_member_indices = {singletons[position] for position in used}
+    result = [
+        cluster for index, cluster in enumerate(members)
+        if index not in used_member_indices
+    ]
+    result.extend(pairs)
+    return result, len(pairs)
+
+
+def _refine_staged_clusters(
+    members: List[List[ClusterMember]],
+    *,
+    threshold: float,
+    margin: float,
+    core_min_size: int,
+    weak_threshold: float,
+    forbidden: Dict[str, set[str]] | None = None,
+    must_pairs: set[Tuple[str, str]] | None = None,
+    attach_tolerance: float = DEFAULT_ATTACH_TOLERANCE,
+    pair_drop: float = DEFAULT_PAIR_RECOVERY_DROP,
+    recovery_margin: float | None = None,
+    max_affinity: Mapping[str, float] | None = None,
+) -> Tuple[List[List[ClusterMember]], Dict[str, Any]]:
+    """Apply bounded core attachment and optional singleton-pair recovery.
+
+    Confident singleton pairs just below the weak floor are opt-in: unlike
+    attach-only refinement they can split a noisy identity label into a new
+    2-photo cluster, so they are returned as explicit review evidence unless
+    a caller enables ``recovery_margin``.
+    """
+    locked = {face_id for pair in sorted(must_pairs or ()) for face_id in pair}
+    before_clusters = len(members)
+    refined = _refine_small_clusters(
+        [list(cluster) for cluster in members],
+        core_min_size=core_min_size,
+        threshold=threshold,
+        margin=margin,
+        forbidden=forbidden,
+        tolerance=attach_tolerance,
+        locked_face_ids=locked,
+        # Only one-face clusters may be absorbed; splitting an existing
+        # 2-photo identity to attach one member risks lookalike contamination.
+        max_source_size=1,
+        max_affinity=max_affinity,
+    )
+    recovered_pairs = 0
+    if recovery_margin is not None and recovery_margin >= 0.0:
+        refined, recovered_pairs = _recover_confident_singletons(
+            refined,
+            weak_threshold=weak_threshold,
+            forbidden=forbidden,
+            pair_drop=pair_drop,
+            recovery_margin=recovery_margin,
+            locked_face_ids=locked,
+        )
+    return refined, {
+        "clusters_before": before_clusters,
+        "clusters_after": len(refined),
+        "recovered_singleton_pairs": int(recovered_pairs),
+        "attach_tolerance": float(attach_tolerance),
+        "pair_recovery_enabled": recovery_margin is not None,
+        "pair_recovery_threshold": round(
+            max(0.0, float(weak_threshold) - max(0.0, float(pair_drop))), 6
+        ) if recovery_margin is not None else None,
+        "pair_recovery_margin": (
+            float(recovery_margin) if recovery_margin is not None else None
+        ),
+    }
 
 
 def _apply_must_link(
@@ -746,6 +917,9 @@ def _mutual_graph_components(
     strong_margin: float | None = None,
     core_min_size: int = 2,
     weak_threshold: float | None = None,
+    neighbor_backend: str = DEFAULT_NEIGHBOR_BACKEND,
+    ivf_nlist: int | None = None,
+    ivf_nprobe: int | None = None,
 ) -> Tuple[List[List[int]], Dict[str, Any]]:
     """Build a two-tier mutual top-k graph and return connected components.
 
@@ -761,6 +935,10 @@ def _mutual_graph_components(
     """
     started = time.perf_counter()
     count = int(vectors.shape[0])
+    if neighbor_backend not in VALID_NEIGHBOR_BACKENDS:
+        raise ValueError(
+            f"neighbor_backend must be one of {VALID_NEIGHBOR_BACKENDS}"
+        )
     strong_threshold = min(0.999, float(threshold))
     if weak_threshold is None:
         weak_floor = max(0.0, strong_threshold - DEFAULT_WEAK_MARGIN)
@@ -776,9 +954,27 @@ def _mutual_graph_components(
             "weak_attachments": 0,
             "strong_threshold": round(strong_threshold, 6),
             "weak_threshold": round(weak_floor, 6),
+            "neighbor_backend": neighbor_backend,
             "seconds": 0.0,
         }
-    indices, similarities = _top_k_neighbors(vectors, k_neighbors)
+    use_ivf = neighbor_backend == "ivf" or (
+        neighbor_backend == "auto" and count >= AUTO_IVF_MIN_FACES
+    )
+    index_info: Dict[str, Any] | None = None
+    if use_ivf:
+        from face_core.neighbor_index import build_ivf_index
+
+        index = build_ivf_index(
+            vectors,
+            nlist=ivf_nlist,
+            nprobe=ivf_nprobe,
+        )
+        indices, similarities = index.top_k(k_neighbors)
+        index_info = dict(index.build_info)
+        used_backend = "ivf"
+    else:
+        indices, similarities = _top_k_neighbors(vectors, k_neighbors)
+        used_backend = "exact"
     k_eff = int(indices.shape[1])
     valid = similarities >= weak_floor
     neighbor_sets = [
@@ -907,6 +1103,9 @@ def _mutual_graph_components(
         "weak_threshold": round(weak_floor, 6),
         "bridge_removed": bridges_removed,
         "components": len(groups),
+        "neighbor_backend": used_backend,
+        "index": index_info,
+        "top_similarities": similarities[:, 0].copy() if k_eff else np.zeros(count, dtype=np.float32),
         "seconds": round(time.perf_counter() - started, 6),
     }
 
@@ -1105,6 +1304,9 @@ def group_embeddings(
     cannot_link: ConstraintPairs | None = None,
     k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
     weak_threshold: float | None = None,
+    neighbor_backend: str = DEFAULT_NEIGHBOR_BACKEND,
+    ivf_nlist: int | None = None,
+    ivf_nprobe: int | None = None,
 ) -> List[Dict[str, Any]]:
     """Group unit-length embeddings into identity clusters (mutual kNN graph)."""
     return group_embeddings_staged(
@@ -1118,6 +1320,9 @@ def group_embeddings(
         include_proposals=False,
         k_neighbors=k_neighbors,
         weak_threshold=weak_threshold,
+        neighbor_backend=neighbor_backend,
+        ivf_nlist=ivf_nlist,
+        ivf_nprobe=ivf_nprobe,
     )["groups"]
 
 
@@ -1132,6 +1337,12 @@ def group_embeddings_staged(
     include_proposals: bool = True,
     k_neighbors: int = DEFAULT_NEIGHBOR_COUNT,
     weak_threshold: float | None = None,
+    refine: bool = True,
+    attach_tolerance: float = DEFAULT_ATTACH_TOLERANCE,
+    pair_recovery_margin: float | None = None,
+    neighbor_backend: str = DEFAULT_NEIGHBOR_BACKEND,
+    ivf_nlist: int | None = None,
+    ivf_nprobe: int | None = None,
 ) -> Dict[str, Any]:
     """Run the grouping pipeline and return groups plus diagnostics.
 
@@ -1160,13 +1371,27 @@ def group_embeddings_staged(
     assignment. ``k_neighbors`` bounds the graph degree and is clamped to
     ``n - 1``.
 
+    ``refine`` enables stage D: unambiguous singleton faces may attach to a
+    larger core cluster down to ``threshold - attach_tolerance`` (default
+    0.015; 0.02 also improved the Nextcloud benchmark equally but caused one
+    extra synthetic small-identity false merge) while respecting must-link
+    locks and cannot-link constraints. Already multi-face clusters are never
+    split by this step. ``pair_recovery_margin`` (default
+    ``None``/off) optionally recovers exclusive mutual-best singleton pairs
+    down to ``weak_threshold - DEFAULT_PAIR_RECOVERY_DROP``.
+    ``neighbor_backend`` selects ``"auto"`` (default: exact below
+    ``AUTO_IVF_MIN_FACES`` valid faces and IVF at/above it), ``"exact"``, or
+    ``"ivf"`` for the memory-bounded approximate index.
+
     Stages:
       A input_validation: normalize valid vectors, skip invalid or
         mixed-dimension rows and sort deterministically
-      B neighbor_graph: bounded exact top-k cosine neighbour search and mutual
-        edge construction
+      B neighbor_graph: bounded exact or IVF top-k cosine neighbour search
+        and mutual edge construction
       C graph_components: connected components with cannot-link checks
       E constraint_application: learned must-link/cannot-link constraints
+      D cluster_refinement: must-link-safe bounded core attachment and
+        optional singleton-pair recovery
       F proposal_generation: merge and split review proposals (optional)
 
     Input order is fixed by face ID and results are deterministic. Returned
@@ -1275,6 +1500,9 @@ def group_embeddings_staged(
         forbidden_by_index,
         core_min_size=core_min_size,
         weak_threshold=effective_weak_threshold,
+        neighbor_backend=neighbor_backend,
+        ivf_nlist=ivf_nlist,
+        ivf_nprobe=ivf_nprobe,
     )
     graph_elapsed = time.perf_counter() - graph_started
     stages["B_neighbor_graph"] = {
@@ -1288,6 +1516,8 @@ def group_embeddings_staged(
         "threshold": float(threshold),
         "strong_threshold": float(graph_info.get("strong_threshold", threshold)),
         "weak_threshold": float(graph_info.get("weak_threshold", effective_weak_threshold)),
+        "neighbor_backend": graph_info.get("neighbor_backend", "exact"),
+        "index": graph_info.get("index"),
         "seconds": round(float(graph_info["seconds"]), 6),
     }
     members: List[List[ClusterMember]] = [
@@ -1311,6 +1541,39 @@ def group_embeddings_staged(
         "clusters_after": len(members),
         "seconds": round(time.perf_counter() - constraint_started, 6),
     }
+
+    refinement_started = time.perf_counter()
+    if refine and core_min_size > 1 and len(members) >= 2:
+        top_similarities = graph_info.get("top_similarities")
+        max_affinity: Dict[str, float] | None = None
+        if top_similarities is not None:
+            max_affinity = {
+                face_id: float(top_similarities[index])
+                for index, (face_id, _) in enumerate(items)
+                if index < len(top_similarities)
+            }
+        members, refinement_info = _refine_staged_clusters(
+            members,
+            threshold=threshold,
+            margin=margin,
+            core_min_size=core_min_size,
+            weak_threshold=effective_weak_threshold,
+            forbidden=forbidden,
+            must_pairs=must_pairs,
+            attach_tolerance=attach_tolerance,
+            recovery_margin=pair_recovery_margin,
+            max_affinity=max_affinity,
+        )
+        stages["D_cluster_refinement"] = {
+            **refinement_info,
+            "skipped": False,
+            "seconds": round(time.perf_counter() - refinement_started, 6),
+        }
+    else:
+        stages["D_cluster_refinement"] = {
+            "skipped": True,
+            "seconds": round(time.perf_counter() - refinement_started, 6),
+        }
 
     groups = []
     vector_by_id = {face_id: vector for face_id, vector in items}

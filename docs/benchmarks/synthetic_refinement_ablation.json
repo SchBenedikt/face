@@ -1,0 +1,455 @@
+{
+  "config": {
+    "pair_recovery_margin": 0.04,
+    "refine": "attach-only default tolerance 0.015 with max-affinity margin guard",
+    "seed": 7,
+    "thresholds": [
+      0.45,
+      0.5,
+      0.55
+    ]
+  },
+  "runs": [
+    {
+      "dataset": "200 ids x8",
+      "threshold": 0.45,
+      "v170_refine_off": {
+        "F1": 0.9381,
+        "P": 0.8953,
+        "R": 0.9852,
+        "false_merge_clusters": 10,
+        "fragmented_identity": 5,
+        "fully_grouped": 175,
+        "mixed_identity": 20,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9381,
+        "P": 0.8953,
+        "R": 0.9852,
+        "false_merge_clusters": 10,
+        "fragmented_identity": 5,
+        "fully_grouped": 175,
+        "mixed_identity": 20,
+        "stageD": {
+          "clusters_after": 289,
+          "clusters_before": 289,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9382,
+        "P": 0.8953,
+        "R": 0.9854,
+        "false_merge_clusters": 10,
+        "fragmented_identity": 5,
+        "fully_grouped": 175,
+        "mixed_identity": 20,
+        "stageD": {
+          "clusters_after": 288,
+          "clusters_before": 289,
+          "recovered_singleton_pairs": 1,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "200 ids x8",
+      "threshold": 0.5,
+      "v170_refine_off": {
+        "F1": 0.9705,
+        "P": 0.9664,
+        "R": 0.9746,
+        "false_merge_clusters": 3,
+        "fragmented_identity": 10,
+        "fully_grouped": 184,
+        "mixed_identity": 6,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9719,
+        "P": 0.9665,
+        "R": 0.9773,
+        "false_merge_clusters": 3,
+        "fragmented_identity": 9,
+        "fully_grouped": 185,
+        "mixed_identity": 6,
+        "stageD": {
+          "clusters_after": 307,
+          "clusters_before": 309,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9722,
+        "P": 0.9665,
+        "R": 0.978,
+        "false_merge_clusters": 3,
+        "fragmented_identity": 9,
+        "fully_grouped": 185,
+        "mixed_identity": 6,
+        "stageD": {
+          "clusters_after": 304,
+          "clusters_before": 309,
+          "recovered_singleton_pairs": 3,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "200 ids x8",
+      "threshold": 0.55,
+      "v170_refine_off": {
+        "F1": 0.9582,
+        "P": 1.0,
+        "R": 0.9197,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 35,
+        "fully_grouped": 165,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9626,
+        "P": 1.0,
+        "R": 0.928,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 32,
+        "fully_grouped": 168,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 365,
+          "clusters_before": 371,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9628,
+        "P": 1.0,
+        "R": 0.9282,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 32,
+        "fully_grouped": 168,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 364,
+          "clusters_before": 371,
+          "recovered_singleton_pairs": 1,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "400 ids x8",
+      "threshold": 0.45,
+      "v170_refine_off": {
+        "F1": 0.9265,
+        "P": 0.867,
+        "R": 0.9947,
+        "false_merge_clusters": 29,
+        "fragmented_identity": 5,
+        "fully_grouped": 337,
+        "mixed_identity": 58,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9283,
+        "P": 0.8675,
+        "R": 0.9984,
+        "false_merge_clusters": 29,
+        "fragmented_identity": 3,
+        "fully_grouped": 339,
+        "mixed_identity": 58,
+        "stageD": {
+          "clusters_after": 477,
+          "clusters_before": 483,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9284,
+        "P": 0.8675,
+        "R": 0.9986,
+        "false_merge_clusters": 29,
+        "fragmented_identity": 3,
+        "fully_grouped": 339,
+        "mixed_identity": 58,
+        "stageD": {
+          "clusters_after": 475,
+          "clusters_before": 483,
+          "recovered_singleton_pairs": 2,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "400 ids x8",
+      "threshold": 0.5,
+      "v170_refine_off": {
+        "F1": 0.9741,
+        "P": 0.9729,
+        "R": 0.9752,
+        "false_merge_clusters": 6,
+        "fragmented_identity": 21,
+        "fully_grouped": 367,
+        "mixed_identity": 12,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9823,
+        "P": 0.9734,
+        "R": 0.9914,
+        "false_merge_clusters": 6,
+        "fragmented_identity": 11,
+        "fully_grouped": 377,
+        "mixed_identity": 12,
+        "stageD": {
+          "clusters_after": 524,
+          "clusters_before": 549,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9824,
+        "P": 0.9734,
+        "R": 0.9916,
+        "false_merge_clusters": 6,
+        "fragmented_identity": 11,
+        "fully_grouped": 377,
+        "mixed_identity": 12,
+        "stageD": {
+          "clusters_after": 522,
+          "clusters_before": 549,
+          "recovered_singleton_pairs": 2,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "400 ids x8",
+      "threshold": 0.55,
+      "v170_refine_off": {
+        "F1": 0.9597,
+        "P": 1.0,
+        "R": 0.9225,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 66,
+        "fully_grouped": 334,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.966,
+        "P": 1.0,
+        "R": 0.9342,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 58,
+        "fully_grouped": 342,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 655,
+          "clusters_before": 673,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9663,
+        "P": 1.0,
+        "R": 0.9347,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 58,
+        "fully_grouped": 342,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 650,
+          "clusters_before": 673,
+          "recovered_singleton_pairs": 5,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "1000 ids x4",
+      "threshold": 0.45,
+      "v170_refine_off": {
+        "F1": 0.9429,
+        "P": 0.9482,
+        "R": 0.9376,
+        "false_merge_clusters": 18,
+        "fragmented_identity": 67,
+        "fully_grouped": 897,
+        "mixed_identity": 36,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9429,
+        "P": 0.9482,
+        "R": 0.9376,
+        "false_merge_clusters": 18,
+        "fragmented_identity": 67,
+        "fully_grouped": 897,
+        "mixed_identity": 36,
+        "stageD": {
+          "clusters_after": 1229,
+          "clusters_before": 1229,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9455,
+        "P": 0.9485,
+        "R": 0.9426,
+        "false_merge_clusters": 18,
+        "fragmented_identity": 62,
+        "fully_grouped": 902,
+        "mixed_identity": 36,
+        "stageD": {
+          "clusters_after": 1204,
+          "clusters_before": 1229,
+          "recovered_singleton_pairs": 25,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "1000 ids x4",
+      "threshold": 0.5,
+      "v170_refine_off": {
+        "F1": 0.9087,
+        "P": 0.999,
+        "R": 0.8334,
+        "false_merge_clusters": 1,
+        "fragmented_identity": 186,
+        "fully_grouped": 812,
+        "mixed_identity": 2,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.9087,
+        "P": 0.999,
+        "R": 0.8334,
+        "false_merge_clusters": 1,
+        "fragmented_identity": 186,
+        "fully_grouped": 812,
+        "mixed_identity": 2,
+        "stageD": {
+          "clusters_after": 1485,
+          "clusters_before": 1485,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.9141,
+        "P": 0.9991,
+        "R": 0.8424,
+        "false_merge_clusters": 1,
+        "fragmented_identity": 172,
+        "fully_grouped": 826,
+        "mixed_identity": 2,
+        "stageD": {
+          "clusters_after": 1440,
+          "clusters_before": 1485,
+          "recovered_singleton_pairs": 45,
+          "skipped": false
+        }
+      }
+    },
+    {
+      "dataset": "1000 ids x4",
+      "threshold": 0.55,
+      "v170_refine_off": {
+        "F1": 0.7849,
+        "P": 1.0,
+        "R": 0.646,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 386,
+        "fully_grouped": 614,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": null,
+          "clusters_before": null,
+          "recovered_singleton_pairs": null,
+          "skipped": true
+        }
+      },
+      "v180_default": {
+        "F1": 0.7854,
+        "P": 1.0,
+        "R": 0.6466,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 385,
+        "fully_grouped": 615,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 1909,
+          "clusters_before": 1910,
+          "recovered_singleton_pairs": 0,
+          "skipped": false
+        }
+      },
+      "v180_pair_recovery": {
+        "F1": 0.7923,
+        "P": 1.0,
+        "R": 0.656,
+        "false_merge_clusters": 0,
+        "fragmented_identity": 374,
+        "fully_grouped": 626,
+        "mixed_identity": 0,
+        "stageD": {
+          "clusters_after": 1862,
+          "clusters_before": 1910,
+          "recovered_singleton_pairs": 47,
+          "skipped": false
+        }
+      }
+    }
+  ]
+}

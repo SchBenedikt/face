@@ -138,8 +138,9 @@ only).
 | `GET /persons` / `GET /persons/{person_id}` | – | person directory (404 unknown) |
 | `GET /persons/{person_id}/faces` | – | `{"person": …, "faces": […]}` |
 | `GET /persons/{person_id}/candidates?limit=&min_similarity=` | query | `{"hits": […]}` unassigned similar faces |
-| `GET /faces/groups?threshold=&min_size=&limit=&core_min_size=` | query | `{"clusters": [FaceCluster, …]}` (largest first); `core_min_size` defaults to 3 density refinement |
-| `POST /cluster/embeddings` | JSON `{"embeddings": [[…]], "threshold": 0.35}` | `{"clusters": [{cluster_id, indices, size}]}` |
+| `GET /faces/groups?threshold=&margin=&min_size=&limit=&core_min_size=&weak_threshold=&k_neighbors=&neighbor_backend=&ivf_nlist=&ivf_nprobe=` | query | `{"clusters": [FaceCluster, …]}` (largest first); defaults: `min_size=1`, `core_min_size=3`, `neighbor_backend=auto` (IVF at >=50,000 faces), bounded singleton refinement on. Invalid combinations return 422. |
+| `POST /faces/assign` | JSON `{}` or `{"apply": false, "face_ids": […], "limit": N, "candidate_results": 80, "actor": "…", "policy": {…}}` | dry run by default; returns incremental decision/history/tier reports, identical shape for apply=true after writes |
+| `POST /cluster/embeddings` | JSON `{"embeddings": [[…]], "threshold": 0.35, "engine": "hybrid", "margin": 0.05, "core_min_size": 3, "min_size": 1}` | `{"clusters": [{cluster_id, indices, size}]}`; default deterministic hybrid engine, `engine="greedy"` keeps legacy centroid clustering |
 | `GET /faces?limit=&offset=&sort_by=&descending=` | query | `{"faces": [FaceRecord, …]}` |
 | `GET /faces/{face_id}` | – | `FaceRecord` (404 unknown) |
 | `PUT /faces/{face_id}/name` | JSON `{"name": "…", "actor": "…"}` | `{face_id, person_id, name}` |
@@ -154,7 +155,12 @@ curl http://127.0.0.1:8000/health
 curl -X POST http://127.0.0.1:8000/index/images \
   -H 'Content-Type: application/json' -d '{"paths": ["/path/photo.jpg"]}'
 curl -F file=@portrait.jpg -F limit=5 http://127.0.0.1:8000/search/image
-curl http://127.0.0.1:8000/faces/groups
+curl 'http://127.0.0.1:8000/faces/groups?threshold=0.5&min_size=2'
+curl -X POST http://127.0.0.1:8000/faces/assign \
+  -H 'Content-Type: application/json' -d '{"apply": false}'
+curl -X POST http://127.0.0.1:8000/cluster/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"embeddings": [[0.9, 0.1], [0.88, 0.12], [0.1, 0.9]], "threshold": 0.35}'
 curl http://127.0.0.1:8000/persons
 ```
 

@@ -36,10 +36,26 @@ RetinaFace-only; MTCNN/OpenCV and the dlib/Haar fallbacks are opt-in to avoid
 false faces on non-face images. See [DETECTION.md](DETECTION.md). The
 active search threshold defaults to `0.40` (Buffalo_L) and the default
 recognition profile is **Maximum Accuracy** (grouping threshold +0.02 and
-ambiguity margin 0.05). `incremental_assignment` defaults to `off`; setting
+ambiguity margin 0.05). The grouping engine itself defaults to:
+`core_min_size=3`, `k_neighbors=20`,
+`weak_threshold = threshold - 0.09`, `attach_tolerance=0.015` (bounded
+singleton core attachment, stage D), max-affinity ambiguity guard on,
+`pair_recovery_margin=None` (off), and `neighbor_backend="auto"` (exact
+blocked cosine below 50,000 valid faces, deterministic IVF-Flat at/above
+50,000; tune `ivf_nlist` / `ivf_nprobe` only for experiments). These are API
+parameters, not `FACE_*` environment variables; see [SERVICE.md](SERVICE.md),
+[CLUSTERING.md](CLUSTERING.md) and [benchmarks/README.md](benchmarks/README.md).
+No re-index is needed for 1.8.0 because embeddings, model and pipeline version
+are unchanged.
+
+`incremental_assignment` defaults to `off`; setting
 it to `auto` enables opt-in automatic assignment of new faces to existing
 named identities after processing (adaptive thresholds and ambiguity margins,
-unvalidated defaults, ambiguous faces remain unassigned).
+unvalidated defaults, ambiguous faces remain unassigned). Decisions carry
+ranking-oriented confidence tiers (not calibrated probabilities), history
+records the tier, and prototype updates use trust weights (manual/legacy 1.0,
+high auto 0.5, provisional 0.15) so unreviewed automatic faces cannot
+outweigh manual anchors. `POST /faces/assign` dry-runs the same operation.
 `cluster_optimization` defaults to `off`; `review` starts a background
 optimization pass that records proposals, and `auto` additionally applies
 validated high-confidence duplicate merges for groups without manually

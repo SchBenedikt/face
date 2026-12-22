@@ -456,10 +456,26 @@ def test_cluster_embeddings_stateless():
     assert set(clusters[0].indices) == {0, 1}
     assert clusters[1].indices == (2,)
     assert FaceService.cluster_embeddings([]) == []
+    legacy = FaceService.cluster_embeddings(
+        [[1.0, 0.0], [0.99, 0.01], [0.0, 1.0]], threshold=0.35, engine="greedy"
+    )
+    assert [c.size for c in legacy] == [2, 1]
+    only_multi = FaceService.cluster_embeddings(
+        [[1.0, 0.0], [0.99, 0.01], [0.0, 1.0]], threshold=0.35, min_size=2
+    )
+    assert [c.size for c in only_multi] == [2]
     with pytest.raises(ValueError):
         FaceService.cluster_embeddings([[1.0, 0.0], [1.0]])
     with pytest.raises(ValueError):
         FaceService.cluster_embeddings([[1.0]], threshold=2.0)
+    with pytest.raises(ValueError):
+        FaceService.cluster_embeddings([[1.0]], engine="unknown")
+    with pytest.raises(ValueError):
+        FaceService.cluster_embeddings([[1.0]], min_size=0)
+    with pytest.raises(ValueError):
+        FaceService.cluster_embeddings([[1.0]], core_min_size=0)
+    with pytest.raises(ValueError):
+        FaceService.cluster_embeddings([[1.0]], margin=1.0)
 
 
 def test_search_by_images_merges_and_dedupes(service):
@@ -839,3 +855,92 @@ def test_immich_predict_min_score_detection_only_and_request_errors(tmp_path):
     )
     assert too_large.status_code == 413
     assert too_large.json()["detail"]["code"] == "upload_too_large"
+
+
+def test_http_faces_assign_endpoint_dry_run_apply_and_validation(tmp_path):
+    import numpy as np
+    from fastapi.testclient import TestClient
+
+    from face_core.vector_store import FaceVectorStore
+    from face_service.http_api import create_app
+
+    rng = np.random.default_rng(7)
+    matrix, _ = np.linalg.qr(rng.normal(size=(16, 6)))
+    basis = matrix.T.astype(np.float32)
+    variation = lambda base, cosine, ortho: (
+        np.float32(cosine) * base + np.sqrt(1 - cosine**2) * ortho
+    ).astype(np.float32)
+    store = FaceVectorStore(
+        db_path=str(tmp_path / "assign-vectors"),
+        collection_name="assign-test",
+    )
+    for face_id, vector, quality in (
+        ("A0", basis[0], 0.9),
+        ("A1", variation(basis[0], 0.86, basis[2]), 0.85),
+    ):
+        store.add_face_embedding(face_id, vector, {
+            "face_id": face_id,
+            "image_path": f"/synthetic/{face_id}.jpg",
+            "location": "10,210,210,10",
+            "quality_score": quality,
+        })
+    store.assign_person_name(
+        "A0", {"first_name": "Anna", "middle_names": "", "last_name": "Test"},
+        person_id="person-a",
+    )
+    store.assign_person_name(
+        "A1", {"first_name": "Anna", "middle_names": "", "last_name": "Test"},
+        person_id="person-a",
+    )
+    store.add_face_embedding("NEW", variation(basis[0], 0.86, basis[3]), {
+        "face_id": "NEW",
+        "image_path": "/synthetic/NEW.jpg",
+        "location": "10,210,210,10",
+        "quality_score": 0.9,
+    })
+    faces = FaceService(
+        FaceServiceConfig(data_dir=tmp_path), engine=FakeEngine(), store=store
+    )
+    http = TestClient(create_app(faces))
+    payload = {
+        "face_ids": ["NEW"],
+        "policy": {"base_threshold": 0.60, "margin": 0.05},
+    }
+    dry = http.post("/faces/assign", json=payload)
+    assert dry.status_code == 200, dry.text
+    body = dry.json()
+    assert body["applied"] is False
+    assert body["assigned"] == 0
+    assert body["planned_assignments"] == 1
+    assert body["decisions"][0]["confidence_tier"] in {"high", "provisional"}
+    assert store.get_face_by_id("NEW")["metadata"].get("person_id") is None
+
+    applied = http.post("/faces/assign", json={**payload, "apply": True})
+    assert applied.status_code == 200, applied.text
+    applied_body = applied.json()
+    assert applied_body["assigned"] == 1
+    assert applied_body["assigned_tier_counts"]
+    metadata = store.get_face_by_id("NEW")["metadata"]
+    assert metadata["person_id"] == "person-a"
+    history = json.loads(metadata["assignment_history"])
+    assert history[-1]["source"] == "incremental_identity"
+    assert history[-1]["reviewed"] is False
+    assert history[-1]["confidence_tier"] in {"high", "provisional"}
+
+    assert http.post("/faces/assign", json={"policy": {"unknown": 1}}).status_code == 422
+    assert http.post("/faces/assign", json={"policy": {"base_threshold": 2}}).status_code == 422
+    assert http.post("/faces/assign", json={"face_ids": "NEW"}).status_code == 422
+    assert http.post("/faces/assign", json={"limit": -1}).status_code == 422
+    # Grouping parameters are exposed through the HTTP API too.
+    groups = http.get("/faces/groups", params={"weak_threshold": 0.36, "k_neighbors": 20})
+    assert groups.status_code == 200, groups.text
+    hybrid = http.post(
+        "/cluster/embeddings",
+        json={"embeddings": [[1.0, 0.0], [0.99, 0.01], [0.0, 1.0]], "engine": "greedy"},
+    )
+    assert hybrid.status_code == 200
+    assert [c["size"] for c in hybrid.json()["clusters"]] == [2, 1]
+    assert http.post(
+        "/cluster/embeddings",
+        json={"embeddings": [[1.0, 0.0]], "engine": "nope"},
+    ).status_code == 422

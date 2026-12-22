@@ -3,26 +3,52 @@
 Identity suggestions are derived from unit-length face embeddings. They are
 review suggestions and never assign names automatically.
 
-## Current pipeline
+## Current pipeline (1.8.0)
 
-The grouping code exposes eight explicit stages through
-`group_embeddings_staged` (A input validation, B blocked assignment,
-C cluster merge, C2 cohesion split, D density refinement, D2 post-refine
-split, E constraint application, F proposal generation). It returns the
-same groups as `group_embeddings` plus per-stage counts/timings in `stages`
-and skipped-vector counts in `diagnostics`; `get_face_groups` stores this
-report under `grouping_diagnostics` and computes proposals separately.
+The default grouping path is the two-tier mutual-kNN graph in
+`face_core/face_grouping.py`. `group_embeddings_staged` returns the same
+groups as `group_embeddings` plus per-stage counts/timings in `stages` and
+skipped-vector counts in `diagnostics`; `get_face_groups` stores this report
+under `grouping_diagnostics` and computes review proposals separately.
+Stages: **A** input validation, **B** neighbor graph, **C** graph components,
+**E** learned constraints, **D** cluster refinement, **F** proposal generation
+(optional).
 
-1. **Hybrid clustering** (`face_core/face_grouping.py`):
-   - blocked vectorised centroid assignment in deterministic face-id order;
-   - bounded-memory union-find merge of close centroids;
-   - deterministic spherical 2-means cohesion split before refinement
-     (`SPLIT_COHESION_GAIN=0.065`, cluster size >= 4, both sides >= 2) to
-     break lookalike chains; clusters with must-link feedback stay together;
-   - DBSCAN-style core refinement (`core_min_size=3`) with tolerance 0.04
-     over 2 rounds so small valid fragments can join a clear core;
-   - a second cohesion split after refinement cleans false merges created by
-     absorption;
+1. **Two-tier mutual-kNN graph** (`face_core/face_grouping.py`):
+   - **A:** unit-normalise valid embeddings, skip NaN/zero/mixed-dimension
+     rows and sort deterministically by face ID;
+   - **B:** bounded top-`k_neighbors` (default 20) cosine neighbour search and
+     mutual edges. Strong mutual edges (`similarity >= threshold`, default
+     0.45 for the calibrated Buffalo_L operating point / 0.50 in the active
+     Maximum Accuracy profile) form identity cores. Weak mutual edges
+     (`weak_threshold`, default `threshold - 0.09` = 0.36) only attach an
+     unambiguous singleton to one core with at least `core_min_size` faces
+     (default 3) or pair two exclusive singletons; a weak edge never merges
+     two multi-face cores. Cannot-link feedback is checked before every
+     union. An articulation-point check detaches single faces bridging two
+     otherwise unrelated components;
+   - neighbour search uses exact row-blocked cosine search below 50,000 valid
+     faces and a deterministic IVF-Flat index from 50,000 faces
+     (`neighbor_backend="auto"`; `"exact"` and `"ivf"` can be forced;
+     `ivf_nlist`/`ivf_nprobe` override the index). Retrieved candidates are
+     exact-reranked and all returned scores are exact cosine dots;
+   - **C:** connected components (singletons included);
+   - **E:** learned must-link/cannot-link constraints. Must-link pairs merge
+     components while respecting cannot-link; a conflicting cannot-link
+     always wins;
+   - **D (default `refine=True`):** bounded core attachment. An unambiguous
+     singleton may join a core down to `threshold - attach_tolerance`
+     (default **0.015**) using the core centroid, but the core centroid must
+     also beat the singleton's strongest single-face neighbour by the
+     ambiguity margin (`max_affinity` guard). Only one-face clusters move;
+     multi-face clusters are never split, and must-link clusters and
+     cannot-link pairs are never violated. This recovers isolated missed
+     views without letting lookalike singletons be absorbed by a wrong core;
+   - optional singleton-pair recovery (`pair_recovery_margin`, default
+     `None`/off) pairs exclusive mutual-best singletons down to
+     `weak_threshold - 0.02` with a clear margin. It stays opt-in because on
+     the extension benchmark it recovered one additional identity but split
+     one noisy identity (clustered pairwise recall 0.9934);
    - invalid/NaN vectors and rows with a different embedding dimension are
      skipped and counted (`skipped_invalid`, `skipped_dimension`).
 2. **Learned constraints** (`face_core/identity_feedback.py`):
@@ -30,14 +56,17 @@ report under `grouping_diagnostics` and computes proposals separately.
    - **not the same people** feedback is a cannot-link constraint;
    - the latest decision for a face pair wins, and cannot-link wins when a
      must-link merge would violate it;
-   - constraints are applied during assignment, cluster merge, density
-     refinement and final must-link merging, and they also block or prefer
-     named-person suggestions.
+   - constraints are applied during graph union, must-link merging and
+     stage D refinement, and they block or prefer named-person suggestions.
 3. **Multi-prototype person suggestions** (`face_core/identity_matching.py`):
    - up to five diverse, quality-weighted reference faces per named person;
    - blended score from top-1, top-k mean and centroid similarity;
-   - old rows without quality metadata use weight 1.0, so no reindex is
-     needed.
+   - manually trusted faces fill prototype slots first; unreviewed automatic
+     assignments add supplemental diversity with bounded trust weight (0.5
+     high-tier, 0.15 provisional) and trust-weighted centroid contribution,
+     so a mistaken automatic label cannot replace manual anchors;
+   - old rows without quality metadata or assignment history use weight 1.0,
+     so no reindex is needed.
 4. **Review proposals** (`propose_cluster_merges`, `propose_cluster_splits`):
    - merge proposals list group pairs whose centroids are close but below
      the merge threshold (within 0.08 below it) and that have no
@@ -68,84 +97,107 @@ or reviewed. Missing quality metadata on older rows can be backfilled from
 source images and stored boxes without re-embedding (`scripts/refine_quality.py`
 or **Settings → Recognition model profile and face-quality diagnostics**).
 
-## Measured grouping quality (synthetic)
+## Measured grouping quality (1.8.0)
 
-`python scripts/benchmark_grouping.py` (seed 7, 1,520 synthetic faces from
-200 identities, 15 lookalike pairs, 80 noise faces, threshold 0.55; synthetic
-embeddings are not photos):
+### Nextcloud 2026 grouping cache (grouping-only re-evaluation)
 
-| Algorithm | Time | Clusters | Singletons | Precision | Recall | F1 | B-Cubed F1 | ARI | Fragmentation | False merges |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| legacy centroid | 0.03 s | 608 | 420 | 1.000 | 0.629 | 0.773 | 0.819 | 0.772 | 0.521 | 0 |
-| hybrid baseline (pre-split) | 0.05 s | 503 | 315 | 1.000 | 0.758 | 0.862 | 0.886 | 0.862 | 0.386 | 0 |
-| **hybrid improved (default)** | **0.08 s** | **383** | **195** | **1.000** | **0.916** | **0.956** | **0.958** | **0.956** | **0.132** | **0** |
-| hybrid (`core_min_size=1`, core refinement off) | 0.08 s | 609 | 421 | 1.000 | 0.628 | 0.772 | 0.818 | 0.771 | 0.521 | 0 |
-| Immich-style sequential kNN (`min_faces=3`) | 0.33 s | 814 | 630 | 1.000 | 0.401 | 0.573 | 0.679 | 0.572 | 0.657 | 0 |
-| agglomerative average (scikit-learn, optional) | 0.13 s | 862 | 671 | 1.000 | 0.356 | 0.525 | 0.645 | 0.524 | 0.682 | 0 |
+`scripts/evaluate_nextcloud_grouping_cache.py` re-groups the cached 1.7.0
+SCRFD/Buffalo_L detections of the 1,383-image original and 1,726-image
+extension benchmarks together (3,109 images, 3,101 accepted detections with
+box dimension >= 0.03) and evaluates original, extension, per-dataset and
+combined subsets with the reference evaluator. All labels are raw benchmark
+labels; CASIA-WebFace label conflicts were audited separately and **not**
+changed (see the technical report). Pairwise metrics treat ungrouped
+detections as singletons; clustered metrics use assigned detections only.
 
-The improved default raises recall from 0.758 to 0.916 and F1 from 0.862 to
-0.956 over the pre-split hybrid baseline at the same 100% pairwise precision,
-with zero false-merge clusters. B-Cubed F1 rises 0.886 -> 0.958, ARI 0.862 ->
-0.956, fragmentation falls 0.386 -> 0.132, and fully grouped identities rise
-from 92 to 163 of 200 (the rest are fragmented or noise, none mixed). The
-agglomerative baseline needs scikit-learn and is skipped when absent; HDBSCAN
-is supported when installed but was not installed for this run. These are one
-local CPU run on synthetic data, not photo accuracy.
+| Set | Version | Fully intact | One group + noise | Split | All noise | Ungrouped det. | Pairwise P / R / F1 | Clustered R / F1 | Mixed clusters (faces) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Original (475 ids) | 1.7.0 | 475 | 0 | 0 | 0 | 0 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 | 0 (0) |
+| Original (475 ids) | **1.8.0** | 475 | 0 | 0 | 0 | 0 | 1.000 / 1.000 / 1.000 | 1.000 / 1.000 | 0 (0) |
+| Extension (712 ids) | 1.7.0 | 683 | 18 | 0 | 11 | 44 | 0.994780 / 0.967147 / 0.980769 | 1.000 / 0.997383 | 4 (22) |
+| Extension (712 ids) | **1.8.0** | **684** | 17 | 0 | 11 | **43** | **0.994786 / 0.968216 / 0.981321** | 1.000 / 0.997386 | 4 (22) |
+| Combined (799 ids) | 1.7.0 | 770 | 18 | 0 | 11 | 44 | 0.980273 / 0.980883 / 0.980578 | 1.000 / 0.990038 | 6 (55) |
+| Combined (799 ids) | **1.8.0** | **771** | 17 | 0 | 11 | **43** | **0.980286 / 0.981505 / 0.980895** | 1.000 / 0.990045 | 6 (55) |
 
-Robustness across thresholds (`baseline -> improved`):
+1.8.0 attaches one isolated CASIA face to its existing core (stage D); no
+existing identity splits, no mixed cluster grows, and original performance
+is unchanged. Opt-in pair recovery (`pair_recovery_margin=0.04`) reaches 685
+extension / 772 combined intact and recall 0.969017 / 0.981971, but splits
+one extension identity (clustered recall 0.993428), so it is **not** default.
+The aspirational 695/712 intact target is not reached; the remaining
+disagreements are dominated by CASIA label noise (28 audited labels with
+obvious mixed identities; the 44->43 ungrouped detections are mostly such
+noise faces) and a few genuinely hard profile/low-quality faces. Raw results:
+[`benchmarks/nextcloud_grouping_180.json`](benchmarks/nextcloud_grouping_180.json).
 
-| Dataset / threshold | Baseline P / R / F1 / false merges | Improved P / R / F1 / B-Cubed F1 / fragmentation / false merges |
+### Synthetic refinement ablation
+
+`scripts/benchmark_refinement_ablation.py` reproduces the deterministic
+synthetic robustness matrix (seed 7; weak threshold = threshold - 0.09, margin
+0.05, core 3, k=20). The table compares the 1.7.0 mutual-kNN output
+(`refine=False`) with the 1.8.0 default (`refine=True`, attach tolerance 0.015
+and max-affinity margin guard) from
+[`benchmarks/synthetic_refinement_ablation.json`](benchmarks/synthetic_refinement_ablation.json):
+
+| Dataset / threshold | 1.7.0 P / R / F1 / false-merge clusters | 1.8.0 P / R / F1 / false-merge clusters |
 | --- | --- | --- |
-| 200 ids x8, 0.45 | 0.877 / 0.982 / 0.927 / 12 | 0.998 / 0.984 / 0.991 / 0.991 / 0.021 / 1 |
-| 200 ids x8, 0.50 | 0.932 / 0.953 / 0.942 / 6 | 1.000 / 0.975 / 0.987 / 0.987 / 0.032 / 0 |
-| 200 ids x8, 0.55 | 1.000 / 0.758 / 0.862 / 0 | 1.000 / 0.916 / 0.956 / 0.958 / 0.132 / 0 |
-| 400 ids x8, 0.45 | 0.804 / 0.998 / 0.890 / 44 | 1.000 / 0.998 / 0.999 / 0.999 / 0.004 / 0 |
-| 400 ids x8, 0.50 | 0.892 / 0.969 / 0.929 / 23 | 0.996 / 0.984 / 0.990 / 0.990 / 0.022 / 4 |
-| 400 ids x8, 0.55 | 0.989 / 0.772 / 0.867 / 3 | 0.999 / 0.925 / 0.961 / 0.961 / 0.132 / 1 |
-| 1000 ids x4, 0.45 | 0.938 / 0.915 / 0.927 / 27 | 0.998 / 0.921 / 0.958 / 0.968 / 0.105 / 2 |
-| 1000 ids x4, 0.50 | 0.993 / 0.772 / 0.869 / 4 | 0.996 / 0.799 / 0.887 / 0.920 / 0.228 / 4 |
-| 1000 ids x4, 0.55 | 1.000 / 0.535 / 0.697 / 0 | 0.999 / 0.608 / 0.756 / 0.837 / 0.425 / 1 |
+| 200 ids x8, 0.45 | 0.8953 / 0.9852 / 0.9381 / 10 | 0.8953 / 0.9852 / 0.9381 / 10 |
+| 200 ids x8, 0.50 | 0.9664 / 0.9746 / 0.9705 / 3 | 0.9665 / 0.9773 / 0.9719 / 3 |
+| 200 ids x8, 0.55 | 1.000 / 0.9197 / 0.9582 / 0 | 1.000 / 0.9280 / 0.9626 / 0 |
+| 400 ids x8, 0.45 | 0.8670 / 0.9947 / 0.9265 / 29 | 0.8675 / 0.9984 / 0.9283 / 29 |
+| 400 ids x8, 0.50 | 0.9729 / 0.9752 / 0.9741 / 6 | 0.9734 / 0.9914 / 0.9823 / 6 |
+| 400 ids x8, 0.55 | 1.000 / 0.9225 / 0.9597 / 0 | 1.000 / 0.9342 / 0.9660 / 0 |
+| 1000 ids x4, 0.45 | 0.9482 / 0.9376 / 0.9429 / 18 | 0.9482 / 0.9376 / 0.9429 / 18 |
+| 1000 ids x4, 0.50 | 0.9990 / 0.8334 / 0.9087 / 1 | 0.9990 / 0.8334 / 0.9087 / 1 |
+| 1000 ids x4, 0.55 | 1.000 / 0.6460 / 0.7849 / 0 | 1.000 / 0.6466 / 0.7854 / 0 |
 
-On 400 identities at 0.45, mixed identities fall from 88 to 0 and false-merge
-clusters from 44 to 0. The remaining weak spot is collections of small
-identities (4 faces each) at a high threshold: identities with 2-3 faces can
-stay below `core_min_size` and remain fragmented (recall 0.608, fragmentation
-0.425, one false merge at 0.55).
+The default refinement never increases false-merge clusters across this
+matrix. The max-affinity guard was added after an earlier tolerance 0.02 /
+no-guard variant produced one extra small-identity false merge at 1000 ids x4
+threshold 0.50; attach tolerance 0.015 and the guard retain the Nextcloud gain
+while keeping that synthetic case unchanged. Pair recovery adds recall but
+remains opt-in because it split one real benchmark identity (see above).
+Synthetic embeddings test graph mechanics and trade-offs, not photo accuracy;
+older legacy/Immich/agglomerative baseline rows are still printed by
+`scripts/benchmark_grouping.py`.
 
-Order and block-size stability on 400 ids x8: shuffling IDs with seeds 0, 1
-and 2 gives identical results at both 0.45 (503 clusters, F1 0.999, 0 false
-merges) and 0.55 (692 clusters, F1 0.961, 1 false merge), and assignment
-block sizes 64, 512 and 4096 give identical groups.
+### Scaling and measured 100k-face run
 
-Small and rare identities are broken down by faces per person (2, 3, 4, 8;
-mean over 3 seeds, 300 identities per run, threshold 0.55) in the generated
-[benchmark report](benchmarks/README.md) with charts in
-[figures/identity_size.svg](benchmarks/figures/identity_size.svg). Mean recall
-/ F1 with the default `core_min_size=3` versus `core_min_size=2`: 2 faces
-0.393 / 0.564 versus 0.393 / 0.563 (false-merge clusters 0.00 -> 0.33);
-3 faces 0.472 / 0.641 versus 0.610 / 0.757; 4 faces 0.630 / 0.772 versus
-0.730 / 0.844; 8 faces 0.936 / 0.967 versus 0.950 / 0.974. The default stays
-at `core_min_size=3` to avoid additional false merges on 2-face identities;
-`core_min_size=2` is not enabled by default. Singletons and fully grouped,
-fragmented and mixed identities are reported separately in the same report.
+`scripts/benchmark_scaling.py` samples deterministic subsets of the local
+100,000-face CASIA-WebFace archive (512-d, raw noisy identity labels) and
+measures grouping with exact blocked cosine search versus the IVF-Flat backend
+(default auto switches at 50,000 faces):
 
-Scaling and traced memory (improved hybrid, threshold 0.55, 8 faces per
-identity, 512 dimensions):
+| Faces | Backend | Time | Pairwise P / R / F1 | Process peak RSS* | IVF nlist / nprobe |
+| ---: | --- | ---: | --- | ---: | --- |
+| 1,000 | exact | 0.049 s | 0.989882 / 0.867061 / 0.924409 | 263.3 MB | - |
+| 1,000 | IVF | 0.100 s | 0.989637 / 0.846381 / 0.912420 | 262.4 MB | 32 / 8 |
+| 5,000 | exact | 0.454 s | 0.990810 / 0.893095 / 0.939419 | 436.5 MB | - |
+| 10,000 | exact | 1.485 s | 0.991470 / 0.889982 / 0.937989 | 511.8 MB | - |
+| 10,000 | IVF | 1.039 s | 0.991569 / 0.885982 / 0.935806 | 371.0 MB | 100 / 15 |
+| 20,000 | exact | 5.650 s | 0.991458 / 0.864938 / 0.923887 | 568.3 MB | - |
+| 20,000 | IVF | 2.775 s | 0.991562 / 0.862568 / 0.922578 | 497.2 MB | 141 / 21 |
+| **100,000** | **exact** | **123.437 s** | **0.993534 / 0.782271 / 0.875335** | **1290.8 MB** | - |
+| **100,000** | **IVF** | **32.623 s** | **0.993624 / 0.781890 / 0.875132** | **1422.0 MB** | **316 / 47** |
 
-| Faces | Identities | Time | Groups | Peak traced Python memory |
-| ---: | ---: | ---: | ---: | ---: |
-| 4,800 | 600 | 0.30 s | 833 | 62.1 MiB |
-| 12,000 | 1,500 | 1.07 s | 1,929 | 170.5 MiB |
-| 24,000 | 3,000 | 3.05 s | 3,904 | 280.8 MiB |
+\*Process high-water RSS includes loading the full `.npz` archive and, for
+rows run after smaller sizes in the same process, prior allocations; it is an
+upper bound, not a per-stage heap measurement. At 100k faces IVF is 3.8x
+faster with +0.00009 precision and -0.00038 recall (F1 -0.00020). Exact
+search stays the default below 50k because shallow lists there can lose more
+recall for little time gain (1k IVF recall -0.0207). No 500k/1M run was
+measured; the O(N log N)-style index is expected to help more as N grows, but
+that is an extrapolation, not a claim. Details:
+[`benchmarks/scaling_results.json`](benchmarks/scaling_results.json).
 
-Time and memory are from one local CPU run; peak memory is a second pass
-under `tracemalloc`, covering Python allocations of the grouping pass and
-its input/result structures (not model inference or ChromaDB). A fresh
-report run measured 0.40 s / 2.71 s / 6.52 s with the same memory values;
-timings vary with host load (see [benchmarks/README.md](benchmarks/README.md)).
-Real photo accuracy depends on the face model, thresholds and image quality,
-and is not established by these synthetic tests. [ROADMAP.md](ROADMAP.md)
-lists open grouping and evaluation work.
+Small identities (e.g. 4 faces each at threshold 0.55) remain the main
+fragmentation weakness: recall 0.6466 and 385/1000 fragmented identities in
+the synthetic matrix; `core_min_size=3` is retained because lowering it
+increases false merges. Synthetic identity-size charts in
+[benchmarks/README.md](benchmarks/README.md) remain diagnostic.
+
+Real photo accuracy depends on the face model, thresholds and image quality.
+[ROADMAP.md](ROADMAP.md) lists open grouping and evaluation work.
 
 ## Duplicate named-person proposals
 
@@ -190,14 +242,48 @@ multi-prototype matcher with conservative decision rules:
    configured secondary threshold and margin. It is disabled by default and
    accepts any secondary model supplied by the caller; cross-model embedding
    spaces are never mixed.
+7. **Confidence tiers and uncertainty (1.8.0):** decisions include
+   `confidence_tier` (`high`, `provisional`, `ambiguous`, `unknown`,
+   `unrecognized`, `blocked`) and an `uncertainty` dict with
+   `score_minus_threshold`, `margin_minus_requirement` and
+   `prototype_support`. These are ranking diagnostics, **not calibrated
+   probabilities**. The tier is written to `assignment_history`; batch
+   results include `confidence_tier_counts` and `assigned_tier_counts`.
+8. **Trust-bounded prototypes (1.8.0):** unreviewed automatic assignments
+   contribute bounded evidence (`assignment_trust_weight`: manual/legacy
+   1.0, high-tier auto 0.5, provisional auto 0.15). Trusted anchors fill
+   prototype slots first; provisional faces only add supplemental diversity
+   and cannot pull the centroid towards themselves. In the deterministic
+   synthetic drift benchmark (24 identities, 5 anchors, 4 sessions, 3 arrival
+   orders; synthetic embeddings) this kept 100% manual prototypes vs 36.8% for
+   unrestricted updates, raised precision 0.9686 -> 0.9724 and recall 0.5347
+   -> 0.6111 at 5 wrong assignments, and removed order sensitivity. Raw data:
+   [`benchmarks/identity_drift_results.json`](benchmarks/identity_drift_results.json).
 
 `FaceVectorStore.assign_new_faces_incrementally(face_ids=None, policy=...,
 apply=True)` runs the pass; `apply=False` returns decisions without writing.
-Auto-assignment during batch processing is controlled by the setting
+`FaceService.assign_unassigned_faces(...)` and `POST /faces/assign` expose a
+validated dry-run/apply wrapper (dry run is the default). Auto-assignment
+during batch processing is controlled by the setting
 `incremental_assignment` (`off` default, `auto`). The default is **off**
-because the thresholds are not externally calibrated. `scripts/benchmark_incremental_assignment.py`
-compares the architecture with the centroid and fixed multi-prototype
-baselines; see [EVALUATION.md](EVALUATION.md).
+because the thresholds are not externally calibrated.
+`scripts/benchmark_incremental_assignment.py` compares the architecture with
+the centroid and fixed multi-prototype baselines; on the Nextcloud holdout
+(667 held-out detections, 15% per multi-face cluster) incremental assignment
+attached 652/667 with 650 correct, 2 wrong (precision 0.996933, coverage
+0.977511); see [EVALUATION.md](EVALUATION.md) and the technical report.
+
+## Stateless embedding clustering
+
+`FaceService.cluster_embeddings` defaults to the deterministic hybrid engine
+(the same two-tier mutual-kNN graph and bounded core refinement as indexed
+grouping), preserving singleton output (`min_size=1` default) and returning
+clusters sorted by size then first input index. `engine="greedy"` keeps the
+legacy input-order centroid algorithm; `threshold`, `margin`,
+`core_min_size` and `min_size` are validated. `POST /cluster/embeddings`
+accepts the same optional `engine`, `margin`, `core_min_size` and `min_size`
+fields. Named identities and learned constraints are available only through
+the indexed store API.
 
 ## Continuous cluster optimization
 

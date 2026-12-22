@@ -73,13 +73,16 @@ def select_prototypes(
     qualities: Sequence[float] | None = None,
     *,
     max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+    initial_indices: Sequence[int] | None = None,
 ) -> List[int]:
     """Return indices of diverse, quality-weighted reference embeddings.
 
     The highest-quality face is selected first. Each following prototype
     maximises ``diversity * quality_weight`` where diversity is the distance
     (``1 - cosine``) to the closest already-selected prototype. This is a
-    quality-weighted farthest-point (max-min) selection.
+    quality-weighted farthest-point (max-min) selection. ``initial_indices``
+    pre-seeds trusted prototypes so supplemental faces can only add diversity
+    instead of replacing trusted anchors.
     """
     count = min(len(face_ids), len(embeddings))
     if count == 0 or max_prototypes <= 0:
@@ -116,11 +119,24 @@ def select_prototypes(
         ],
         dtype=np.float32,
     )
-    # Deterministic start: highest quality, then lowest index.
-    first = max(valid, key=lambda index: (float(weights[index]), -index))
-    selected = [first]
-    selected_vectors = np.stack([vectors[first]])
-    remaining = [index for index in valid if index != first]
+    selected: List[int] = []
+    if initial_indices is not None:
+        for raw_index in initial_indices:
+            try:
+                index = int(raw_index)
+            except (TypeError, ValueError):
+                continue
+            if index in valid and index not in selected:
+                selected.append(index)
+    if not selected:
+        # Deterministic start: highest quality, then lowest index.
+        first = max(valid, key=lambda index: (float(weights[index]), -index))
+        selected = [first]
+    selected = selected[: max(0, int(max_prototypes))]
+    if not selected:
+        return []
+    selected_vectors = np.stack([vectors[index] for index in selected])
+    remaining = [index for index in valid if index not in selected]
     limit = min(int(max_prototypes), len(valid))
     while len(selected) < limit and remaining:
         matrix = np.stack([vectors[index] for index in remaining]).astype(np.float32)
@@ -133,6 +149,141 @@ def select_prototypes(
         selected.append(chosen)
         selected_vectors = np.vstack([selected_vectors, vectors[chosen]])
     return selected
+
+
+def build_prototype_model(
+    face_ids: Sequence[str],
+    embeddings: Sequence[Any],
+    qualities: Sequence[Any] | None = None,
+    *,
+    trust_weights: Sequence[Any] | None = None,
+    max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+) -> Dict[str, Any]:
+    """Build a trust-aware multi-prototype model from face evidence.
+
+    Manually confirmed faces (trust >= 0.99, the default for rows without
+    assignment history) fill prototype slots first. Unreviewed automatic
+    assignments can only add supplemental prototypes with bounded weight, so
+    a mistaken automatic label cannot replace the person's real reference
+    faces. The centroid is trust-weighted when trust differs; with uniform
+    trust it is the plain centroid, preserving legacy behavior exactly.
+    """
+    from face_core.face_grouping import centroid_of
+
+    count = min(len(face_ids), len(embeddings))
+    valid_positions: List[int] = []
+    vectors: List[np.ndarray] = []
+    for index in range(count):
+        vector = _unit(embeddings[index])
+        if vector.size > 0 and np.all(np.isfinite(vector)) and np.any(vector):
+            valid_positions.append(index)
+            vectors.append(vector)
+    if not valid_positions:
+        return {
+            "centroid": np.zeros(0, dtype=np.float32),
+            "prototypes": [],
+            "prototype_face_ids": [],
+            "prototype_qualities": [],
+            "trusted_face_ids": [],
+            "provisional_face_ids": [],
+        }
+    # Keep the dominant embedding dimension so mixed legacy rows never crash.
+    dimension_counts: Dict[int, int] = {}
+    first_seen: Dict[int, int] = {}
+    for position, vector in enumerate(vectors):
+        dimension = int(vector.shape[0])
+        dimension_counts[dimension] = dimension_counts.get(dimension, 0) + 1
+        first_seen.setdefault(dimension, position)
+    dominant_dimension = max(
+        dimension_counts,
+        key=lambda value: (dimension_counts[value], -first_seen[value]),
+    )
+    keep = [
+        position for position, vector in enumerate(vectors)
+        if int(vector.shape[0]) == dominant_dimension
+    ]
+    valid_ids = [str(face_ids[valid_positions[position]]) for position in keep]
+    valid_vectors = [vectors[position] for position in keep]
+    valid_qualities: List[float] = []
+    valid_trust: List[float] = []
+    for position in keep:
+        original_index = valid_positions[position]
+        raw_quality = (
+            qualities[original_index]
+            if qualities is not None and original_index < len(qualities)
+            else None
+        )
+        valid_qualities.append(_safe_quality_weight(raw_quality))
+        raw_trust = (
+            trust_weights[original_index]
+            if trust_weights is not None and original_index < len(trust_weights)
+            else 1.0
+        )
+        try:
+            trust = float(raw_trust)
+        except (TypeError, ValueError):
+            trust = 1.0
+        if not np.isfinite(trust):
+            trust = 1.0
+        valid_trust.append(max(0.0, min(1.0, trust)))
+
+    trusted_positions = [
+        index for index, weight in enumerate(valid_trust)
+        if float(weight) >= 0.99
+    ]
+    selected: List[int] = []
+    if trusted_positions:
+        trusted_selected = select_prototypes(
+            [valid_ids[index] for index in trusted_positions],
+            [valid_vectors[index] for index in trusted_positions],
+            [valid_qualities[index] for index in trusted_positions],
+            max_prototypes=max_prototypes,
+        )
+        selected = [trusted_positions[index] for index in trusted_selected]
+    if len(selected) < min(int(max_prototypes), len(valid_ids)):
+        weighted_qualities = [
+            max(0.05, float(quality) * max(0.05, float(trust)))
+            for quality, trust in zip(valid_qualities, valid_trust)
+        ]
+        selected = select_prototypes(
+            valid_ids,
+            valid_vectors,
+            weighted_qualities,
+            max_prototypes=max_prototypes,
+            initial_indices=selected,
+        )
+    prototypes = [valid_vectors[index] for index in selected]
+    all_same_trust = (
+        max(valid_trust) - min(valid_trust) < 1e-9
+        if valid_trust else True
+    )
+    if all_same_trust:
+        centroid = centroid_of(valid_vectors)
+    else:
+        matrix = np.stack(valid_vectors).astype(np.float32, copy=False)
+        trust_vector = np.asarray(valid_trust, dtype=np.float32)
+        total = (matrix * trust_vector[:, None]).sum(axis=0)
+        norm = float(np.linalg.norm(total))
+        centroid = (
+            (total / norm).astype(np.float32)
+            if np.isfinite(norm) and norm > 1e-10
+            else centroid_of(valid_vectors)
+        )
+    return {
+        "centroid": centroid,
+        "prototypes": prototypes,
+        "prototype_face_ids": [valid_ids[index] for index in selected],
+        "prototype_qualities": [valid_qualities[index] for index in selected],
+        "trusted_face_ids": [
+            face_id for face_id, weight in zip(valid_ids, valid_trust)
+            if float(weight) >= 0.99
+        ],
+        "provisional_face_ids": [
+            face_id for face_id, weight in zip(valid_ids, valid_trust)
+            if float(weight) < 0.99
+        ],
+        "face_ids": list(valid_ids),
+    }
 
 
 def match_person(

@@ -3,21 +3,90 @@
 This directory contains reproducible benchmark artifacts with charts and a diagram.
 Open [`dashboard.html`](dashboard.html) in a browser for the standalone visual report, or read the tables and SVG figures below.
 
-- Machine-readable data: [`results.json`](results.json)
+- **1.8.0 machine-readable data:** [`nextcloud_grouping_180.json`](nextcloud_grouping_180.json),
+  [`scaling_results.json`](scaling_results.json),
+  [`identity_drift_results.json`](identity_drift_results.json),
+  [`synthetic_refinement_ablation.json`](synthetic_refinement_ablation.json)
+- Pre-1.8 synthetic report data: [`results.json`](results.json)
 - Roadmap status and open items: [`../ROADMAP.md`](../ROADMAP.md)
-- Regenerate all artifacts: `.venv/bin/python scripts/benchmark_report.py`
+- Reproduce 1.8.0 artifacts: `scripts/evaluate_nextcloud_grouping_cache.py`,
+  `scripts/benchmark_scaling.py`, `scripts/benchmark_identity_drift.py`,
+  and `scripts/benchmark_refinement_ablation.py`
+  (see [`../reports/FACE_1.8.0_TECHNICAL_REPORT.md`](../reports/FACE_1.8.0_TECHNICAL_REPORT.md)).
+- Regenerate the older synthetic hybrid charts: `.venv/bin/python scripts/benchmark_report.py`.
 
-> **Scope:** all values below are diagnostics on synthetic embeddings with fixed seeds.
-> They are not accuracy claims for real photos. No real WIDER FACE, CFP-FP, IJB-B/IJB-C or AgeDB datasets are bundled,
-> and no live Immich or Nextcloud server was tested. Ranking scores are cosine similarities, not identity probabilities.
+> **Scope:** values in this directory are diagnostics. Synthetic embeddings test
+> graph/refinement mechanics, runtime and safety rules, not real-photo accuracy.
+> The Nextcloud grouping cache uses cached 1.7.0 detections/embeddings and raw
+> benchmark labels (CASIA label conflicts are not corrected). No real WIDER FACE,
+> CFP-FP, IJB-B/IJB-C or AgeDB dataset is bundled, and no live Immich or Nextcloud
+> server was tested. Ranking scores are cosine similarities, not identity probabilities.
 
-## At a glance
+## 1.8.0 measured benchmarks
 
-| Area | Baseline | Current synthetic measurement |
+### Nextcloud grouping cache (grouping-only, 3,109 images / 3,101 detections)
+
+| Set | 1.7.0 intact | 1.8.0 intact | Split | Ungrouped det. 1.8.0 | P / R / F1 1.8.0 | Mixed clusters |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Original (475 ids) | 475 | 475 | 0 | 0 | 1.000000 / 1.000000 / 1.000000 | 0 |
+| Extension (712 ids) | 683 | **684** | 0 | **43** (was 44) | **0.994786 / 0.968216 / 0.981321** | 4 (22 faces) |
+| Combined (799 ids) | 770 | **771** | 0 | **43** | **0.980286 / 0.981505 / 0.980895** | 6 (55 faces) |
+
+All-noise identities: 11. Opt-in pair recovery (`pair_recovery_margin=0.04`):
+extension 685 intact, combined 772, recall 0.969017 / 0.981971, but one split
+identity (clustered recall 0.993428), so disabled by default. Stage D attaches
+one face with `attach_tolerance=0.015` plus max-affinity guard.
+
+### Synthetic refinement ablation
+
+`v1.7 (refine off)` -> `v1.8 default` (P / R / F1 / false-merge clusters):
+
+| Dataset / threshold | 1.7.0 | 1.8.0 |
 | --- | --- | --- |
-| Grouping quality (200 ids x 8, threshold 0.55) | Pre-split hybrid F1 0.862, recall 0.758, fragmentation 0.386 | F1 0.956, recall 0.916, B-Cubed F1 0.958, fragmentation 0.132, 0 false merges |
-| Grouping robustness (400 ids x 8, threshold 0.45) | False merges 44 | False merges 0, F1 0.999 |
-| Grouping robustness (1000 ids x 4, threshold 0.45) | False merges 27 | False merges 2, F1 0.958 |
+| 200 ids x8, 0.45 | 0.8953 / 0.9852 / 0.9381 / 10 | 0.8953 / 0.9852 / 0.9381 / 10 |
+| 200 ids x8, 0.50 | 0.9664 / 0.9746 / 0.9705 / 3 | 0.9665 / 0.9773 / 0.9719 / 3 |
+| 200 ids x8, 0.55 | 1.0000 / 0.9197 / 0.9582 / 0 | 1.0000 / 0.9280 / 0.9626 / 0 |
+| 400 ids x8, 0.45 | 0.8670 / 0.9947 / 0.9265 / 29 | 0.8675 / 0.9984 / 0.9283 / 29 |
+| 400 ids x8, 0.50 | 0.9729 / 0.9752 / 0.9741 / 6 | 0.9734 / 0.9914 / 0.9823 / 6 |
+| 400 ids x8, 0.55 | 1.0000 / 0.9225 / 0.9597 / 0 | 1.0000 / 0.9342 / 0.9660 / 0 |
+| 1000 ids x4, 0.45 | 0.9482 / 0.9376 / 0.9429 / 18 | 0.9482 / 0.9376 / 0.9429 / 18 |
+| 1000 ids x4, 0.50 | 0.9990 / 0.8334 / 0.9087 / 1 | 0.9990 / 0.8334 / 0.9087 / 1 |
+| 1000 ids x4, 0.55 | 1.0000 / 0.6460 / 0.7849 / 0 | 1.0000 / 0.6466 / 0.7854 / 0 |
+
+### Scaling (CASIA-WebFace, 512-d)
+
+| Faces | Exact time | IVF time | Exact P / R / F1 | IVF P / R / F1 | High-water RSS exact / IVF |
+| ---: | ---: | ---: | --- | --- | --- |
+| 1,000 | 0.049 s | 0.100 s | 0.989882 / 0.867061 / 0.924409 | 0.989637 / 0.846381 / 0.912420 | 263.3 / 262.4 MB |
+| 5,000 | 0.454 s | not run | 0.990810 / 0.893095 / 0.939419 | - | 436.5 MB |
+| 10,000 | 1.485 s | 1.039 s | 0.991470 / 0.889982 / 0.937989 | 0.991569 / 0.885982 / 0.935806 | 511.8 / 371.0 MB |
+| 20,000 | 5.650 s | 2.775 s | 0.991458 / 0.864938 / 0.923887 | 0.991562 / 0.862568 / 0.922578 | 568.3 / 497.2 MB |
+| 100,000 | 123.437 s | **32.623 s** | 0.993534 / 0.782271 / 0.875335 | **0.993624 / 0.781890 / 0.875132** | 1290.8 / 1422.0 MB |
+
+RSS is process high-water and includes archive load/prior sizes. 500k/1M not
+measured. Raw labels (noisy CASIA) were not cleaned for the scaling benchmark.
+
+### Identity drift (synthetic, 3 arrival orders)
+
+| Metric | Legacy unrestricted | 1.8.0 trust-bounded |
+| --- | ---: | ---: |
+| Precision | 0.968603 (range 0.962733-0.974522) | **0.972376** |
+| Recall | 0.534722 (range 0.53125-0.538194) | **0.611111** |
+| Mean wrong assignments | 5.0 (4-6 across orders) | 5.0 (identical orders) |
+| Mean centroid similarity to true base | 0.983205 | **0.983756** |
+| Mean manual prototype fraction | 0.368055 | **1.000** |
+
+## Pre-1.8 synthetic hybrid report (historical)
+
+The tables, charts and dashboard below were generated before 1.8.0 for the
+older hybrid grouping engine. They are retained as history and are not the
+current default; current results are in the 1.8.0 tables above. `dashboard.html`
+and `results.json` belong to this older report.
+
+| Area | Historical baseline | Historical synthetic measurement |
+| --- | --- | --- |
+| Grouping quality (200 ids x 8, threshold 0.55) | Pre-split hybrid F1 0.862, recall 0.758, fragmentation 0.386 | Hybrid F1 0.956, recall 0.916, B-Cubed F1 0.958, fragmentation 0.132, 0 false merges |
+| Grouping robustness (400 ids x 8, threshold 0.45) | False merges 44 | Hybrid false merges 0, F1 0.999 |
 | Incremental identity assignment | Legacy centroid F1 0.965, wrong 31 | Adaptive F1 0.995, wrong 1, order check ok |
 | Cluster optimization | Initial fragmented F1 0.600 | Hybrid F1 1.000; optimizer F1 0.977, 0 false merges |
 | Vector search | Approximate HNSW index | 1,000 vectors: p50 22.1 ms, recall@10 1.000; 10,000 vectors: p50 50.6 ms, recall@10 0.902 |

@@ -8,6 +8,7 @@ import pytest
 
 from face_core.incremental_identity import (
     IncrementalPolicy,
+    assignment_trust_weight,
     build_identity_model,
     select_identity,
 )
@@ -343,4 +344,97 @@ def test_same_link_bypass_requires_named_partner_and_assigns_face(tmp_path):
     assert forced["assigned"] == 1
     assert forced["decisions"][0]["reason"] == "user_same_link"
     assert forced["decisions"][0]["person_id"] == "person-a"
+    assert forced["decisions"][0]["confidence_tier"] == "high"
     assert store.get_face_by_id("C")["metadata"]["person_id"] == "person-a"
+
+
+def test_decision_confidence_tiers_and_uncertainty_are_rank_diagnostics():
+    basis = _basis()
+    identity = {"person-a": build_identity_model([basis[0]], ["A0"], [0.9])}
+    policy = IncrementalPolicy(
+        base_threshold=0.60,
+        margin=0.05,
+        missing_prototype_penalty=0.0,
+        high_confidence_score_boost=0.05,
+        high_confidence_margin_boost=0.03,
+        ambiguous_band=0.10,
+    )
+    strong = select_identity(
+        _variation(basis[0], 0.95, basis[1]), identity,
+        face_id="STRONG", policy=policy, query_quality=0.9,
+    )
+    assert strong["action"] == "assign"
+    assert strong["confidence_tier"] == "high"
+    assert strong["uncertainty"]["score_minus_threshold"] == pytest.approx(0.35, abs=1e-5)
+
+    borderline = select_identity(
+        _variation(basis[0], 0.62, basis[1]), identity,
+        face_id="BORDER", policy=policy, query_quality=0.9,
+    )
+    assert borderline["action"] == "assign"
+    assert borderline["confidence_tier"] == "provisional"
+
+    ambiguous = select_identity(
+        _variation(basis[0], 0.58, basis[1]), identity,
+        face_id="AMBIG", policy=policy, query_quality=0.9,
+    )
+    assert ambiguous["action"] == "leave_unassigned"
+    assert ambiguous["reason"] == "below_threshold"
+    assert ambiguous["confidence_tier"] == "ambiguous"
+
+    unrecognized = select_identity(
+        basis[0], identity, face_id="LOWQ", policy=policy, query_quality=0.05,
+    )
+    assert unrecognized["confidence_tier"] == "unrecognized"
+    unrelated = select_identity(
+        basis[5], identity, face_id="FAR", policy=policy, query_quality=0.9,
+    )
+    assert unrelated["action"] == "leave_unassigned"
+    assert unrelated["confidence_tier"] == "unknown"
+
+
+def test_incremental_assignment_persists_confidence_tier(tmp_path):
+    store, basis = _named_store(tmp_path)
+    _add(store, "NEW", _variation(basis[0], 0.72, basis[5]), quality_score=0.9)
+    policy = IncrementalPolicy(
+        base_threshold=0.60, margin=0.05,
+        missing_prototype_penalty=0.0,
+        high_confidence_score_boost=0.20,
+    )
+    result = store.assign_new_faces_incrementally(
+        face_ids=["NEW"], policy=policy, apply=True, actor="tester"
+    )
+    assert result["assigned"] == 1
+    decision = result["decisions"][0]
+    assert decision["confidence_tier"] == "provisional"
+    assert result["assigned_tier_counts"] == {"provisional": 1}
+    history = json.loads(
+        store.get_face_by_id("NEW")["metadata"]["assignment_history"]
+    )
+    assert history[-1]["confidence_tier"] == "provisional"
+    assert history[-1]["reviewed"] is False
+
+
+def test_provisional_assignments_do_not_replace_trusted_prototypes(tmp_path):
+    store, basis = _named_store(tmp_path)
+    # An orthogonal, high-quality provisional assignment must not displace the
+    # manually named reference faces or pull the identity centroid towards it.
+    _add(store, "PROV", basis[1], quality_score=0.99)
+    store.assign_person_name(
+        "PROV", {"first_name": "Anna", "middle_names": "", "last_name": "Test"},
+        person_id="person-a", assignment_source="incremental_identity",
+        reviewed=False, confidence_tier="provisional",
+    )
+    model = store._person_prototypes(max_prototypes=3)["person-a"]
+    assert set(model["prototype_face_ids"]) == {"A0", "A1", "A2"}
+    assert "PROV" in model["provisional_face_ids"]
+    assert "A0" in model["trusted_face_ids"]
+    assert float(model["centroid"] @ basis[0]) > 0.95
+    assert float(model["centroid"] @ basis[1]) < 0.2
+    assert assignment_trust_weight({
+        "assignment_history": json.dumps([{
+            "action": "assigned", "source": "incremental_identity",
+            "reviewed": False, "confidence_tier": "high",
+        }])
+    }) == 0.5
+    assert assignment_trust_weight({}) == 1.0

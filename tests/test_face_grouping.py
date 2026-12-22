@@ -615,3 +615,158 @@ def test_incremental_attach_only_rematching_skips_new_groups():
     assert result["unmatched_new"] == ["ungrouped_other"]
     assert result["diagnostics"]["create_groups"] is False
 
+
+def test_refinement_attaches_unambiguous_singleton_to_core():
+    from face_core.face_grouping import group_embeddings_staged
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    # Core members vary around a (pairwise cosine 0.8) so the query aligned
+    # with the centroid direction (centroid cosine ~0.77) is not directly
+    # connected to any single member (~0.72) but fits the core clearly.
+    core_cosine = np.sqrt(0.8)
+    core = [
+        ("A0", _variation(a, core_cosine, basis[1])),
+        ("A1", _variation(a, core_cosine, basis[2])),
+        ("A2", _variation(a, core_cosine, basis[3])),
+    ]
+    singleton = ("NEAR", _variation(a, 0.8, basis[4]))
+    face_ids = [face_id for face_id, _ in core] + [singleton[0]]
+    vectors = [vector for _, vector in core] + [singleton[1]]
+
+    baseline = group_embeddings_staged(
+        face_ids, vectors, threshold=0.75, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5, refine=False,
+    )
+    baseline_sets = [set(group["face_ids"]) for group in baseline["groups"]]
+    assert {"NEAR"} in baseline_sets
+
+    refined = group_embeddings_staged(
+        face_ids, vectors, threshold=0.75, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5, refine=True,
+    )
+    refined_sets = [set(group["face_ids"]) for group in refined["groups"]]
+    assert {"A0", "A1", "A2", "NEAR"} in refined_sets
+    assert refined["stages"]["D_cluster_refinement"]["skipped"] is False
+
+    blocked = group_embeddings_staged(
+        face_ids, vectors, threshold=0.75, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5, refine=True,
+        cannot_link=[("NEAR", "A1")],
+    )
+    blocked_sets = [set(group["face_ids"]) for group in blocked["groups"]]
+    assert {"NEAR"} in blocked_sets
+    assert {"A0", "A1", "A2"} in blocked_sets
+
+
+def test_refinement_never_splits_must_link_cluster():
+    from face_core.face_grouping import group_embeddings_staged
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    face_ids = ["A0", "A1", "A2", "NEAR", "FAR"]
+    vectors = [
+        _variation(a, 0.98, basis[1]),
+        _variation(a, 0.97, basis[2]),
+        _variation(a, 0.96, basis[3]),
+        _variation(a, 0.84, basis[4]),
+        basis[5],
+    ]
+    result = group_embeddings_staged(
+        face_ids, vectors, threshold=0.85, weak_threshold=0.85,
+        margin=0.05, core_min_size=3, k_neighbors=5, refine=True,
+        must_link=[("NEAR", "FAR")],
+    )
+    sets = [set(group["face_ids"]) for group in result["groups"]]
+    assert {"NEAR", "FAR"} in sets
+    assert {"A0", "A1", "A2"} in sets
+
+
+def test_optional_singleton_pair_recovery_is_mutual_and_constraint_safe():
+    from face_core.face_grouping import group_embeddings_staged
+
+    basis = _basis(size=32, count=8)
+    a = basis[0]
+    face_ids = ["P1", "P2"]
+    vectors = [a, _variation(a, 0.63, basis[1])]
+    default = group_embeddings_staged(
+        face_ids, vectors, threshold=0.65, weak_threshold=0.64,
+        margin=0.04, core_min_size=3, k_neighbors=2, refine=True,
+    )
+    assert sorted(len(group["face_ids"]) for group in default["groups"]) == [1, 1]
+
+    recovered = group_embeddings_staged(
+        face_ids, vectors, threshold=0.65, weak_threshold=0.64,
+        margin=0.04, core_min_size=3, k_neighbors=2, refine=True,
+        pair_recovery_margin=0.04,
+    )
+    assert [set(group["face_ids"]) for group in recovered["groups"]] == [{"P1", "P2"}]
+    assert recovered["stages"]["D_cluster_refinement"]["recovered_singleton_pairs"] == 1
+
+    blocked = group_embeddings_staged(
+        face_ids, vectors, threshold=0.65, weak_threshold=0.64,
+        margin=0.04, core_min_size=3, k_neighbors=2, refine=True,
+        pair_recovery_margin=0.04, cannot_link=[("P1", "P2")],
+    )
+    assert sorted(len(group["face_ids"]) for group in blocked["groups"]) == [1, 1]
+
+
+def test_ivf_neighbor_index_is_deterministic_and_supports_grouping_backend():
+    from face_core.face_grouping import (
+        _top_k_neighbors,
+        group_embeddings_staged,
+    )
+    from face_core.neighbor_index import build_ivf_index
+
+    basis = _basis(size=64, count=8)
+    rng = np.random.default_rng(31)
+    vectors = []
+    face_ids = []
+    for index in range(96):
+        base = basis[index % 4]
+        noise = rng.normal(size=64).astype(np.float32)
+        noise -= np.dot(noise, base) * base
+        noise /= np.linalg.norm(noise)
+        vector = 0.94 * base + np.sqrt(1 - 0.94**2) * noise
+        vectors.append(vector.astype(np.float32))
+        face_ids.append(f"f{index:03d}")
+    matrix = np.stack(vectors)
+
+    exact_indices, exact_similarities = _top_k_neighbors(matrix, 5)
+    full_index = build_ivf_index(matrix, nlist=4, nprobe=4)
+    ivf_indices, ivf_similarities = full_index.top_k(5)
+    assert np.array_equal(ivf_indices, exact_indices)
+    assert np.allclose(ivf_similarities, exact_similarities, atol=1e-5)
+    rebuilt = build_ivf_index(matrix, nlist=4, nprobe=4)
+    repeat_indices, repeat_similarities = rebuilt.top_k(5)
+    assert np.array_equal(repeat_indices, ivf_indices)
+    assert np.allclose(repeat_similarities, ivf_similarities)
+    assert full_index.build_info["nlist"] == 4
+
+    exact = group_embeddings_staged(
+        face_ids, vectors, threshold=0.80, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5,
+    )
+    approximate = group_embeddings_staged(
+        face_ids, vectors, threshold=0.80, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5,
+        neighbor_backend="ivf", ivf_nlist=4, ivf_nprobe=4,
+    )
+    assert {frozenset(group["face_ids"]) for group in approximate["groups"]} == {
+        frozenset(group["face_ids"]) for group in exact["groups"]
+    }
+    assert approximate["stages"]["B_neighbor_graph"]["neighbor_backend"] == "ivf"
+    assert approximate["stages"]["B_neighbor_graph"]["index"]["nprobe"] == 4
+
+    auto = group_embeddings_staged(
+        face_ids, vectors, threshold=0.80, weak_threshold=0.75,
+        margin=0.05, core_min_size=3, k_neighbors=5,
+        neighbor_backend="auto",
+    )
+    assert auto["stages"]["B_neighbor_graph"]["neighbor_backend"] == "exact"
+    with pytest.raises(ValueError):
+        group_embeddings_staged(
+            face_ids, vectors, threshold=0.80,
+            neighbor_backend="unknown",
+        )
+
