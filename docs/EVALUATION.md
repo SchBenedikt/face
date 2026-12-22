@@ -8,6 +8,7 @@ and [experiment log](reports/FACE_1.8.0_EXPERIMENT_LOG.md), and the
 machine-readable grouping-cache, 100k-scaling and identity-drift results in
 [`benchmarks/nextcloud_grouping_180.json`](benchmarks/nextcloud_grouping_180.json),
 [`benchmarks/scaling_results.json`](benchmarks/scaling_results.json),
+[`benchmarks/ivf_sweep_100k.json`](benchmarks/ivf_sweep_100k.json),
 [`benchmarks/identity_drift_results.json`](benchmarks/identity_drift_results.json)
 and [`benchmarks/synthetic_refinement_ablation.json`](benchmarks/synthetic_refinement_ablation.json).
 The generated [benchmark report](benchmarks/README.md) and
@@ -67,16 +68,23 @@ ranged 0.9627-0.9745 with 4-6 wrong assignments across orders). Synthetic
 embeddings only.
 
 **Grouping scaling (100,000 CASIA-WebFace embeddings, 512-d, raw noisy
-labels):** exact blocked search 123.437 s, P 0.993534 / R 0.782271 / F1
-0.875335; IVF-Flat 32.623 s (3.8x), P 0.993624 / R 0.781890 / F1 0.875132,
-process high-water RSS 1,291 / 1,422 MB (includes archive load). 1k-100k
-rows are in [`benchmarks/scaling_results.json`](benchmarks/scaling_results.json);
-500k/1M were not measured. `neighbor_backend="auto"` uses exact search below
-50,000 faces and IVF at/above it.
+labels):** exact blocked search 117.239 s, P 0.994444 / R 0.681971 / F1
+0.809086; IVF-Flat 29.870 s (3.9x), P 0.994614 / R 0.681239 / F1 0.808627,
+process high-water RSS 1,290 / 1,422 MB (includes archive load); mixed
+clusters 422 -> 376. All rows use the final 1.8.0 default
+`attach_tolerance=0.015`. 1k-100k rows are in
+[`benchmarks/scaling_results.json`](benchmarks/scaling_results.json); the
+100,000-face operating-point sweep (nprobe 8-94 at nlist 316 plus nlist
+128/512; default 316/47) is in
+[`benchmarks/ivf_sweep_100k.json`](benchmarks/ivf_sweep_100k.json); nprobe 8 is
+about 3.1x faster than the default at F1 -0.0022. 500k/1M were not measured.
+`neighbor_backend="auto"` uses exact search below 50,000 faces and IVF
+at/above it.
 
 ```bash
 .venv/bin/python scripts/evaluate_nextcloud_grouping_cache.py
 .venv/bin/python scripts/benchmark_scaling.py
+.venv/bin/python scripts/benchmark_ivf_sweep.py
 .venv/bin/python scripts/benchmark_identity_drift.py
 .venv/bin/python scripts/evaluate_face_search.py --lfw-people --max-images 300 --seed 2026
 ```
@@ -89,7 +97,7 @@ protocol. They do not prove superiority on every real photo collection and
 do not claim a live comparison with Immich. The synthetic grouping rows below
 are retained from the pre-1.8 hybrid report (regenerate with
 `scripts/benchmark_report.py`); see the 1.8.0 section above for current
-grouping-cache, refinement, drift and 100k scaling results.
+grouping-cache, refinement, drift, 100k scaling and IVF sweep results.
 
 ### Headline measured improvements
 

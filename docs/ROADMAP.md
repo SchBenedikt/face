@@ -69,7 +69,7 @@ partially covered, and which remain open.
 
 | # | Item | Status | Evidence and remaining gap |
 | --- | --- | --- | --- |
-| 4.1 | P0 fragmentation in large collections | Partial | Cohesion split and tolerant core refinement raise synthetic recall 0.758 -> 0.916 and fully grouped identities 92 -> 163 of 200. The 100,000-face case is not benchmarked, and 1000 ids x 4 remains fragmented at threshold 0.55 (recall 0.608). |
+| 4.1 | P0 fragmentation in large collections | Partial | Cohesion split and tolerant core refinement raise synthetic recall 0.758 -> 0.916 and fully grouped identities 92 -> 163 of 200. The 100,000-face CASIA case is now measured in 1.8.0 (exact recall 0.6820, IVF recall 0.6812 on raw noisy labels); 1000 ids x 4 remains fragmented at threshold 0.55 (synthetic default recall 0.6466). |
 | 4.2 | P0 false merges at lower thresholds | Partial | On synthetic 400 ids x 8 at 0.45, false-merge clusters fall 44 -> 0; 1000 ids x 4 at 0.45 falls 27 -> 2. Residual false merges remain at some settings and on real photos are unknown. |
 | 4.3 | P0 complete grouping vs false-merge trade-off | Partial | Synthetic recall/precision and threshold trade-offs are measured in the report; the tension is reduced but not solved for rare identities. |
 | 4.4 | P1 merge fragmented identities across groups | Partial | Review proposals and opt-in cluster optimizer score candidate groups; automatic merging is conservative and synthetic-only validated. |
@@ -113,7 +113,7 @@ partially covered, and which remain open.
 | --- | --- | --- | --- |
 | 6.1 | P1 do not present similarity as identity probability | Implemented | Scores are named ranking signals in UI/docs; features text and evaluation state they are not calibrated probabilities. |
 | 6.2 | P1 measure false positives on large search indexes | Partial | ANN recall/latency is measured up to 10,000 synthetic vectors; false positives on large real collections are not measured. |
-| 6.3 | P1 evaluate multi-million embedding search | Open | 1.8.0 measured 100,000 faces with exact vs IVF-Flat grouping (32.6 s vs 123.4 s; recall 0.7819 vs 0.7823 on noisy CASIA labels); no 500k/1M run and no multi-million evaluation. |
+| 6.3 | P1 evaluate multi-million embedding search | Open | 1.8.0 measured 100,000 faces with exact vs IVF-Flat grouping (29.9 s vs 117.2 s, 3.9x; recall 0.6812 vs 0.6820 on noisy CASIA labels; 100k nlist/nprobe sweep recorded); no 500k/1M run and no multi-million evaluation. |
 | 6.4 | P1 unique handling of multi-face queries | Partial | The app supports selecting faces for a query; API behavior for multi-face inputs is not fully benchmarked or specified. |
 | 6.5 | P1 measure approximate vs exact vector search | Implemented | `scripts/benchmark_vector_search.py` and the report compare Chroma top-k against an exact cosine scan (recall@10/50, top-1 match, returned score error) at 1,000 and 10,000 vectors. Recall@10 falls to 0.900 at 10,000, so tuning remains open. |
 | 6.6 | P2 search with multiple reference images | Partial | Named-person matching uses multiple prototypes; ad-hoc multi-image search by unnamed references is limited. |
@@ -126,10 +126,10 @@ partially covered, and which remain open.
 | # | Item | Status | Evidence and remaining gap |
 | --- | --- | --- | --- |
 | 7.1 | P1 improve vector search scaling | Partial | Chroma HNSW is used and latency/ANN recall are measured; 1.8.0 adds a deterministic IVF-Flat grouping neighbor backend (auto at >=50,000 faces) with measured 100k timing/quality; Chroma defaults are not tuned. |
-| 7.2 | P1 end-to-end benchmarks at 100k/1M/millions | Partial | Grouping-only benchmark at 100,000 CASIA faces (512-d) measured (exact 123.4 s, IVF 32.6 s); no end-to-end detection/recognition or 500k/1M benchmark. |
-| 7.3 | P1 measure and bound grouping RAM | Partial | Traced peak memory 280.8 MiB at 24,000 synthetic faces; process high-water RSS 1,291 MB (exact) / 1,422 MB (IVF) at 100,000 archived faces includes archive load and prior sizes; no hard memory cap. |
+| 7.2 | P1 end-to-end benchmarks at 100k/1M/millions | Partial | Grouping-only benchmark at 100,000 CASIA faces (512-d) measured (exact 117.2 s, IVF 29.9 s); no end-to-end detection/recognition or 500k/1M benchmark. |
+| 7.3 | P1 measure and bound grouping RAM | Partial | Traced peak memory 280.8 MiB at 24,000 synthetic faces; process high-water RSS 1,290 MB (exact) / 1,422 MB (IVF) at 100,000 archived faces includes archive load and prior sizes; no hard memory cap. |
 | 7.4 | P1 remove unnecessary quadratic distance work | Implemented | Blocked assignment, bounded union-find merge, block-wise proposal heap and indexed candidate search; tests and benchmark cover these paths. |
-| 7.5 | P1 evaluate ANN methods such as HNSW | Partial | Chroma HNSW recall/latency measured; 1.8.0 evaluated dependency-free IVF-Flat for grouping with exact reranking (100k: ~3.8x faster, P .9936 vs .9935, R .7819 vs .7823); no HNSW for grouping and no exhaustive sweep. |
+| 7.5 | P1 evaluate ANN methods such as HNSW | Partial | Chroma HNSW recall/latency measured; 1.8.0 evaluated dependency-free IVF-Flat for grouping with exact reranking (100k: 3.9x faster, IVF vs exact P .9946 vs .9944, R .6812 vs .6820; 7-point nlist/nprobe sweep at 100k, mixed clusters 376 vs 422); no HNSW for grouping and no 500k/1M sweep. |
 | 7.6 | P1 optimize incremental index updates | Partial | Batch writes and candidate lookup exist; incremental add/update/delete cost is not benchmarked separately. |
 | 7.7 | P1 optimize CPU/GPU batches | Partial | Blocked CPU batches and ONNX runtime exist; no GPU benchmark or automatic tuning. |
 | 7.8 | P1 concurrent index/search/group consistency | Partial | One process per data directory is documented and some atomic-write/migration tests exist; concurrent load tests are missing. |
@@ -285,8 +285,9 @@ partially covered, and which remain open.
 
 1. Run real-data evaluations on authorized local copies (WIDER FACE, CFP-FP, AgeDB,
    IJB-C) and publish results with confidence intervals and missed-face accounting.
-2. Scale the new IVF-Flat grouping backend to 500k/1M faces and tune `ivf_nlist`/`ivf_nprobe`
-   against recall-at-latency and memory; no multi-million measurement exists yet.
+2. Scale the new IVF-Flat grouping backend to 500k/1M faces and extend the 100k
+   `ivf_nlist`/`ivf_nprobe` sweep against recall-at-latency and memory; no multi-million
+   measurement exists yet.
 3. Improve small-identity grouping without raising 2-face false merges, using the
    identity-size benchmark as a guardrail; 1.8.0 bounded refinement raised recall at
    several thresholds with zero added synthetic false merges, but 4-face identities

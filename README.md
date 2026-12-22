@@ -36,8 +36,9 @@ device, no cloud, no account.**
 > 2026 grouping cache (1.8.0), extension fully intact identities rise 683 ->
 > 684 of 712 (pairwise F1 0.9808 -> 0.9813, splits 0, mixed clusters 4) while
 > the original benchmark stays 475/475 intact with 1.000 precision/recall/F1;
-> synthetic 100k CASIA-WebFace grouping is 3.8x faster with IVF (32.6 s vs
-> 123.4 s) at nearly identical precision/recall. The generated
+> 100k CASIA-WebFace grouping is 3.9x faster with IVF (29.9 s vs 117.2 s) at
+> nearly identical precision/recall (P 0.9946 vs 0.9944, R 0.6812 vs 0.6820 on
+> raw noisy labels). The generated
 > [benchmark report](docs/benchmarks/README.md) and
 > [HTML dashboard](docs/benchmarks/dashboard.html) add charts, the pipeline
 > diagram, small-identity breakdowns and ANN recall measurements; these are

@@ -60,9 +60,13 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `"exact"`; `"ivf"`), `ivf_nlist` and `ivf_nprobe`; candidates are
   exact-reranked, returned similarities are exact cosine dots, and diagnostics
   record the backend/index parameters. On 100,000 CASIA-WebFace embeddings
-  (512-d) grouping time fell from **123.4 s** (exact) to **32.6 s** (IVF,
-  3.8x) at nearly unchanged quality (precision 0.993534 -> 0.993624, recall
-  0.782271 -> 0.781890 on raw noisy labels; mixed clusters 464 -> 423).
+  (512-d) with the final `attach_tolerance=0.015`, grouping time fell from
+  **117.2 s** (exact) to **29.9 s** (IVF, 3.9x) at nearly unchanged quality
+  (precision 0.994444 -> 0.994614, recall 0.681971 -> 0.681239, F1 0.809086
+  -> 0.808627 on raw noisy labels; mixed clusters 422 -> 376). A 100,000-face
+  operating-point sweep (`docs/benchmarks/ivf_sweep_100k.json`; nprobe 8-94 at
+  nlist 316 plus nlist 128/512) records the speed/quality trade-off; nprobe 8
+  is about 3.1x faster than the default at F1 -0.0022, so default 316/47 stays.
   Measured 1k-100k results are in `docs/benchmarks/scaling_results.json`;
   1M faces were **not** measured. `GET /faces/groups` and
   `FaceService.suggest_face_groups` expose `neighbor_backend`, `ivf_nlist`
@@ -71,9 +75,11 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `scripts/evaluate_nextcloud_grouping_cache.py` (grouping-only re-evaluation
   with the reference evaluator),
   `scripts/benchmark_scaling.py` (exact/IVF scaling and pairwise quality),
-  `scripts/benchmark_identity_drift.py` (incremental drift simulation),
-  `scripts/benchmark_refinement_ablation.py` (synthetic stage D ablation), and
-  machine-readable results under `docs/benchmarks/`.
+  `scripts/benchmark_ivf_sweep.py` (100,000-face IVF list/probe
+  operating-point sweep), `scripts/benchmark_identity_drift.py` (incremental
+  drift simulation), `scripts/benchmark_refinement_ablation.py` (synthetic
+  stage D ablation), and machine-readable results under `docs/benchmarks/`
+  (including `ivf_sweep_100k.json`).
 
 ### Changed
 
@@ -98,9 +104,11 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   grouping parity, confidence tiers/uncertainty, trust-aware prototypes and
   the `/faces/assign` HTTP endpoint (dry run, apply, policy/history, input
   validation).
-- Full 1.8.0 verification, experiment log, technical report and draft release
+- Full 1.8.0 verification, experiment log, technical report and release
   notes: `docs/reports/FACE_1.8.0_TECHNICAL_REPORT.md`,
   `docs/reports/FACE_1.8.0_EXPERIMENT_LOG.md`, `docs/releases/1.8.0.md`.
+  All committed benchmark artifacts record the final
+  `attach_tolerance=0.015` default.
 
 ## [1.7.0] – 2026-12-21
 
@@ -575,6 +583,11 @@ auto-discovered (including the shared InsightFace `buffalo_l` cache); a
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.8.0]: https://github.com/SchBenedikt/face/releases/tag/v1.8.0
+[1.7.0]: https://github.com/SchBenedikt/face/releases/tag/v1.7.0
+[1.6.0]: https://github.com/SchBenedikt/face/releases/tag/v1.6.0
+[1.5.1]: https://github.com/SchBenedikt/face/releases/tag/v1.5.1
+[1.5.0]: https://github.com/SchBenedikt/face/releases/tag/v1.5.0
 [1.4.0]: https://github.com/SchBenedikt/face/releases/tag/v1.4.0
 [1.3.0]: https://github.com/SchBenedikt/face/releases/tag/v1.3.0
 [1.2.1]: https://github.com/SchBenedikt/face/releases/tag/v1.2.1

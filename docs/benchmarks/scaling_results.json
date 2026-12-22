@@ -10,7 +10,7 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
@@ -29,9 +29,9 @@
       "unassigned_faces": 461
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 263.3,
+    "peak_rss_mb_process_high_water": 263.2,
     "requested_size": 1000,
-    "seconds": 0.0488,
+    "seconds": 0.0499,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 0,
@@ -45,7 +45,7 @@
       "weak_edges": 108
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
+      "attach_tolerance": 0.015,
       "clusters_after": 664,
       "clusters_before": 664,
       "pair_recovery_enabled": false,
@@ -55,12 +55,12 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.005505,
-      "B_neighbor_graph": 0.017964,
-      "C_graph_components": 4.9e-05,
-      "D_cluster_refinement": 0.004334,
+      "A_input": 0.006625,
+      "B_neighbor_graph": 0.020059,
+      "C_graph_components": 6.1e-05,
+      "D_cluster_refinement": 0.004241,
       "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.009091
+      "F_proposal_generation": 0.008494
     },
     "threshold": 0.45,
     "weak_threshold": 0.36
@@ -76,28 +76,28 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
-      "assigned_to_multi_face_group": 4225,
-      "clusters": 1635,
+      "assigned_to_multi_face_group": 4217,
+      "clusters": 1643,
       "mixed_clusters": 23,
-      "mixed_faces": 172,
+      "mixed_faces": 171,
       "multi_face_groups": 860,
-      "pairwise_f1": 0.939419,
-      "pairwise_precision": 0.99081,
-      "pairwise_recall": 0.893095,
-      "predicted_pairs": 16214,
-      "singleton_groups": 775,
+      "pairwise_f1": 0.934367,
+      "pairwise_precision": 0.990779,
+      "pairwise_recall": 0.884034,
+      "predicted_pairs": 16050,
+      "singleton_groups": 783,
       "true_pairs": 17988,
-      "true_positive_pairs": 16065,
-      "unassigned_faces": 775
+      "true_positive_pairs": 15902,
+      "unassigned_faces": 783
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 436.5,
+    "peak_rss_mb_process_high_water": 436.3,
     "requested_size": 5000,
-    "seconds": 0.4537,
+    "seconds": 0.5169,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 0,
@@ -111,8 +111,8 @@
       "weak_edges": 2407
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 1635,
+      "attach_tolerance": 0.015,
+      "clusters_after": 1643,
       "clusters_before": 1654,
       "pair_recovery_enabled": false,
       "pair_recovery_margin": null,
@@ -121,12 +121,12 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.029445,
-      "B_neighbor_graph": 0.334761,
-      "C_graph_components": 0.000652,
-      "D_cluster_refinement": 0.028324,
+      "A_input": 0.04056,
+      "B_neighbor_graph": 0.383358,
+      "C_graph_components": 0.000496,
+      "D_cluster_refinement": 0.028827,
       "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.026498
+      "F_proposal_generation": 0.027532
     },
     "threshold": 0.45,
     "weak_threshold": 0.36
@@ -142,28 +142,28 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
-      "assigned_to_multi_face_group": 9115,
-      "clusters": 2131,
+      "assigned_to_multi_face_group": 9040,
+      "clusters": 2206,
       "mixed_clusters": 47,
-      "mixed_faces": 502,
+      "mixed_faces": 497,
       "multi_face_groups": 1246,
-      "pairwise_f1": 0.937989,
-      "pairwise_precision": 0.99147,
-      "pairwise_recall": 0.889982,
-      "predicted_pairs": 65533,
-      "singleton_groups": 885,
+      "pairwise_f1": 0.91716,
+      "pairwise_precision": 0.991187,
+      "pairwise_recall": 0.853423,
+      "predicted_pairs": 62859,
+      "singleton_groups": 960,
       "true_pairs": 73006,
-      "true_positive_pairs": 64974,
-      "unassigned_faces": 885
+      "true_positive_pairs": 62305,
+      "unassigned_faces": 960
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 511.8,
+    "peak_rss_mb_process_high_water": 508.4,
     "requested_size": 10000,
-    "seconds": 1.4846,
+    "seconds": 1.4608,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 0,
@@ -177,8 +177,8 @@
       "weak_edges": 5478
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 2131,
+      "attach_tolerance": 0.015,
+      "clusters_after": 2206,
       "clusters_before": 2229,
       "pair_recovery_enabled": false,
       "pair_recovery_margin": null,
@@ -187,12 +187,12 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.064807,
-      "B_neighbor_graph": 1.294992,
-      "C_graph_components": 0.001806,
-      "D_cluster_refinement": 0.027928,
+      "A_input": 0.059854,
+      "B_neighbor_graph": 1.272689,
+      "C_graph_components": 0.001908,
+      "D_cluster_refinement": 0.032435,
       "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.050733
+      "F_proposal_generation": 0.049217
     },
     "threshold": 0.45,
     "weak_threshold": 0.36
@@ -208,28 +208,28 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
-      "assigned_to_multi_face_group": 18856,
-      "clusters": 2773,
-      "mixed_clusters": 88,
-      "mixed_faces": 1828,
+      "assigned_to_multi_face_group": 18483,
+      "clusters": 3146,
+      "mixed_clusters": 83,
+      "mixed_faces": 1508,
       "multi_face_groups": 1629,
-      "pairwise_f1": 0.923887,
-      "pairwise_precision": 0.991458,
-      "pairwise_recall": 0.864938,
-      "predicted_pairs": 257664,
-      "singleton_groups": 1144,
+      "pairwise_f1": 0.882595,
+      "pairwise_precision": 0.992039,
+      "pairwise_recall": 0.7949,
+      "predicted_pairs": 236661,
+      "singleton_groups": 1517,
       "true_pairs": 295354,
-      "true_positive_pairs": 255463,
-      "unassigned_faces": 1144
+      "true_positive_pairs": 234777,
+      "unassigned_faces": 1517
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 568.3,
+    "peak_rss_mb_process_high_water": 566.9,
     "requested_size": 20000,
-    "seconds": 5.6501,
+    "seconds": 5.9256,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 0,
@@ -243,8 +243,8 @@
       "weak_edges": 9759
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 2773,
+      "attach_tolerance": 0.015,
+      "clusters_after": 3146,
       "clusters_before": 3225,
       "pair_recovery_enabled": false,
       "pair_recovery_margin": null,
@@ -253,12 +253,12 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.126736,
-      "B_neighbor_graph": 5.250267,
-      "C_graph_components": 0.004458,
-      "D_cluster_refinement": 0.100077,
+      "A_input": 0.1328,
+      "B_neighbor_graph": 5.432967,
+      "C_graph_components": 0.004576,
+      "D_cluster_refinement": 0.173852,
       "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.081224
+      "F_proposal_generation": 0.08692
     },
     "threshold": 0.45,
     "weak_threshold": 0.36
@@ -274,28 +274,28 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
-      "assigned_to_multi_face_group": 95690,
-      "clusters": 7629,
-      "mixed_clusters": 464,
-      "mixed_faces": 23407,
+      "assigned_to_multi_face_group": 91181,
+      "clusters": 12138,
+      "mixed_clusters": 422,
+      "mixed_faces": 17167,
       "multi_face_groups": 3319,
-      "pairwise_f1": 0.875335,
-      "pairwise_precision": 0.993534,
-      "pairwise_recall": 0.782271,
-      "predicted_pairs": 5710587,
-      "singleton_groups": 4310,
+      "pairwise_f1": 0.809086,
+      "pairwise_precision": 0.994444,
+      "pairwise_recall": 0.681971,
+      "predicted_pairs": 4973838,
+      "singleton_groups": 8819,
       "true_pairs": 7252810,
-      "true_positive_pairs": 5673660,
-      "unassigned_faces": 4310
+      "true_positive_pairs": 4946204,
+      "unassigned_faces": 8819
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 1290.8,
+    "peak_rss_mb_process_high_water": 1290.4,
     "requested_size": 100000,
-    "seconds": 123.4371,
+    "seconds": 117.2386,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 5,
@@ -309,8 +309,8 @@
       "weak_edges": 17145
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 7629,
+      "attach_tolerance": 0.015,
+      "clusters_after": 12138,
       "clusters_before": 12649,
       "pair_recovery_enabled": false,
       "pair_recovery_margin": null,
@@ -319,243 +319,12 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.731995,
-      "B_neighbor_graph": 120.551105,
-      "C_graph_components": 0.028247,
-      "D_cluster_refinement": 1.319705,
-      "E_constraint_application": 2e-06,
-      "F_proposal_generation": 0.35542
-    },
-    "threshold": 0.45,
-    "weak_threshold": 0.36
-  },
-  {
-    "backend_requested": "ivf",
-    "backend_used": "ivf",
-    "core_min_size": 3,
-    "effective_size": 10000,
-    "hardware": {
-      "numpy": "2.5.4",
-      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
-      "processor": "aarch64",
-      "python": "3.12.14"
-    },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
-    "k_neighbors": 20,
-    "margin": 0.04,
-    "metrics": {
-      "assigned_to_multi_face_group": 8892,
-      "clusters": 2276,
-      "mixed_clusters": 45,
-      "mixed_faces": 491,
-      "multi_face_groups": 1168,
-      "pairwise_f1": 0.935806,
-      "pairwise_precision": 0.991569,
-      "pairwise_recall": 0.885982,
-      "predicted_pairs": 65232,
-      "singleton_groups": 1108,
-      "true_pairs": 73006,
-      "true_positive_pairs": 64682,
-      "unassigned_faces": 1108
-    },
-    "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 371.0,
-    "requested_size": 10000,
-    "seconds": 1.0391,
-    "seed": 0,
-    "stage_b": {
-      "bridge_removed": 0,
-      "candidate_edges": 96994,
-      "index": {
-        "backend": "ivf",
-        "dimension": 512,
-        "faces": 10000,
-        "iterations": 6,
-        "max_cell_size": 177,
-        "mean_cell_size": 100.0,
-        "nlist": 100,
-        "nonempty_cells": 100,
-        "nprobe": 15,
-        "sample_size": 10000
-      },
-      "mutual_edges": 42137,
-      "neighbor_backend": "ivf",
-      "neighbors": 20,
-      "strong_edges": 37183,
-      "weak_attachments": 251,
-      "weak_edges": 4954
-    },
-    "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 2276,
-      "clusters_before": 2419,
-      "pair_recovery_enabled": false,
-      "pair_recovery_margin": null,
-      "pair_recovery_threshold": null,
-      "recovered_singleton_pairs": 0,
-      "skipped": false
-    },
-    "stage_seconds": {
-      "A_input": 0.071494,
-      "B_neighbor_graph": 0.812015,
-      "C_graph_components": 0.001901,
-      "D_cluster_refinement": 0.061064,
-      "E_constraint_application": 2e-06,
-      "F_proposal_generation": 0.04381
-    },
-    "threshold": 0.45,
-    "weak_threshold": 0.36
-  },
-  {
-    "backend_requested": "ivf",
-    "backend_used": "ivf",
-    "core_min_size": 3,
-    "effective_size": 20000,
-    "hardware": {
-      "numpy": "2.5.4",
-      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
-      "processor": "aarch64",
-      "python": "3.12.14"
-    },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
-    "k_neighbors": 20,
-    "margin": 0.04,
-    "metrics": {
-      "assigned_to_multi_face_group": 18668,
-      "clusters": 2936,
-      "mixed_clusters": 83,
-      "mixed_faces": 1793,
-      "multi_face_groups": 1604,
-      "pairwise_f1": 0.922578,
-      "pairwise_precision": 0.991562,
-      "pairwise_recall": 0.862568,
-      "predicted_pairs": 256931,
-      "singleton_groups": 1332,
-      "true_pairs": 295354,
-      "true_positive_pairs": 254763,
-      "unassigned_faces": 1332
-    },
-    "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 497.2,
-    "requested_size": 20000,
-    "seconds": 2.7749,
-    "seed": 0,
-    "stage_b": {
-      "bridge_removed": 0,
-      "candidate_edges": 263598,
-      "index": {
-        "backend": "ivf",
-        "dimension": 512,
-        "faces": 20000,
-        "iterations": 6,
-        "max_cell_size": 290,
-        "mean_cell_size": 141.84,
-        "nlist": 141,
-        "nonempty_cells": 141,
-        "nprobe": 21,
-        "sample_size": 20000
-      },
-      "mutual_edges": 97046,
-      "neighbor_backend": "ivf",
-      "neighbors": 20,
-      "strong_edges": 88751,
-      "weak_attachments": 365,
-      "weak_edges": 8295
-    },
-    "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 2936,
-      "clusters_before": 3503,
-      "pair_recovery_enabled": false,
-      "pair_recovery_margin": null,
-      "pair_recovery_threshold": null,
-      "recovered_singleton_pairs": 0,
-      "skipped": false
-    },
-    "stage_seconds": {
-      "A_input": 0.124751,
-      "B_neighbor_graph": 1.942223,
-      "C_graph_components": 0.004782,
-      "D_cluster_refinement": 0.462799,
-      "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.12943
-    },
-    "threshold": 0.45,
-    "weak_threshold": 0.36
-  },
-  {
-    "backend_requested": "ivf",
-    "backend_used": "ivf",
-    "core_min_size": 3,
-    "effective_size": 100000,
-    "hardware": {
-      "numpy": "2.5.4",
-      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
-      "processor": "aarch64",
-      "python": "3.12.14"
-    },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
-    "k_neighbors": 20,
-    "margin": 0.04,
-    "metrics": {
-      "assigned_to_multi_face_group": 95466,
-      "clusters": 7806,
-      "mixed_clusters": 423,
-      "mixed_faces": 23199,
-      "multi_face_groups": 3272,
-      "pairwise_f1": 0.875132,
-      "pairwise_precision": 0.993624,
-      "pairwise_recall": 0.78189,
-      "predicted_pairs": 5707289,
-      "singleton_groups": 4534,
-      "true_pairs": 7252810,
-      "true_positive_pairs": 5670899,
-      "unassigned_faces": 4534
-    },
-    "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 1422.0,
-    "requested_size": 100000,
-    "seconds": 32.6227,
-    "seed": 0,
-    "stage_b": {
-      "bridge_removed": 4,
-      "candidate_edges": 1837718,
-      "index": {
-        "backend": "ivf",
-        "dimension": 512,
-        "faces": 100000,
-        "iterations": 6,
-        "max_cell_size": 753,
-        "mean_cell_size": 316.46,
-        "nlist": 316,
-        "nonempty_cells": 316,
-        "nprobe": 47,
-        "sample_size": 30000
-      },
-      "mutual_edges": 463383,
-      "neighbor_backend": "ivf",
-      "neighbors": 20,
-      "strong_edges": 449831,
-      "weak_attachments": 661,
-      "weak_edges": 13552
-    },
-    "stage_d": {
-      "attach_tolerance": 0.02,
-      "clusters_after": 7806,
-      "clusters_before": 12975,
-      "pair_recovery_enabled": false,
-      "pair_recovery_margin": null,
-      "pair_recovery_threshold": null,
-      "recovered_singleton_pairs": 0,
-      "skipped": false
-    },
-    "stage_seconds": {
-      "A_input": 0.693234,
-      "B_neighbor_graph": 29.620673,
-      "C_graph_components": 0.028335,
-      "D_cluster_refinement": 1.459583,
-      "E_constraint_application": 2e-06,
-      "F_proposal_generation": 0.305674
+      "A_input": 0.748139,
+      "B_neighbor_graph": 114.543987,
+      "C_graph_components": 0.03392,
+      "D_cluster_refinement": 0.794157,
+      "E_constraint_application": 1e-05,
+      "F_proposal_generation": 0.57776
     },
     "threshold": 0.45,
     "weak_threshold": 0.36
@@ -571,7 +340,7 @@
       "processor": "aarch64",
       "python": "3.12.14"
     },
-    "input": "datasets/cache/large_scale_100k/casia_100k.npz",
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
     "k_neighbors": 20,
     "margin": 0.04,
     "metrics": {
@@ -590,9 +359,9 @@
       "unassigned_faces": 486
     },
     "pair_recovery_margin": null,
-    "peak_rss_mb_process_high_water": 262.4,
+    "peak_rss_mb_process_high_water": 262.2,
     "requested_size": 1000,
-    "seconds": 0.1003,
+    "seconds": 0.0691,
     "seed": 0,
     "stage_b": {
       "bridge_removed": 0,
@@ -617,7 +386,7 @@
       "weak_edges": 99
     },
     "stage_d": {
-      "attach_tolerance": 0.02,
+      "attach_tolerance": 0.015,
       "clusters_after": 677,
       "clusters_before": 677,
       "pair_recovery_enabled": false,
@@ -627,12 +396,243 @@
       "skipped": false
     },
     "stage_seconds": {
-      "A_input": 0.006114,
-      "B_neighbor_graph": 0.066194,
-      "C_graph_components": 5.2e-05,
-      "D_cluster_refinement": 0.004345,
+      "A_input": 0.006307,
+      "B_neighbor_graph": 0.037917,
+      "C_graph_components": 5e-05,
+      "D_cluster_refinement": 0.004623,
       "E_constraint_application": 1e-06,
-      "F_proposal_generation": 0.011037
+      "F_proposal_generation": 0.00895
+    },
+    "threshold": 0.45,
+    "weak_threshold": 0.36
+  },
+  {
+    "backend_requested": "ivf",
+    "backend_used": "ivf",
+    "core_min_size": 3,
+    "effective_size": 10000,
+    "hardware": {
+      "numpy": "2.5.4",
+      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
+      "processor": "aarch64",
+      "python": "3.12.14"
+    },
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
+    "k_neighbors": 20,
+    "margin": 0.04,
+    "metrics": {
+      "assigned_to_multi_face_group": 8797,
+      "clusters": 2371,
+      "mixed_clusters": 45,
+      "mixed_faces": 486,
+      "multi_face_groups": 1168,
+      "pairwise_f1": 0.913839,
+      "pairwise_precision": 0.99127,
+      "pairwise_recall": 0.847629,
+      "predicted_pairs": 62427,
+      "singleton_groups": 1203,
+      "true_pairs": 73006,
+      "true_positive_pairs": 61882,
+      "unassigned_faces": 1203
+    },
+    "pair_recovery_margin": null,
+    "peak_rss_mb_process_high_water": 371.0,
+    "requested_size": 10000,
+    "seconds": 1.0387,
+    "seed": 0,
+    "stage_b": {
+      "bridge_removed": 0,
+      "candidate_edges": 96994,
+      "index": {
+        "backend": "ivf",
+        "dimension": 512,
+        "faces": 10000,
+        "iterations": 6,
+        "max_cell_size": 177,
+        "mean_cell_size": 100.0,
+        "nlist": 100,
+        "nonempty_cells": 100,
+        "nprobe": 15,
+        "sample_size": 10000
+      },
+      "mutual_edges": 42137,
+      "neighbor_backend": "ivf",
+      "neighbors": 20,
+      "strong_edges": 37183,
+      "weak_attachments": 251,
+      "weak_edges": 4954
+    },
+    "stage_d": {
+      "attach_tolerance": 0.015,
+      "clusters_after": 2371,
+      "clusters_before": 2419,
+      "pair_recovery_enabled": false,
+      "pair_recovery_margin": null,
+      "pair_recovery_threshold": null,
+      "recovered_singleton_pairs": 0,
+      "skipped": false
+    },
+    "stage_seconds": {
+      "A_input": 0.073322,
+      "B_neighbor_graph": 0.800711,
+      "C_graph_components": 0.001888,
+      "D_cluster_refinement": 0.06202,
+      "E_constraint_application": 1e-06,
+      "F_proposal_generation": 0.045324
+    },
+    "threshold": 0.45,
+    "weak_threshold": 0.36
+  },
+  {
+    "backend_requested": "ivf",
+    "backend_used": "ivf",
+    "core_min_size": 3,
+    "effective_size": 20000,
+    "hardware": {
+      "numpy": "2.5.4",
+      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
+      "processor": "aarch64",
+      "python": "3.12.14"
+    },
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
+    "k_neighbors": 20,
+    "margin": 0.04,
+    "metrics": {
+      "assigned_to_multi_face_group": 18246,
+      "clusters": 3358,
+      "mixed_clusters": 78,
+      "mixed_faces": 1473,
+      "multi_face_groups": 1604,
+      "pairwise_f1": 0.880254,
+      "pairwise_precision": 0.992131,
+      "pairwise_recall": 0.791051,
+      "predicted_pairs": 235493,
+      "singleton_groups": 1754,
+      "true_pairs": 295354,
+      "true_positive_pairs": 233640,
+      "unassigned_faces": 1754
+    },
+    "pair_recovery_margin": null,
+    "peak_rss_mb_process_high_water": 498.0,
+    "requested_size": 20000,
+    "seconds": 2.2108,
+    "seed": 0,
+    "stage_b": {
+      "bridge_removed": 0,
+      "candidate_edges": 263598,
+      "index": {
+        "backend": "ivf",
+        "dimension": 512,
+        "faces": 20000,
+        "iterations": 6,
+        "max_cell_size": 290,
+        "mean_cell_size": 141.84,
+        "nlist": 141,
+        "nonempty_cells": 141,
+        "nprobe": 21,
+        "sample_size": 20000
+      },
+      "mutual_edges": 97046,
+      "neighbor_backend": "ivf",
+      "neighbors": 20,
+      "strong_edges": 88751,
+      "weak_attachments": 365,
+      "weak_edges": 8295
+    },
+    "stage_d": {
+      "attach_tolerance": 0.015,
+      "clusters_after": 3358,
+      "clusters_before": 3503,
+      "pair_recovery_enabled": false,
+      "pair_recovery_margin": null,
+      "pair_recovery_threshold": null,
+      "recovered_singleton_pairs": 0,
+      "skipped": false
+    },
+    "stage_seconds": {
+      "A_input": 0.117593,
+      "B_neighbor_graph": 1.855324,
+      "C_graph_components": 0.004694,
+      "D_cluster_refinement": 0.073822,
+      "E_constraint_application": 1e-06,
+      "F_proposal_generation": 0.079261
+    },
+    "threshold": 0.45,
+    "weak_threshold": 0.36
+  },
+  {
+    "backend_requested": "ivf",
+    "backend_used": "ivf",
+    "core_min_size": 3,
+    "effective_size": 100000,
+    "hardware": {
+      "numpy": "2.5.4",
+      "platform": "Linux-7.3.0-15-generic-aarch64-with-glibc2.44",
+      "processor": "aarch64",
+      "python": "3.12.14"
+    },
+    "input": "../../datasets/cache/large_scale_100k/casia_100k.npz",
+    "k_neighbors": 20,
+    "margin": 0.04,
+    "metrics": {
+      "assigned_to_multi_face_group": 90875,
+      "clusters": 12397,
+      "mixed_clusters": 376,
+      "mixed_faces": 16840,
+      "multi_face_groups": 3272,
+      "pairwise_f1": 0.808627,
+      "pairwise_precision": 0.994614,
+      "pairwise_recall": 0.681239,
+      "predicted_pairs": 4967656,
+      "singleton_groups": 9125,
+      "true_pairs": 7252810,
+      "true_positive_pairs": 4940900,
+      "unassigned_faces": 9125
+    },
+    "pair_recovery_margin": null,
+    "peak_rss_mb_process_high_water": 1421.9,
+    "requested_size": 100000,
+    "seconds": 29.8698,
+    "seed": 0,
+    "stage_b": {
+      "bridge_removed": 4,
+      "candidate_edges": 1837718,
+      "index": {
+        "backend": "ivf",
+        "dimension": 512,
+        "faces": 100000,
+        "iterations": 6,
+        "max_cell_size": 753,
+        "mean_cell_size": 316.46,
+        "nlist": 316,
+        "nonempty_cells": 316,
+        "nprobe": 47,
+        "sample_size": 30000
+      },
+      "mutual_edges": 463383,
+      "neighbor_backend": "ivf",
+      "neighbors": 20,
+      "strong_edges": 449831,
+      "weak_attachments": 661,
+      "weak_edges": 13552
+    },
+    "stage_d": {
+      "attach_tolerance": 0.015,
+      "clusters_after": 12397,
+      "clusters_before": 12975,
+      "pair_recovery_enabled": false,
+      "pair_recovery_margin": null,
+      "pair_recovery_threshold": null,
+      "recovered_singleton_pairs": 0,
+      "skipped": false
+    },
+    "stage_seconds": {
+      "A_input": 0.770831,
+      "B_neighbor_graph": 27.054431,
+      "C_graph_components": 0.02593,
+      "D_cluster_refinement": 0.784618,
+      "E_constraint_application": 2e-06,
+      "F_proposal_generation": 0.688031
     },
     "threshold": 0.45,
     "weak_threshold": 0.36

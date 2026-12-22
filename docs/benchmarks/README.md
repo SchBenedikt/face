@@ -5,12 +5,14 @@ Open [`dashboard.html`](dashboard.html) in a browser for the standalone visual r
 
 - **1.8.0 machine-readable data:** [`nextcloud_grouping_180.json`](nextcloud_grouping_180.json),
   [`scaling_results.json`](scaling_results.json),
+  [`ivf_sweep_100k.json`](ivf_sweep_100k.json),
   [`identity_drift_results.json`](identity_drift_results.json),
   [`synthetic_refinement_ablation.json`](synthetic_refinement_ablation.json)
 - Pre-1.8 synthetic report data: [`results.json`](results.json)
 - Roadmap status and open items: [`../ROADMAP.md`](../ROADMAP.md)
 - Reproduce 1.8.0 artifacts: `scripts/evaluate_nextcloud_grouping_cache.py`,
-  `scripts/benchmark_scaling.py`, `scripts/benchmark_identity_drift.py`,
+  `scripts/benchmark_scaling.py`, `scripts/benchmark_ivf_sweep.py`,
+  `scripts/benchmark_identity_drift.py`,
   and `scripts/benchmark_refinement_ablation.py`
   (see [`../reports/FACE_1.8.0_TECHNICAL_REPORT.md`](../reports/FACE_1.8.0_TECHNICAL_REPORT.md)).
 - Regenerate the older synthetic hybrid charts: `.venv/bin/python scripts/benchmark_report.py`.
@@ -57,14 +59,37 @@ one face with `attach_tolerance=0.015` plus max-affinity guard.
 
 | Faces | Exact time | IVF time | Exact P / R / F1 | IVF P / R / F1 | High-water RSS exact / IVF |
 | ---: | ---: | ---: | --- | --- | --- |
-| 1,000 | 0.049 s | 0.100 s | 0.989882 / 0.867061 / 0.924409 | 0.989637 / 0.846381 / 0.912420 | 263.3 / 262.4 MB |
-| 5,000 | 0.454 s | not run | 0.990810 / 0.893095 / 0.939419 | - | 436.5 MB |
-| 10,000 | 1.485 s | 1.039 s | 0.991470 / 0.889982 / 0.937989 | 0.991569 / 0.885982 / 0.935806 | 511.8 / 371.0 MB |
-| 20,000 | 5.650 s | 2.775 s | 0.991458 / 0.864938 / 0.923887 | 0.991562 / 0.862568 / 0.922578 | 568.3 / 497.2 MB |
-| 100,000 | 123.437 s | **32.623 s** | 0.993534 / 0.782271 / 0.875335 | **0.993624 / 0.781890 / 0.875132** | 1290.8 / 1422.0 MB |
+| 1,000 | 0.050 s | 0.069 s | 0.989882 / 0.867061 / 0.924409 | 0.989637 / 0.846381 / 0.912420 | 263.2 / 262.2 MB |
+| 5,000 | 0.517 s | not run | 0.990779 / 0.884034 / 0.934367 | - | 436.3 MB |
+| 10,000 | 1.461 s | 1.039 s | 0.991187 / 0.853423 / 0.917160 | 0.991270 / 0.847629 / 0.913839 | 508.4 / 371.0 MB |
+| 20,000 | 5.926 s | 2.211 s | 0.992039 / 0.794900 / 0.882595 | 0.992131 / 0.791051 / 0.880254 | 566.9 / 498.0 MB |
+| 100,000 | 117.239 s | **29.870 s** | 0.994444 / 0.681971 / 0.809086 | **0.994614 / 0.681239 / 0.808627** | 1290.4 / 1421.9 MB |
 
 RSS is process high-water and includes archive load/prior sizes. 500k/1M not
-measured. Raw labels (noisy CASIA) were not cleaned for the scaling benchmark.
+measured. Raw labels (noisy CASIA) were not cleaned for the scaling benchmark;
+all rows use the final 1.8.0 default `attach_tolerance=0.015`.
+
+**IVF operating-point sweep at 100,000 faces** (`scripts/benchmark_ivf_sweep.py`,
+[`ivf_sweep_100k.json`](ivf_sweep_100k.json); same archive/seed/grouping
+parameters):
+
+| nlist / nprobe | Time | P / R / F1 | Mixed clusters |
+| --- | ---: | --- | ---: |
+| 316 / 8 | 10.302 s | 0.994964 / 0.677970 / 0.806434 | 324 |
+| 316 / 16 | 14.594 s | 0.994750 / 0.679289 / 0.807296 | 333 |
+| 316 / 32 | 21.665 s | 0.994717 / 0.680823 / 0.808368 | 358 |
+| **316 / 47 (auto default)** | **32.291 s** | **0.994614 / 0.681239 / 0.808627** | **376** |
+| 316 / 94 | 53.430 s | 0.994553 / 0.681672 / 0.808912 | 400 |
+| 128 / 19 | 24.343 s | 0.994805 / 0.679745 / 0.807636 | 367 |
+| 512 / 77 | 33.816 s | 0.994497 / 0.681579 / 0.808828 | 393 |
+
+The sweep default row reproduces the scaling IVF 100k metrics exactly; timings
+vary with host load. Lowering nprobe to 8 is about 3.1x faster than the default
+with F1 -0.0022 and fewer mixed clusters (324); nprobe 32 takes 21.7 s at F1
+0.808368; raising to nprobe 94 or nlist 512 costs more time for at most +0.0003
+F1 on these noisy raw labels. The default 316 / 47 remains the balanced choice.
+Peak RSS in the sweep JSON rises from 1418.6 to 1622.9 MB because process
+high-water includes earlier configurations in the same run.
 
 ### Identity drift (synthetic, 3 arrival orders)
 

@@ -170,25 +170,46 @@ measures grouping with exact blocked cosine search versus the IVF-Flat backend
 
 | Faces | Backend | Time | Pairwise P / R / F1 | Process peak RSS* | IVF nlist / nprobe |
 | ---: | --- | ---: | --- | ---: | --- |
-| 1,000 | exact | 0.049 s | 0.989882 / 0.867061 / 0.924409 | 263.3 MB | - |
-| 1,000 | IVF | 0.100 s | 0.989637 / 0.846381 / 0.912420 | 262.4 MB | 32 / 8 |
-| 5,000 | exact | 0.454 s | 0.990810 / 0.893095 / 0.939419 | 436.5 MB | - |
-| 10,000 | exact | 1.485 s | 0.991470 / 0.889982 / 0.937989 | 511.8 MB | - |
-| 10,000 | IVF | 1.039 s | 0.991569 / 0.885982 / 0.935806 | 371.0 MB | 100 / 15 |
-| 20,000 | exact | 5.650 s | 0.991458 / 0.864938 / 0.923887 | 568.3 MB | - |
-| 20,000 | IVF | 2.775 s | 0.991562 / 0.862568 / 0.922578 | 497.2 MB | 141 / 21 |
-| **100,000** | **exact** | **123.437 s** | **0.993534 / 0.782271 / 0.875335** | **1290.8 MB** | - |
-| **100,000** | **IVF** | **32.623 s** | **0.993624 / 0.781890 / 0.875132** | **1422.0 MB** | **316 / 47** |
+| 1,000 | exact | 0.050 s | 0.989882 / 0.867061 / 0.924409 | 263.2 MB | - |
+| 1,000 | IVF | 0.069 s | 0.989637 / 0.846381 / 0.912420 | 262.2 MB | 32 / 8 |
+| 5,000 | exact | 0.517 s | 0.990779 / 0.884034 / 0.934367 | 436.3 MB | - |
+| 10,000 | exact | 1.461 s | 0.991187 / 0.853423 / 0.917160 | 508.4 MB | - |
+| 10,000 | IVF | 1.039 s | 0.991270 / 0.847629 / 0.913839 | 371.0 MB | 100 / 15 |
+| 20,000 | exact | 5.926 s | 0.992039 / 0.794900 / 0.882595 | 566.9 MB | - |
+| 20,000 | IVF | 2.211 s | 0.992131 / 0.791051 / 0.880254 | 498.0 MB | 141 / 21 |
+| **100,000** | **exact** | **117.239 s** | **0.994444 / 0.681971 / 0.809086** | **1290.4 MB** | - |
+| **100,000** | **IVF** | **29.870 s** | **0.994614 / 0.681239 / 0.808627** | **1421.9 MB** | **316 / 47** |
 
 \*Process high-water RSS includes loading the full `.npz` archive and, for
 rows run after smaller sizes in the same process, prior allocations; it is an
-upper bound, not a per-stage heap measurement. At 100k faces IVF is 3.8x
-faster with +0.00009 precision and -0.00038 recall (F1 -0.00020). Exact
-search stays the default below 50k because shallow lists there can lose more
-recall for little time gain (1k IVF recall -0.0207). No 500k/1M run was
-measured; the O(N log N)-style index is expected to help more as N grows, but
-that is an extrapolation, not a claim. Details:
+upper bound, not a per-stage heap measurement. At 100k faces IVF is 3.9x
+faster with +0.00017 precision and -0.00073 recall (F1 -0.00046) and fewer
+mixed clusters (422 -> 376). Exact search stays the default below 50k because
+shallow lists there can lose more recall for little time gain (1k IVF recall
+-0.0207). All rows use the final 1.8.0 default `attach_tolerance=0.015`. No
+500k/1M run was measured; the O(N log N)-style index is expected to help more
+as N grows, but that is an extrapolation, not a claim. Details:
 [`benchmarks/scaling_results.json`](benchmarks/scaling_results.json).
+
+**100,000-face IVF operating-point sweep** (`scripts/benchmark_ivf_sweep.py`,
+[`benchmarks/ivf_sweep_100k.json`](benchmarks/ivf_sweep_100k.json), same
+archive/seed/grouping parameters):
+
+| nlist / nprobe | Time | Pairwise P / R / F1 | Mixed clusters |
+| --- | ---: | --- | ---: |
+| 316 / 8 | 10.302 s | 0.994964 / 0.677970 / 0.806434 | 324 |
+| 316 / 16 | 14.594 s | 0.994750 / 0.679289 / 0.807296 | 333 |
+| 316 / 32 | 21.665 s | 0.994717 / 0.680823 / 0.808368 | 358 |
+| **316 / 47 (auto default)** | **32.291 s** | **0.994614 / 0.681239 / 0.808627** | **376** |
+| 316 / 94 | 53.430 s | 0.994553 / 0.681672 / 0.808912 | 400 |
+| 128 / 19 | 24.343 s | 0.994805 / 0.679745 / 0.807636 | 367 |
+| 512 / 77 | 33.816 s | 0.994497 / 0.681579 / 0.808828 | 393 |
+
+The default row reproduces the scaling IVF metrics exactly. Lowering nprobe
+to 8 is about 3.1x faster than the default with F1 -0.0022; raising nprobe to
+94 costs about 65% more time for F1 +0.0003, so the default 316 / 47 remains
+the balanced choice. Sweep peak RSS rises from 1418.6 to 1622.9 MB because the
+process high-water mark includes earlier configurations.
 
 Small identities (e.g. 4 faces each at threshold 0.55) remain the main
 fragmentation weakness: recall 0.6466 and 385/1000 fragmented identities in

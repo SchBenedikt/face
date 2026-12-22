@@ -122,11 +122,12 @@ algorithm mechanics, not real-photo accuracy.
   `datasets/cache/large_scale_100k/casia_100k.npz`, 512-d, raw labels,
   deterministic subsample seed 0, threshold 0.45, weak 0.36, margin 0.04,
   core 3, k=20.
-- **Results:** exact vs IVF: 1,000 faces 0.049 s vs 0.100 s (IVF recall loss
-  0.0207); 10,000 1.485 s vs 1.039 s; 20,000 5.650 s vs 2.775 s; 100,000
-  **123.437 s vs 32.623 s (3.8x)**, P 0.993534 vs 0.993624, R 0.782271 vs
-  0.781890, F1 0.875335 vs 0.875132, mixed clusters 464 vs 423. Process
-  high-water RSS 1,290.8 MB exact / 1,422.0 MB IVF (includes archive loading
+- **Results (final default `attach_tolerance=0.015`; regenerated in E14):**
+  exact vs IVF: 1,000 faces 0.050 s vs 0.069 s (IVF recall loss 0.0207);
+  10,000 1.461 s vs 1.039 s; 20,000 5.926 s vs 2.211 s; 100,000
+  **117.239 s vs 29.870 s (3.9x)**, P 0.994444 vs 0.994614, R 0.681971 vs
+  0.681239, F1 0.809086 vs 0.808627, mixed clusters 422 vs 376. Process
+  high-water RSS 1,290.4 MB exact / 1,421.9 MB IVF (includes archive loading
   and prior sizes in the shared process).
 - **Regression/cost:** shallow lists lose recall in IVF (1k -0.0207), and IVF
   setup costs more time below ~10k; auto threshold 50k keeps exact search for
@@ -221,3 +222,47 @@ algorithm mechanics, not real-photo accuracy.
 - **Imbalanced-size / twins / IJB-C / AgeDB / CFP-FP / WIDER live benchmarks:**
   not measured; no external comparison claims.
 - **1M-face test:** not run (resource/time limit); only 100k measured.
+
+## E13 — IVF operating-point sweep at 100,000 faces
+
+- **Hypothesis:** The automatic `nlist=round(sqrt(N))`, `nprobe=15%` operating
+  point should be balanced; lower probe counts should trade a little quality
+  for large speed gains, and higher probe/list counts should have diminishing
+  returns on 100k noisy CASIA labels.
+- **Configuration:** `scripts/benchmark_ivf_sweep.py`; 100,000-face
+  CASIA-WebFace archive, seed 0, threshold 0.45, weak 0.36, margin 0.04, core
+  3, k=20, refine on, final `attach_tolerance=0.015`, backend IVF. Seven
+  configurations: auto default (316/47), nlist 316 with nprobe 8/16/32/94,
+  nlist 128/nprobe 19 and nlist 512/nprobe 77.
+- **Result:** default 316/47 32.291 s P 0.994614 / R 0.681239 / F1 0.808627
+  (376 mixed clusters). nprobe 8: 10.302 s, P 0.994964 / R 0.677970 / F1
+  0.806434 (324 mixed); nprobe 16: 14.594 s F1 0.807296; nprobe 32:
+  21.665 s F1 0.808368; nprobe 94: 53.430 s F1 0.808912 (400 mixed);
+  nlist 128/19: 24.343 s F1 0.807636; nlist 512/77: 33.816 s F1 0.808828
+  (393 mixed). The default row reproduced the scaling IVF 100k metrics
+  exactly. Sweep peak RSS rose 1418.6 -> 1622.9 MB because high-water includes
+  earlier configurations.
+- **Cost:** 30-55 s per high-probe configuration on this CPU host.
+- **Decision:** keep auto default 316/47. nprobe 8 is documented as a speed
+  option (~3.1x faster, F1 -0.0022); nprobe 94/list 512 do not justify changing
+  defaults on noisy labels. Artifact: `docs/benchmarks/ivf_sweep_100k.json`.
+
+## E14 — Benchmark artifact consistency audit
+
+- **Check:** every committed 1.8.0 artifact must match the final code default
+  `attach_tolerance=0.015` and final benchmark configuration.
+- **Finding:** during release review, all nine rows in
+  `docs/benchmarks/scaling_results.json` were found to record
+  `stage_d.attach_tolerance=0.02` from an earlier pre-final experiment (100k
+  exact 123.437 s P 0.993534 / R 0.782271 / F1 0.875335; IVF 32.623 s
+  P 0.993624 / R 0.781890 / F1 0.875132). The Nextcloud JSON already recorded
+  0.015; the synthetic ablation config states default tolerance 0.015; the
+  identity-drift artifact does not use stage D.
+- **Action:** regenerated all nine exact/IVF rows from a fresh output file
+  with current 1.8.0 code and the documented commands. Verified all rows have
+  `attach_tolerance=0.015`, and that the IVF 100k metrics match the independent
+  E13 default sweep row exactly. Updated all docs, tables and release notes
+  with the regenerated numbers. No labels, data or benchmark definitions were
+  changed.
+- **Decision:** committed artifacts now match the final default; release
+  checks include artifact tolerance/consistency before tagging.
