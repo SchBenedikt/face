@@ -6,11 +6,57 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.0] – 2026-12-22
+
+### Added
+
+- **Learnable identity feedback over the service API:** new
+  `FaceService.identity_feedback()`, `record_identity_feedback()` and
+  `clear_identity_feedback()` methods plus REST endpoints
+  `GET/POST/DELETE /faces/feedback` (OpenAPI schema version 1.2.0). Users and
+  integrations can teach the grouping with `same` (must-link) and `different`
+  (cannot-link, optionally between two groups) constraints without retraining
+  the embedding model. Existing UI feedback and the local JSON store are reused
+  unchanged, and unknown face IDs return 404.
+- **Five-point face geometry guard:** detected boxes whose eye, nose and mouth
+  landmarks cannot form a real face (wrong order, mouth above eyes, landmarks
+  far outside the box, implausible eye distance/tilt, extreme box aspect ratio)
+  are rejected (`rejected_geometry` diagnostic) in the Face engine and in the
+  Nextcloud integration (`implausible_face_geometry`). Detections without five
+  landmarks stay compatible; partial faces at the image border are not rejected.
+- **Docker data-volume repair:** the image now starts through
+  `scripts/docker-entrypoint.sh`. It repairs ownership of `/app/data` when a
+  volume from an earlier root-running image contains root-owned SQLite/Chroma
+  files, then drops to `appuser` (UID 10001) via `gosu` before starting the app.
+  No data is deleted.
+- `bootstrap.py doctor` reports a failing **Database permissions** check with a
+  concrete ownership hint when existing database/state files are not writable.
+
+### Changed
+
+- **Stricter default detection (precision over recall):** all named profiles
+  now require confidence `>= 0.65`; face-size minimums are Fast 30 px, Balanced
+  24 px and Maximum Accuracy 20 px (previously Maximum Accuracy 12 px / 0.55
+  and Balanced 20 px / 0.55). DeepFace/custom settings remain available.
+- Auto detector order is now `scrfd` first with `retinaface` fallback; MTCNN,
+  OpenCV Haar and dlib/Haar fallbacks stay opt-in and are never substituted
+  automatically. On the WIDER validation cache, threshold 0.65 raised precision
+  from 0.9718 to 0.9895–0.9904 while recall dropped (0.4706 -> 0.3964 at
+  min_abs=0; 0.2772 at min_abs=24), matching the deliberate
+  fewer-faces-over-wrong-faces trade-off. On the 1,383-face Nextcloud
+  benchmark, 1,381 main faces keep a score >= 0.65 (0.60 kept 1,382); see
+  [DETECTION.md](docs/DETECTION.md) for the threshold precision trade-off.
+- The Nextcloud Recognize integration (`nextcloud/recognize_backend` PR #24)
+  now rejects low-confidence boxes at `0.65` and also applies the geometry
+  guard.
+
 ### Tests
 
 - Add OpenAPI contract tests (`tests/test_openapi_contract.py`) covering the
 documented REST and Immich-compatible routes, grouping/search query and form
-parameters and request-body presence.
+parameters and request-body presence, plus feedback endpoint and geometry
+regression tests.
+- Full suite: 396 tests passed.
 
 ## [1.8.0] – 2026-12-22
 

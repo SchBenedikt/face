@@ -19,6 +19,7 @@ ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
+        gosu \
         libgl1 \
         libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -40,11 +41,15 @@ RUN python -m pip install --upgrade pip \
 # Application code (see .dockerignore for local/venv/data exclusions).
 COPY . .
 
-# Run as an unprivileged user; /app/data is the volume mount point.
+# Run as an unprivileged user; /app/data is the volume mount point.  The
+# entrypoint keeps root only long enough to repair ownership of volumes created
+# by older root-running images, then drops to appuser (UID 10001).
 RUN useradd --create-home --uid 10001 appuser \
     && mkdir -p data/images data/embeddings data/scraped \
-    && chown -R appuser:appuser /app
-USER appuser
+    && chown -R appuser:appuser /app \
+    && chmod +x /app/scripts/docker-entrypoint.sh
+
+ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 
 EXPOSE 8501
 

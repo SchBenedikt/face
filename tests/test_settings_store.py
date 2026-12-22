@@ -122,7 +122,8 @@ def test_detector_backend_is_validated_persisted_and_changes_pipeline_identity(
     assert saved, errors
     assert "-det-" not in settings_store.active_embedding_pipeline_version()
     assert "-tile-auto-" in settings_store.active_embedding_pipeline_version()
-    assert settings_store.active_detector_backends()[0] == "retinaface"
+    assert settings_store.active_detector_backends()[0] == "scrfd"
+    assert settings_store.active_detector_backends() == ["scrfd", "retinaface"]
 
 
 def test_tiled_detection_is_validated_and_changes_pipeline_identity(isolated_settings):

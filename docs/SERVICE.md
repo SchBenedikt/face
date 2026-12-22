@@ -6,8 +6,8 @@ principle as Immich (central ML service) or Nextcloud Recognize (face
 recognition as a service for the surrounding application):
 
 - The **tuned pipeline runs once, centrally**: Buffalo_L embeddings,
-  RetinaFace-first detection, aligned crops, preprocessing, pipeline
-  versioning and the calibrated starting threshold (0.40) are already
+  SCRFD-first detection with RetinaFace fallback, aligned crops, preprocessing,
+  pipeline versioning and the calibrated starting threshold (0.40) are already
   tuned and evaluated in this project (see [EVALUATION.md](EVALUATION.md)).
 - Your application does **not** need to fine-tune its own model, maintain
   weights, or build vector indexing itself. It simply calls a few stable
@@ -140,6 +140,9 @@ only).
 | `GET /persons/{person_id}/candidates?limit=&min_similarity=` | query | `{"hits": […]}` unassigned similar faces |
 | `GET /faces/groups?threshold=&margin=&min_size=&limit=&core_min_size=&weak_threshold=&k_neighbors=&neighbor_backend=&ivf_nlist=&ivf_nprobe=` | query | `{"clusters": [FaceCluster, …]}` (largest first); defaults: `min_size=1`, `core_min_size=3`, `neighbor_backend=auto` (IVF at >=50,000 faces), bounded singleton refinement on. Invalid combinations return 422. |
 | `POST /faces/assign` | JSON `{}` or `{"apply": false, "face_ids": […], "limit": N, "candidate_results": 80, "actor": "…", "policy": {…}}` | dry run by default; returns incremental decision/history/tier reports, identical shape for apply=true after writes |
+| `GET /faces/feedback` | – | learned `same`/`different` face pairs, counts and recent events (never embeddings or images) |
+| `POST /faces/feedback` | JSON `{"verdict": "same"|"different", "face_ids": ["…"], "other_face_ids": ["…"], "actor": "…"}` | teaches must-link/cannot-link constraints; `different` with `other_face_ids` blocks every pair between both groups; 404 for unknown face IDs, 422 for invalid input |
+| `DELETE /faces/feedback` | – | `{"cleared": true|false}` – forget all learned feedback |
 | `POST /cluster/embeddings` | JSON `{"embeddings": [[…]], "threshold": 0.35, "engine": "hybrid", "margin": 0.05, "core_min_size": 3, "min_size": 1}` | `{"clusters": [{cluster_id, indices, size}]}`; default deterministic hybrid engine, `engine="greedy"` keeps legacy centroid clustering |
 | `GET /faces?limit=&offset=&sort_by=&descending=` | query | `{"faces": [FaceRecord, …]}` |
 | `GET /faces/{face_id}` | – | `FaceRecord` (404 unknown) |
@@ -158,6 +161,11 @@ curl -F file=@portrait.jpg -F limit=5 http://127.0.0.1:8000/search/image
 curl 'http://127.0.0.1:8000/faces/groups?threshold=0.5&min_size=2'
 curl -X POST http://127.0.0.1:8000/faces/assign \
   -H 'Content-Type: application/json' -d '{"apply": false}'
+# Teach the grouping: these two faces are the same person / different people.
+curl -X POST http://127.0.0.1:8000/faces/feedback \
+  -H 'Content-Type: application/json' \
+  -d '{"verdict": "different", "face_ids": ["face-a"], "other_face_ids": ["face-b"]}'
+curl http://127.0.0.1:8000/faces/feedback
 curl -X POST http://127.0.0.1:8000/cluster/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"embeddings": [[0.9, 0.1], [0.88, 0.12], [0.1, 0.9]], "threshold": 0.35}'

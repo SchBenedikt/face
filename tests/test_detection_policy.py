@@ -20,10 +20,12 @@ def test_builtin_profiles_extend_recognition_profiles_with_detector_settings():
     assert fast.min_face_size >= balanced.min_face_size >= maximum.min_face_size
     assert fast.upscale == "off"
     assert custom.profile == "custom"
-    # Aggressive values from the experimental calibration range are not the
-    # shipped defaults.
-    assert maximum.min_confidence >= 0.40
-    assert maximum.min_face_size >= 12
+    # Shipped defaults prioritise precision over finding every marginal face:
+    # false identities are worse than a missed face.
+    assert maximum.min_confidence >= 0.65
+    assert maximum.min_face_size >= 20
+    assert balanced.min_confidence >= 0.65
+    assert fast.min_confidence >= 0.65
     assert maximum.fallback_detectors is False
 
 

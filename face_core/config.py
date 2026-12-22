@@ -65,10 +65,11 @@ FACE_EMBEDDING_MODELS = ["Buffalo_L", "Facenet512", "ArcFace", "VGG-Face", "Face
 # Bump this whenever the detector, crop or embedding preprocessing changes.
 # Similarity comparisons across pipeline versions are not meaningful.
 EMBEDDING_PIPELINE_VERSION = "buffalo-l-retinaface-aligned-rgb-base-exif-v8"
-# Auto mode is RetinaFace-only.  MTCNN and OpenCV Haar produced false faces on
+# Auto mode prefers SCRFD when its local ONNX model is available and falls
+# back to RetinaFace otherwise.  MTCNN and OpenCV Haar produced false faces on
 # maps, charts, logos and documents when RetinaFace found nothing; they remain
 # available only when explicitly selected or configured as secondary detector.
-FACE_DETECTION_BACKENDS = ["retinaface"]
+FACE_DETECTION_BACKENDS = ["scrfd", "retinaface"]
 # Deprecated compatibility flags; the active pipeline uses DeepFace-aligned
 # crops, base preprocessing, and cosine search regardless of these values.
 FACE_PREPROCESSING_ENABLED = False

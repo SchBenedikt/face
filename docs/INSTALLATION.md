@@ -47,6 +47,12 @@ Then open **http://127.0.0.1:8501** in your browser.
   Docker volume).
 - Update: `docker pull ghcr.io/schbenedikt/face:latest` (or `git pull` for a
   local build) and run the same command again.
+- Upgrading from an older image: the container entrypoint repairs ownership of
+  an existing `/app/data` volume (created when older images ran as root) before
+  it starts the app as `appuser` (UID 10001). No data is deleted. If the volume
+  is mounted read-only or sits on a filesystem that ignores `chown`, the
+  entrypoint prints a warning and `python scripts/bootstrap.py doctor` reports
+  a failed **Database permissions** check with the affected files.
 - The HTTP **service** instead of the UI:
   `docker compose --profile api up face-service` (port 127.0.0.1:8000, same
   data volume) – see [SERVICE.md](SERVICE.md) including the warning not to

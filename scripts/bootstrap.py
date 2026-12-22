@@ -29,7 +29,7 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-APP_VERSION = "1.8.0"  # Keep in sync with [project] version in pyproject.toml.
+APP_VERSION = "1.9.0"  # Keep in sync with [project] version in pyproject.toml.
 SUPPORTED_PYTHONS: tuple[tuple[int, int], ...] = ((3, 11), (3, 12))
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8501
@@ -237,6 +237,29 @@ def doctor_checks(
         add("FAIL", "Data directory", f"{data_dir} is not writable")
     else:
         add("WARN", "Data directory", f"{data_dir} does not exist yet – created automatically on start")
+
+    if data_dir.exists():
+        protected_paths = [
+            data_dir / "face_vectors.db",
+            data_dir / "detected_faces.db",
+            data_dir / "identity_feedback.json",
+            data_dir / "settings.json",
+        ]
+        unwritable = [
+            path.name
+            for path in protected_paths
+            if path.exists() and not os.access(path, os.W_OK)
+        ]
+        if unwritable:
+            add(
+                "FAIL",
+                "Database permissions",
+                f"not writable: {', '.join(unwritable)} – fix the ownership of {data_dir} "
+                "(Docker: the container entrypoint repairs /app/data on start; "
+                "host install: chown the data directory to the user running Face Search)",
+            )
+        else:
+            add("PASS", "Database permissions", "existing database and settings files are writable")
 
     if (root / ".env").exists():
         add("PASS", ".env", "configuration file present (values are never overwritten)")

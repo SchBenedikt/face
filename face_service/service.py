@@ -1266,6 +1266,72 @@ class FaceService:
         """Remove the person name from a face."""
         return bool(self._ensure_store().remove_person_name(face_id, actor=actor))
 
+    def identity_feedback(self) -> dict[str, Any]:
+        """Return learned same-person / different-people constraints."""
+        return dict(self._ensure_store().get_identity_feedback() or {})
+
+    def record_identity_feedback(
+        self,
+        verdict: str,
+        face_ids: Sequence[str],
+        *,
+        other_face_ids: Sequence[str] | None = None,
+        actor: str = "local-user",
+        source: str = "service_api",
+    ) -> dict[str, Any]:
+        """Learn identity feedback without retraining the embedding model.
+
+        ``same`` makes the given faces a must-link group; ``different`` makes
+        them a cannot-link group (or, with ``other_face_ids``, every face of
+        ``face_ids`` different from every face of ``other_face_ids``).
+        """
+        if not isinstance(verdict, str) or verdict.strip().lower() not in {"same", "different"}:
+            raise ValueError("verdict must be 'same' or 'different'")
+
+        def clean(values: Any, name: str) -> list[str]:
+            if values is None:
+                return []
+            if isinstance(values, str) or not isinstance(values, Sequence):
+                raise ValueError(f"{name} must be a list of face IDs")
+            cleaned: list[str] = []
+            for value in values:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"{name} must contain non-empty strings")
+                cleaned.append(value.strip())
+            return sorted(set(cleaned))
+
+        first = clean(face_ids, "face_ids")
+        second = clean(other_face_ids, "other_face_ids")
+        verdict = verdict.strip().lower()
+        if verdict == "same":
+            if second:
+                first = sorted(set(first) | set(second))
+            if len(first) < 2:
+                raise ValueError("same feedback requires at least two distinct face_ids")
+        elif len(first) < 2 and not (first and second):
+            raise ValueError(
+                "different feedback requires two distinct face_ids or face_ids and other_face_ids"
+            )
+        store = self._ensure_store()
+        all_ids = sorted(set(first) | set(second))
+        unknown = [face_id for face_id in all_ids if store.get_face_by_id(face_id) is None]
+        if unknown:
+            raise FaceNotFoundError(f"unknown face_id: {unknown[0]}")
+        return dict(
+            store.record_identity_feedback(
+                verdict,
+                first,
+                other_face_ids=second or None,
+                source=source,
+                actor=actor,
+            )
+            or {}
+        )
+
+    def clear_identity_feedback(self) -> bool:
+        """Forget all learned identity feedback."""
+        return bool(self._ensure_store().clear_identity_feedback())
+
     def delete_face(self, face_id: str) -> bool:
         """Delete one indexed face (the source image file is not touched).
 

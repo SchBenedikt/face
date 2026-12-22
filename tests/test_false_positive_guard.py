@@ -7,18 +7,70 @@ import face_core.face_recognition_engine as engine_module
 from face_core import settings_store
 from face_core.config import FACE_DETECTION_BACKENDS
 from face_core.detection_policy import DetectionPolicy
-from face_core.face_recognition_engine import FaceDetection, FaceRecognitionEngine
+from face_core.face_recognition_engine import (
+    FaceDetection,
+    FaceRecognitionEngine,
+    _verify_face_geometry,
+)
 from face_service import FaceService, FaceServiceConfig
+
+
+def test_geometry_guard_accepts_plausible_face() -> None:
+    box = (100, 300, 400, 100)
+    landmarks = [
+        (180.0, 180.0),  # left eye
+        (230.0, 180.0),  # right eye
+        (205.0, 230.0),  # nose
+        (180.0, 290.0),  # left mouth corner
+        (230.0, 290.0),  # right mouth corner
+    ]
+    assert _verify_face_geometry(box, landmarks) == (True, "")
+
+    # Detections without landmarks stay compatible with test doubles and
+    # alternative detectors.
+    assert _verify_face_geometry(box, None) == (True, "")
+    # A partial face at the image border may have landmarks outside the frame;
+    # it is not rejected by the full in-image geometry check.
+    assert _verify_face_geometry(
+        box,
+        [(-5.0, 180.0), (30.0, 180.0), (15.0, 220.0), (5.0, 260.0), (30.0, 260.0)],
+        (400, 300),
+    ) == (True, "")
+
+
+def test_geometry_guard_rejects_impossible_landmarks() -> None:
+    box = (100, 300, 400, 100)
+    mouth_above_eyes = [
+        (180.0, 220.0),
+        (230.0, 220.0),
+        (205.0, 200.0),
+        (180.0, 180.0),
+        (230.0, 180.0),
+    ]
+    valid, reason = _verify_face_geometry(box, mouth_above_eyes)
+    assert valid is False
+    assert reason == "mouth_above_eyes" or reason == "implausible_nose_position"
+
+    outside = [
+        (10.0, 180.0),
+        (230.0, 180.0),
+        (205.0, 230.0),
+        (180.0, 290.0),
+        (230.0, 290.0),
+    ]
+    assert _verify_face_geometry(box, outside)[0] is False
+    # An extremely wide box is not a face even without landmarks.
+    assert _verify_face_geometry((100, 500, 200, 100), None)[0] is False
 
 
 def _crop() -> np.ndarray:
     return np.full((60, 60, 3), 128, dtype=np.uint8)
 
 
-def test_auto_detector_backends_default_to_retinaface_only(monkeypatch, tmp_path):
+def test_auto_detector_backends_prefer_scrfd_with_retinaface_fallback(monkeypatch, tmp_path):
     monkeypatch.setattr(settings_store.config, "DATA_DIR", tmp_path)
-    assert FACE_DETECTION_BACKENDS == ["retinaface"]
-    assert settings_store.active_detector_backends() == ["retinaface"]
+    assert FACE_DETECTION_BACKENDS == ["scrfd", "retinaface"]
+    assert settings_store.active_detector_backends() == ["scrfd", "retinaface"]
 
 
 def test_unverified_fallback_detectors_are_opt_in(monkeypatch):

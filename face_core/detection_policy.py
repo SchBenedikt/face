@@ -80,8 +80,8 @@ class DetectionPolicy:
     """Validated detector configuration for one detection run."""
 
     profile: str = "balanced"
-    min_confidence: float = 0.55
-    min_face_size: int = 20
+    min_confidence: float = 0.65
+    min_face_size: int = 24
     detector_input_size: int = 0
     tile_size: int = 768
     tile_overlap: float = 0.25
@@ -212,8 +212,8 @@ FAST_DETECTION_POLICY = DetectionPolicy(
 
 BALANCED_DETECTION_POLICY = DetectionPolicy(
     profile="balanced",
-    min_confidence=0.55,
-    min_face_size=20,
+    min_confidence=0.65,
+    min_face_size=24,
     detector_input_size=0,
     tile_size=768,
     tile_overlap=0.25,
@@ -230,8 +230,8 @@ BALANCED_DETECTION_POLICY = DetectionPolicy(
 
 MAXIMUM_ACCURACY_DETECTION_POLICY = DetectionPolicy(
     profile="maximum_accuracy",
-    min_confidence=0.55,
-    min_face_size=12,
+    min_confidence=0.65,
+    min_face_size=20,
     detector_input_size=0,
     tile_size=768,
     tile_overlap=0.25,

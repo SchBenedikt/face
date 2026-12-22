@@ -36,6 +36,9 @@ EXPECTED_ROUTES = {
     ("/persons/{person_id}/candidates", "get"),
     ("/faces/groups", "get"),
     ("/faces/assign", "post"),
+    ("/faces/feedback", "get"),
+    ("/faces/feedback", "post"),
+    ("/faces/feedback", "delete"),
     ("/cluster/embeddings", "post"),
     ("/faces", "get"),
     ("/faces/{face_id}", "get"),
@@ -90,7 +93,7 @@ def test_openapi_document_and_documented_routes():
     schema = _openapi()
     assert schema["openapi"].startswith("3.")
     assert schema["info"]["title"] == "Face Search Service"
-    assert schema["info"]["version"] == "1.1.1"
+    assert schema["info"]["version"] == "1.2.0"
     assert schema["info"]["description"].startswith("Local face indexing/search service.")
     for path, method in sorted(EXPECTED_ROUTES):
         assert path in schema["paths"], f"missing OpenAPI path {path}"
@@ -122,7 +125,12 @@ def test_openapi_grouping_and_search_contract():
 
     # JSON body endpoints accept a documented application/json object even
     # when field validation is intentionally manual in the handler.
-    for path in ("/faces/assign", "/cluster/embeddings", "/search/embedding"):
+    for path in (
+        "/faces/assign",
+        "/faces/feedback",
+        "/cluster/embeddings",
+        "/search/embedding",
+    ):
         operation = _operation(schema, path, "post")
         content = operation["requestBody"]["content"]
         assert "application/json" in content, f"missing JSON body for {path}"

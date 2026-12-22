@@ -31,8 +31,9 @@ Detection settings (`detection_min_confidence`, `detection_min_face_size`,
 `detection_secondary_mode`, `detection_enhance`,
 `detection_fallback_detectors`) are persisted in
 `settings.json` and used by the **Custom** recognition profile, while named
-profiles use conservative built-in detector defaults. Auto detection is
-RetinaFace-only; MTCNN/OpenCV and the dlib/Haar fallbacks are opt-in to avoid
+profiles use precision-first built-in detector defaults (confidence 0.65 and at
+least 20–30 px face size). Auto detection prefers SCRFD and falls back to
+RetinaFace; MTCNN/OpenCV and the dlib/Haar fallbacks are opt-in to avoid
 false faces on non-face images. See [DETECTION.md](DETECTION.md). The
 active search threshold defaults to `0.40` (Buffalo_L) and the default
 recognition profile is **Maximum Accuracy** (grouping threshold +0.02 and

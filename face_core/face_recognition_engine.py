@@ -111,6 +111,80 @@ def _box_iou(first: Tuple[int, int, int, int], second: Tuple[int, int, int, int]
     return float(intersection / union) if union > 0 else 0.0
 
 
+def _verify_face_geometry(
+    location: Tuple[int, int, int, int],
+    landmarks: Optional[List[Tuple[float, float]]],
+    image_size: Optional[Tuple[int, int]] = None,
+) -> Tuple[bool, str]:
+    """Return whether a face box and its five-point landmarks are plausible.
+
+    Works on pixel coordinates in the original image.  Detections without a
+    five-point landmark list are accepted so test doubles and alternative
+    backends stay compatible; the normal SCRFD and RetinaFace paths always
+    provide landmarks and get the extra precision check.
+    """
+    try:
+        top, right, bottom, left = (float(value) for value in location)
+    except (TypeError, ValueError):
+        return False, "invalid_box"
+    width = right - left
+    height = bottom - top
+    if width <= 0.0 or height <= 0.0:
+        return False, "invalid_box"
+    aspect = width / height
+    if aspect < 0.35 or aspect > 2.5:
+        return False, "implausible_aspect"
+    if not landmarks or len(landmarks) < 5:
+        return True, ""
+    try:
+        points = [(float(point[0]), float(point[1])) for point in landmarks[:5]]
+    except (TypeError, ValueError, IndexError):
+        return True, ""
+    if not all(np.isfinite(x) and np.isfinite(y) for x, y in points):
+        return False, "non_finite_landmarks"
+    # A face cut off by the image border can have extrapolated landmarks
+    # outside the frame; keep it (the detector saw a visible part) instead of
+    # rejecting real edge faces.  The landmark position check is for complete
+    # in-image faces.
+    if image_size is not None:
+        image_width, image_height = image_size
+        if any(
+            x < 0.0 or x > image_width or y < 0.0 or y > image_height
+            for x, y in points
+        ):
+            return True, ""
+    margin_x = width * 0.25
+    margin_y = height * 0.25
+    if any(
+        x < left - margin_x
+        or x > right + margin_x
+        or y < top - margin_y
+        or y > bottom + margin_y
+        for x, y in points
+    ):
+        return False, "landmarks_outside_box"
+    left_eye, right_eye, nose, mouth_left, mouth_right = points
+    eye_distance = float(
+        np.hypot(right_eye[0] - left_eye[0], right_eye[1] - left_eye[1])
+    )
+    if eye_distance < width * 0.12 or eye_distance > width * 1.05:
+        return False, "implausible_eye_distance"
+    if abs(right_eye[1] - left_eye[1]) > height * 0.40:
+        return False, "implausible_eye_tilt"
+    eye_mid_y = (left_eye[1] + right_eye[1]) / 2.0
+    mouth_mid_y = (mouth_left[1] + mouth_right[1]) / 2.0
+    if eye_mid_y < top - height * 0.08 or eye_mid_y > top + height * 0.72:
+        return False, "implausible_eye_position"
+    if mouth_mid_y < eye_mid_y + height * 0.12:
+        return False, "mouth_above_eyes"
+    if mouth_mid_y > bottom + height * 0.12:
+        return False, "mouth_below_box"
+    nose_y = nose[1]
+    if nose_y < eye_mid_y - height * 0.18 or nose_y > mouth_mid_y + height * 0.18:
+        return False, "implausible_nose_position"
+    return True, ""
+
+
 def _merge_face_detections(
     primary: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]],
     extra: List[Tuple[Tuple[int, int, int, int], Optional[np.ndarray], Optional[float]]],
@@ -224,7 +298,7 @@ class FaceRecognitionEngine:
         except Exception as exc:  # noqa: BLE001 - broken settings must not block startup
             logger.warning(f"Could not load detector backend setting: {exc}")
             self.detection_backends = getattr(
-                config, 'FACE_DETECTION_BACKENDS', ["retinaface", "mtcnn", "opencv"]
+                config, 'FACE_DETECTION_BACKENDS', ["scrfd", "retinaface"]
             )
         try:
             self.tiled_detection = active_tiled_detection()
@@ -349,6 +423,7 @@ class FaceRecognitionEngine:
             "rejected_size": 0,
             "rejected_bounds": 0,
             "rejected_unverified": 0,
+            "rejected_geometry": 0,
             "deduplicated": 0,
             "detectors_used": [],
             "tiles": 0,
@@ -609,6 +684,27 @@ class FaceRecognitionEngine:
                     merged, extra_dedup = _merge_face_detection_candidates([], fallback_detections)
                     diagnostics["deduplicated"] += extra_dedup
                     diagnostics["accepted"] = len(merged)
+
+            # Reject detections whose five-point landmarks are geometrically
+            # impossible for a face.  Real detectors occasionally place a box
+            # on a logo, reflection or texture and emit eye/mouth points in the
+            # wrong place; a box without landmarks stays compatible with test
+            # doubles and older custom detectors.  This is a precision guard:
+            # a rejected false box is better than a wrong person in a group.
+            if merged:
+                verified: List[FaceDetection] = []
+                reasons = diagnostics.setdefault("rejected_geometry_reasons", {})
+                for detection in merged:
+                    valid, reason = _verify_face_geometry(
+                        detection.location, detection.landmarks, (width, height)
+                    )
+                    if not valid:
+                        diagnostics["rejected_geometry"] += 1
+                        reasons[reason] = int(reasons.get(reason, 0)) + 1
+                        continue
+                    verified.append(detection)
+                merged = verified
+                diagnostics["accepted"] = len(merged)
 
             crops: Dict[Tuple[int, int, int, int], np.ndarray] = {}
             confidences: Dict[Tuple[int, int, int, int], Optional[float]] = {}

@@ -35,6 +35,10 @@ Endpoints (JSON; OpenAPI docs at ``/docs`` when enabled by FastAPI defaults):
 ``GET  /faces/groups``     unnamed-face clusters (suggestions, largest first)
 ``POST /faces/assign``     dry-run/apply incremental identity assignment to
                            named people (decisions carry confidence tiers)
+``GET  /faces/feedback``   learned same-person / different-people constraints
+``POST /faces/feedback``   teach identity: ``{"verdict": "same"|"different",
+                           ``face_ids``: [...], ``other_face_ids``: [...]}``
+``DELETE /faces/feedback`` forget all learned identity feedback
 ``POST /cluster/embeddings`` ``{"embeddings": [[...]], "threshold": 0.35}``
 ``GET  /faces``            list faces (``?limit=&offset=&sort_by=&descending=``)
 ``GET  /faces/{face_id}``  one face (404 if unknown)
@@ -110,7 +114,7 @@ def create_app(
             "Local face indexing/search service. Scores are cosine similarities "
             "(ranking signals), not identity probabilities."
         ),
-        version="1.1.1",
+        version="1.2.0",
     )
     app.state.face_service = faces
 
@@ -593,6 +597,56 @@ def create_app(
                 actor=str(body.get("actor") or "incremental"),
                 candidate_results=candidate_results,
             )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @app.get("/faces/feedback", dependencies=[Depends(require_token)])
+    def get_identity_feedback() -> dict[str, Any]:
+        try:
+            return faces.identity_feedback()
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @app.post("/faces/feedback", dependencies=[Depends(require_token)])
+    def post_identity_feedback(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+
+        def face_id_list(value: Any, name: str) -> list[str] | None:
+            if value is None:
+                return None
+            if not isinstance(value, list) or not all(
+                isinstance(item, str) and item.strip() for item in value
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=error_detail(
+                        "invalid_request", f"{name} must be a list of non-empty strings"
+                    ),
+                )
+            return [item.strip() for item in value]
+
+        face_ids = face_id_list(body.get("face_ids"), "face_ids")
+        other_face_ids = face_id_list(body.get("other_face_ids"), "other_face_ids")
+        if face_ids is None:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "face_ids is required"),
+            )
+        try:
+            return faces.record_identity_feedback(
+                str(body.get("verdict") or ""),
+                face_ids,
+                other_face_ids=other_face_ids,
+                actor=str(body.get("actor") or "local-user"),
+                source=str(body.get("source") or "service_api"),
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @app.delete("/faces/feedback", dependencies=[Depends(require_token)])
+    def delete_identity_feedback() -> dict[str, Any]:
+        try:
+            return {"cleared": faces.clear_identity_feedback()}
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 

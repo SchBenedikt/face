@@ -33,9 +33,9 @@ The previous pipeline had these concrete bottlenecks:
   tiled passes, not from aggressive post-load resizing.
 
 Structured diagnostics are now returned for each detection run: raw
-candidates, confidence/size/bounds rejections, deduplicated count, passes,
-tiles, detectors used, elapsed time, time-budget exhaustion and embedding
-counts (`faces_detected`, `faces_embedded`, `faces_low_quality`,
+candidates, confidence/size/bounds/geometry rejections, deduplicated count,
+passes, tiles, detectors used, elapsed time, time-budget exhaustion and
+embedding counts (`faces_detected`, `faces_embedded`, `faces_low_quality`,
 `faces_unrecognized`, `embedding_failures`).
 
 ## Configurable detection policies
@@ -66,11 +66,19 @@ detector settings. **Custom** uses the persisted `detection_*` settings in
 `auto`, tiling now runs on large images even when a large foreground face was
 found, so small background faces are not hidden by foreground detections.
 
-Built-in profiles use conservative starting points: **Fast** keeps 0.65
-confidence and 30 px, **Balanced** uses 0.55 / 20 px, **Maximum Accuracy**
-uses 0.55 / 12 px. The experimental 0.20-0.35 confidence and 8-11 px range is
-available through **Custom** or the API but is **not** enabled by default:
-its false-positive rate has not been measured on real collections yet.
+Built-in profiles use precision-first starting points: **Fast** uses 0.65
+confidence and 30 px, **Balanced** 0.65 / 24 px and **Maximum Accuracy**
+0.65 / 20 px. The lower 0.20-0.35 confidence and 8-19 px range is available
+through **Custom** or the API but is **not** enabled by default; a missed face
+is preferred over a wrong person.
+
+On the WIDER validation cache (39,708 ground-truth faces), raising the
+threshold from 0.55 to 0.65 improved precision from 0.9718 to 0.9895
+(min size 0) or 0.9904 (min size 12), while recall fell from 0.4706 to 0.3964
+(min size 0; 0.2772 with min size 24). On the 1,383-face Nextcloud benchmark,
+1,381 main faces keep a score >= 0.65 (0.60: 1,382). These are measured
+trade-offs, not a guarantee of zero false detections; review feedback remains
+available for every uncertain group.
 
 For RetinaFace, the engine calls the local RetinaFace model directly with the
 policy confidence as threshold. DeepFace itself hard-codes a 0.9 threshold,
@@ -78,19 +86,28 @@ which dropped smaller or blurrier faces before our policy was applied.
 
 ### False-positive guard
 
-Auto detection (`detector_backend=auto`) is RetinaFace-only. MTCNN and OpenCV
-Haar are tried only when explicitly selected as the primary backend or as the
-secondary detector. Previously they ran automatically after RetinaFace found
-nothing, which produced false faces on maps, charts, logos, icons, screenshots
-and document pages. DeepFace's OpenCV confidence is derived from raw cascade
-weights (false positives scored 0.94-0.98, higher than real faces), so OpenCV
-detections are now accepted only when both eye landmarks were found inside the
-candidate box. Opt-in fallback detections report confidence `0.0` instead of
-missing confidence, so they are filtered when `min_score` is set. An
-unavailable SCRFD model is skipped and never silently replaced by MTCNN or
-OpenCV. On a validation set of 45 non-face
-images (maps, charts, logos, icons, screenshots, document pages), the new
-defaults produced 0 false boxes instead of 9 (3 images) with the old pipeline.
+Auto detection (`detector_backend=auto`) prefers **SCRFD** when its local ONNX
+model is available and falls back to **RetinaFace** otherwise. MTCNN and
+OpenCV Haar are tried only when explicitly selected as the primary backend or
+as the secondary detector. Previously they ran automatically after RetinaFace
+found nothing, which produced false faces on maps, charts, logos, icons,
+screenshots and document pages. DeepFace's OpenCV confidence is derived from
+raw cascade weights (false positives scored 0.94-0.98, higher than real
+faces), so OpenCV detections are accepted only when both eye landmarks were
+found inside the candidate box. Opt-in fallback detections report confidence
+`0.0` instead of missing confidence, so they are filtered when `min_score` is
+set. An unavailable SCRFD model is skipped and never silently replaced by
+MTCNN or OpenCV. On a validation set of 45 non-face images (maps, charts,
+logos, icons, screenshots, document pages), the new defaults produced 0 false
+boxes instead of 9 (3 images) with the old pipeline.
+
+In addition, every detection with five landmarks is checked for plausible
+geometry before it is kept (`rejected_geometry` in diagnostics): extreme box
+aspect ratio, non-finite landmarks, landmarks far outside the box, eye distance
+or tilt that cannot be a face, and mouth/nose positions above or below the eyes
+are rejected. Detections without five landmarks remain compatible. Faces cut
+off by the image border keep the lenient behaviour because their extrapolated
+landmarks may lie slightly outside the frame.
 
 ### Adaptive passes and deduplication
 

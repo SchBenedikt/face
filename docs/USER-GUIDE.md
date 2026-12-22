@@ -71,7 +71,9 @@ required); afterwards everything runs locally.
    you confirmed as the same person stay together, faces you marked as
    different people never share a group or a person suggestion again. The
    latest decision for a pair wins. **Reset learned feedback** removes the
-   learned rules (`data/identity_feedback.json`).
+   learned rules (`data/identity_feedback.json`). The same rules can be taught
+   by other applications through the HTTP service (`GET/POST/DELETE
+   /faces/feedback`, see [SERVICE.md](SERVICE.md)).
 
 ## 5. Library, duplicates, backups
 
