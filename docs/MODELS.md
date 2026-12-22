@@ -11,13 +11,14 @@ preprocessing, calibrated starting thresholds and licensing notes.
 | `facenet512` | `Facenet512` | 512 | 160 x 160 | `base` | 0.60 | 0.60 | no (engine/API only) |
 | `sface` | `SFace` | 128 | 112 x 112 | `base` | 0.60 | 0.60 | no (engine/API only) |
 
-All models use aligned crops. The default detector profile `auto` uses
-RetinaFace only; MTCNN and OpenCV are available when selected explicitly
-(or as a configured secondary detector). Settings can choose a fixed
-DeepFace detector backend (`retinaface`, `mtcnn`, `opencv`, `yunet`,
-`centerface`, `ssd`) or the optional `scrfd` ONNX backend (requires
-`FACE_SCRFD_MODEL_PATH`; weights are not bundled). A fixed backend changes
-the pipeline identity and requires reindexing. The engine looks up the
+All models use aligned crops. The default detector profile `auto` prefers
+the local `scrfd` ONNX backend (auto-discovered from the model cache, or set
+`FACE_SCRFD_MODEL_PATH`; weights are not bundled) and falls back to
+RetinaFace when SCRFD is unavailable. MTCNN and OpenCV are available only
+when selected explicitly (or as a configured secondary detector). Settings
+can choose a fixed DeepFace detector backend (`retinaface`, `mtcnn`, `opencv`,
+`yunet`, `centerface`, `ssd`) or `scrfd`. A fixed backend changes the
+pipeline identity and requires reindexing. The engine looks up the
 normalization per model from the registry; it never hard-codes one
 normalization for every model. See [DETECTION.md](DETECTION.md) for detection
 policies, profiles, diagnostics and SCRFD setup.
