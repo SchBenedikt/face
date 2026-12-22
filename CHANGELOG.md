@@ -4,6 +4,14 @@ All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Tests
+
+- Add OpenAPI contract tests (`tests/test_openapi_contract.py`) covering the
+documented REST and Immich-compatible routes, grouping/search query and form
+parameters and request-body presence.
+
 ## [1.8.0] – 2026-12-22
 
 ### Added

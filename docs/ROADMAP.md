@@ -1,6 +1,6 @@
 # Roadmap status
 
-Status snapshot: 2026-12-20. This page answers which items of the technical
+Status snapshot: 2026-12-22. This page answers which items of the technical
 improvement roadmap are implemented in this repository, which are only
 partially covered, and which remain open.
 
@@ -173,7 +173,7 @@ partially covered, and which remain open.
 | 9.10 | P2 unified error codes and structured errors | Partial | Service/HTTP/Immich paths use structured errors; app pages still have broad exception handlers (`RELIABILITY.md`). |
 | 9.11 | P2 webhooks for finished jobs | Open | Not implemented. |
 | 9.12 | P2 resource limits, timeouts, rate limiting | Partial | Token rate limiter, upload size limit, detection time budget and bounded jobs exist; no general per-tenant quota model. |
-| 9.13 | P2 OpenAPI contract tests | Open | FastAPI exposes `/docs`/`/openapi.json`; no automated schema snapshot contract tests. |
+| 9.13 | P2 OpenAPI contract tests | Implemented | `tests/test_openapi_contract.py` checks the generated `/openapi.json` (all REST and Immich paths/methods, grouping/search query and multipart fields, JSON request bodies, `/docs` availability). It is not a full schema snapshot diff. |
 | 9.14 | P2 SDKs and integration examples | Partial | Python, HTTP and Nextcloud PHP examples exist; no generated/maintained SDKs. |
 
 ## 10. Benchmarking and scientific evaluation
