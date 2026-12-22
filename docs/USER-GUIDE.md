@@ -26,7 +26,7 @@ No photos handy? Seed synthetic demo data and explore:
 ## 2. Add images (once per folder)
 
 The typical flow in the app is:
-**Import images → Batch processing → Face search → Review groups → People.**
+**Import images → name the grouped faces → Face search → People.**
 
 1. **Import images**: upload local images (or choose a folder) – only
    images you may process. The app detects faces and reports at the end how

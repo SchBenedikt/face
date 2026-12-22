@@ -375,7 +375,11 @@ def render_image_import_page(load_query_image, invalidate_persons_cache, invalid
     """Image upload and processing page"""
 
     st.header("Import images", icon=":material/upload:")
-    st.caption("Upload new images, or index images already in the app's image folders.")
+    st.caption(
+        "Upload new images, or index images already in the app's image folders. "
+        "Detected faces are grouped by person, and you can name each group "
+        "right after the upload."
+    )
 
     tab1, tab2 = st.tabs(["Upload images", "Process existing images"])
 
@@ -441,9 +445,15 @@ def process_uploaded_images(uploaded_files, load_query_image, invalidate_persons
                 final_path.write_bytes(content)
                 saved_paths.append(final_path)
 
-            # Process images
+            # Process images. After a successful upload, open the face groups
+            # so the user can name each person directly.
             if saved_paths:
-                process_existing_images(saved_paths, invalidate_persons_cache, invalidate_gallery_cache)
+                added_count = process_existing_images(
+                    saved_paths, invalidate_persons_cache, invalidate_gallery_cache
+                )
+                if added_count:
+                    st.session_state.pending_page = "person_groups"
+                    st.session_state.person_groups_cache = None
             else:
                 st.warning("No valid images were selected. Choose readable JPG, PNG, BMP, or WEBP files.")
 
@@ -455,6 +465,7 @@ def process_existing_images(image_paths, invalidate_persons_cache, invalidate_ga
 
     progress_bar = st.progress(0)
     status_text = st.empty()
+    added_count = 0
 
     try:
         status_text.text("Processing images for face detection...")
@@ -516,7 +527,6 @@ def process_existing_images(image_paths, invalidate_persons_cache, invalidate_ga
 
         # Add to vector store. Existing rows for these paths are replaced, so
         # processing the same image again does not duplicate it.
-        added_count = 0
         if face_ids:
             added_count = st.session_state.vector_store.add_face_embeddings_batch(
                 face_ids, embeddings, metadatas
@@ -556,6 +566,17 @@ def process_existing_images(image_paths, invalidate_persons_cache, invalidate_ga
                            f"- Face embeddings written to database: {added_count}")
         st.info(summary_message)
 
+        if added_count > 0:
+            if st.button(
+                "Name the grouped faces",
+                key="name_grouped_faces_after_import",
+                icon=":material/groups:",
+                type="primary",
+            ):
+                st.session_state.pending_page = "person_groups"
+                st.session_state.person_groups_cache = None
+                st.rerun()
+
     except Exception as e:
         st.error(f"Error processing images: {e}")
         import traceback
@@ -571,3 +592,4 @@ def process_existing_images(image_paths, invalidate_persons_cache, invalidate_ga
                 ("info", summary_message),
             ]
             st.session_state["_refresh_after_processing"] = True
+    return added_count

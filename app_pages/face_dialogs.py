@@ -9,6 +9,19 @@ from app_pages.facial_analysis import show_analysis_tab
 from face_core.utils import create_thumbnail, load_and_preprocess_image
 
 
+def _assign_face_group_to_person(
+    face_id, person_data, person_id=None, *, allow_reassignment, actor
+):
+    """Assign a reviewed face and all faces in its automatic face group."""
+    return st.session_state.vector_store.assign_person_name_to_group(
+        face_id,
+        person_data,
+        person_id,
+        allow_reassignment=allow_reassignment,
+        actor=actor,
+    )
+
+
 @st.dialog("Assign a name", width="large")
 def render_name_assignment_modal(get_cached_all_persons, invalidate_persons_cache, invalidate_gallery_cache, authenticated_actor):
     """Enhanced name assignment interface with extended fields and existing person selection"""
@@ -94,8 +107,8 @@ def render_name_assignment_modal(get_cached_all_persons, invalidate_persons_cach
     # Choice between new person or existing person
     st.subheader("Select a person")
     st.caption(
-        "The name will be assigned only to this face. Review similar faces "
-        "separately in **Review groups**."
+        "The name will be assigned to this face and to all faces in its "
+        "automatic face group."
     )
 
     assignment_type = st.radio(
@@ -163,7 +176,7 @@ def render_name_assignment_modal(get_cached_all_persons, invalidate_persons_cach
                     'notes': selected_person.get('notes', '')
                 }
 
-                result = st.session_state.vector_store.assign_person_name(
+                outcome = _assign_face_group_to_person(
                     face_id,
                     person_data,
                     selected_person['person_id'],
@@ -171,8 +184,10 @@ def render_name_assignment_modal(get_cached_all_persons, invalidate_persons_cach
                     actor=authenticated_actor(),
                 )
 
-                if result:
-                    st.success("Person assigned.")
+                if outcome["success"]:
+                    st.success(
+                        f"Person assigned to {outcome['total_assigned']} face(s)."
+                    )
 
                     # Invalidate cached names and gallery metadata
                     invalidate_persons_cache()
@@ -255,15 +270,19 @@ def render_name_assignment_modal(get_cached_all_persons, invalidate_persons_cach
                     'notes': (notes or '').strip()
                 }
 
-                result = st.session_state.vector_store.assign_person_name(
+                outcome = _assign_face_group_to_person(
                     face_id,
                     person_data,
+                    None,
                     allow_reassignment=replace_existing_identity,
                     actor=authenticated_actor(),
                 )
 
-                if result:
-                    st.success("Person created and assigned.")
+                if outcome["success"]:
+                    st.success(
+                        f"Person created and assigned to "
+                        f"{outcome['total_assigned']} face(s)."
+                    )
 
                     # Invalidate cached names and gallery metadata
                     invalidate_persons_cache()
@@ -537,8 +556,8 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
     # Choice between new person or existing person
     st.subheader("🎯 Select a person")
     st.caption(
-        "The name is assigned only to this face. Review similar faces "
-        "in **Review groups**."
+        "The name is assigned to this face and to all faces in its "
+        "automatic face group."
     )
 
     assignment_type = st.radio(
@@ -584,7 +603,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                     'notes': selected_person.get('notes', ''),
                 }
 
-                result = st.session_state.vector_store.assign_person_name(
+                outcome = _assign_face_group_to_person(
                     face_id,
                     person_data,
                     selected_person['person_id'],
@@ -592,11 +611,12 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                     actor=authenticated_actor(),
                 )
 
-                if result:
+                if outcome["success"]:
                     invalidate_persons_cache()
                     invalidate_gallery_cache()
                     st.session_state.face_info_notice = (
-                        f"Name assigned to {selected_person['full_name']}."
+                        f"Name assigned to {selected_person['full_name']} "
+                        f"on {outcome['total_assigned']} face(s)."
                     )
                     st.rerun()
                 else:
@@ -639,7 +659,7 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
 
                 person_id = str(uuid.uuid4())
 
-                result = st.session_state.vector_store.assign_person_name(
+                outcome = _assign_face_group_to_person(
                     face_id,
                     person_data,
                     person_id,
@@ -647,11 +667,12 @@ def show_name_assignment_tab(face_id, image_path, face_location, get_cached_all_
                     actor=authenticated_actor(),
                 )
 
-                if result:
+                if outcome["success"]:
                     invalidate_persons_cache()
                     invalidate_gallery_cache()
                     st.session_state.face_info_notice = (
-                        f"Person '{full_name}' created and assigned."
+                        f"Person '{full_name}' created and assigned "
+                        f"to {outcome['total_assigned']} face(s)."
                     )
                     st.rerun()
                 else:

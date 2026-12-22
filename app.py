@@ -503,8 +503,8 @@ def main():
             "Section", PAGES, key="nav_page", format_func=PAGE_LABELS.__getitem__
         )
         st.caption(
-            "Typical flow: Import images → Batch processing → Face search → "
-            "Review groups → People."
+            "Typical flow: Import images → name the grouped faces → "
+            "Face search → People."
         )
 
         # Quick stats

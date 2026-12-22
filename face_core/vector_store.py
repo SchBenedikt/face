@@ -2233,6 +2233,85 @@ class FaceVectorStore:
                 "skipped_ambiguous": 0,
             }
 
+    def assign_person_name_to_group(
+        self,
+        face_id: str,
+        person_data: Dict[str, str],
+        person_id: Optional[str] = None,
+        *,
+        threshold: Optional[float] = None,
+        allow_reassignment: bool = False,
+        assignment_source: str = "face_group",
+        actor: str = "local-user",
+    ) -> Dict[str, Any]:
+        """Assign one reviewed face and all faces in its automatic face group.
+
+        The groups are computed among unassigned faces before the clicked face
+        receives a name. The user's assignment is the review decision for the
+        whole displayed group, so every face in it gets the same person.
+        If the clicked face already has a name, only that face changes and the
+        caller must pass ``allow_reassignment=True``.
+        """
+        empty: Dict[str, Any] = {
+            "success": False,
+            "error": "Face not found",
+            "person_id": None,
+            "assigned": [],
+            "total_assigned": 0,
+            "group_size": 0,
+        }
+        existing = self.get_face_by_id(face_id)
+        if not existing:
+            return empty
+        metadata = existing.get("metadata") or {}
+        already_named = bool(str(metadata.get("person_id", "") or "").strip())
+        group_members: List[tuple] = []
+        if not already_named:
+            groups = self.get_face_groups(threshold=threshold)
+            if not groups.get("error"):
+                for group in groups.get("groups", []):
+                    if face_id in group.get("face_ids", []):
+                        group_members = [
+                            (member["face_id"], member.get("group_similarity"))
+                            for member in group.get("faces", [])
+                        ]
+                        break
+        if not group_members:
+            group_members = [(face_id, None)]
+
+        assigned: List[str] = []
+        assigned_person_id: Optional[str] = None
+        for member_face_id, similarity in group_members:
+            target_person_id = person_id if person_id is not None else assigned_person_id
+            result = self.assign_person_name(
+                member_face_id,
+                person_data,
+                target_person_id,
+                allow_reassignment=(
+                    allow_reassignment if member_face_id == face_id else False
+                ),
+                assignment_source=assignment_source,
+                suggested_similarity=similarity,
+                actor=actor,
+            )
+            if result:
+                if assigned_person_id is None:
+                    assigned_person_id = result
+                if result == assigned_person_id:
+                    assigned.append(member_face_id)
+
+        if not assigned:
+            empty["error"] = "Could not assign the person to the face group"
+            empty["group_size"] = len(group_members)
+            return empty
+        return {
+            "success": True,
+            "person_id": assigned_person_id,
+            "assigned": assigned,
+            "total_assigned": len(assigned),
+            "group_size": len(group_members),
+        }
+
     def remove_person_name(self, face_id: str, *, actor: str = "local-user") -> bool:
         """
         Remove person name assignment from a face

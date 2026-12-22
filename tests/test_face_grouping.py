@@ -770,3 +770,70 @@ def test_ivf_neighbor_index_is_deterministic_and_supports_grouping_backend():
             neighbor_backend="unknown",
         )
 
+
+def test_naming_one_face_assigns_the_whole_face_group(tmp_path):
+    store = _make_store(tmp_path)
+
+    outcome = store.assign_person_name_to_group(
+        "A0",
+        {"first_name": "Anna", "middle_names": "", "last_name": "Test"},
+        threshold=0.68,
+    )
+
+    assert outcome["success"], outcome
+    assert set(outcome["assigned"]) == set(FACES_A), outcome
+    assert outcome["total_assigned"] == 4
+    assert outcome["group_size"] == 4
+    named = {
+        face["face_id"]
+        for face in store.get_faces_by_person_id(outcome["person_id"])
+    }
+    assert named == set(FACES_A)
+    for face_id in FACES_B:
+        person_id = store.get_face_by_id(face_id)["metadata"].get("person_id") or ""
+        assert not person_id.strip(), face_id
+
+
+def test_naming_a_group_to_an_existing_person_reuses_the_person(tmp_path):
+    store = _make_store(tmp_path, named={"B0": "Berta"})
+    berta = store.get_face_by_id("B0")["metadata"]
+
+    outcome = store.assign_person_name_to_group(
+        "A1",
+        {"first_name": "Berta", "middle_names": "", "last_name": "Test"},
+        berta["person_id"],
+        threshold=0.68,
+    )
+
+    assert outcome["success"], outcome
+    assert outcome["person_id"] == berta["person_id"]
+    named = {
+        face["face_id"]
+        for face in store.get_faces_by_person_id(berta["person_id"])
+    }
+    assert set(FACES_A) <= named
+    assert "B0" in named
+
+
+def test_renaming_an_already_named_face_needs_confirmation(tmp_path):
+    store = _make_store(tmp_path, named={"A0": "Anna"})
+    old_person_id = store.get_face_by_id("A0")["metadata"]["person_id"]
+
+    refused = store.assign_person_name_to_group(
+        "A0",
+        {"first_name": "Other", "middle_names": "", "last_name": "Person"},
+        threshold=0.68,
+    )
+    assert refused["success"] is False, refused
+    assert store.get_face_by_id("A0")["metadata"]["person_id"] == old_person_id
+
+    changed = store.assign_person_name_to_group(
+        "A0",
+        {"first_name": "Other", "middle_names": "", "last_name": "Person"},
+        allow_reassignment=True,
+        threshold=0.68,
+    )
+    assert changed["success"], changed
+    assert changed["assigned"] == ["A0"]
+    assert store.get_face_by_id("A1")["metadata"].get("full_name", "") == ""
+
