@@ -141,9 +141,13 @@ above were taken in this demo mode.
 ## 🚀 Your first start, step by step
 
 1. **Import images** – upload your own photos or pick a folder you may process.
-2. **Batch processing** – wait for processing (the app reports images/faces).
+   Detected faces are grouped per person; after an upload the app opens the
+   groups directly.
+2. **Name the grouped faces** – give a group a name (new or existing person).
+   Every face in that group gets the same name. Naming one face in the Face
+   library assigns its whole group too.
 3. **Face search** – upload a query image with a face, review the hits.
-4. **Review groups → People** – assign names and confirm suggestions.
+4. **People** – view, rename or remove named people.
 
 Details, model switching and deletion rights:
 [User guide](docs/USER-GUIDE.md).

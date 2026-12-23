@@ -6,6 +6,17 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Name a face, name its group:** `assign_person_name_to_group` in
+  `FaceVectorStore` and the Assign name dialog now give the person's name to
+  every face in the clicked face's automatic group. Already named faces still
+  need explicit confirmation before reassignment (only the clicked face is
+  changed then).
+- After a successful image upload the app opens the face groups directly so
+  the user can name each person. The import page also has a
+  "Name the grouped faces" button.
+
 ## [1.9.0] – 2026-12-22
 
 ### Added
