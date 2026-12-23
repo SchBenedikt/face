@@ -17,6 +17,33 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the user can name each person. The import page also has a
   "Name the grouped faces" button.
 
+## [1.9.1] – 2026-12-23
+
+### Fixed
+
+- **Precision-first grouping guard:** repeated wrong merges of lookalike
+  people (for example three siblings shown as one person) are reduced without
+  raising the global 0.45 grouping threshold. Clusters with at least 15 faces
+  and mean pairwise cosine below 0.55 are regrouped at the stricter 0.72
+  threshold; isolated two-face pairs below 0.48 cosine are split into
+  singletons for manual review. User-confirmed must-link clusters are never
+  split and cannot-link pairs stay separate.
+  On the reproducible Nextcloud 2026 grouping cache (3,101 images, original +
+  extension grouped together), the original benchmark changes from 475/475 to
+  **474/475** intact identities (pairwise precision **1.000**, recall 1.000 ->
+  0.9963, F1 1.000 -> 0.9981, 0 mixed clusters); the extension benchmark
+  changes from 684/712 to **669/712** intact identities (pairwise precision
+  0.994786 -> 0.994631, recall 0.968216 -> 0.940171, F1 0.981321 -> 0.966635,
+  4 mixed clusters remain, 1 split, assigned detections 1672 -> 1632). This
+  precision-over-recall trade-off is deliberate. On the production Nextcloud
+  cache, the 17-face mixed sibling cluster became one coherent 4-face group
+  plus 13 singletons, while the coherent 34-face cluster stayed intact.
+- `group_embeddings`, `group_embeddings_staged` and
+  `assign_new_faces_incremental` accept `cohesion_guard=False` to disable the
+  post-pass. Grouping diagnostics now include stage `G_cohesion_guard` with
+  `large_clusters_regrouped` and `weak_pairs_dissolved`. No re-index is needed:
+  embeddings, model and pipeline version are unchanged.
+
 ## [1.9.0] – 2026-12-22
 
 ### Added

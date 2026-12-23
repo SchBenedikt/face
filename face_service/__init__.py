@@ -35,7 +35,7 @@ from .models import (
 )
 from .service import FaceService
 
-__version__ = "1.9.0"
+__version__ = "1.9.1"
 
 __all__ = [
     "EmbeddingCluster",

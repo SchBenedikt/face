@@ -27,7 +27,11 @@ centroid chaining):
    remaining parts have clearly different centroids). Isolated faces stay
    singletons for manual review; small valid pairs (2 photos) are kept instead
    of being dropped by a growing minimum cluster size.
-3. **Constraints.** User-confirmed ``must_link`` pairs merge components,
+3. **Precision guard.** Large clusters with low mean pairwise similarity are
+   regrouped at the stricter 0.72 cosine threshold, and very weak two-face
+   pairs stay singletons for manual review. User-confirmed ``must_link``
+   clusters are never split.
+4. **Constraints.** User-confirmed ``must_link`` pairs merge components,
    ``cannot_link`` pairs are checked before every union so they stay apart even
    transitively.
 
@@ -106,6 +110,14 @@ SPLIT_MIN_SIDE_SIZE = 2
 SPLIT_MAX_DEPTH = 2
 SPLIT_MAX_CLUSTER_SIZE = 2000
 SPLIT_MAX_ITERATIONS = 25
+# Precision-first cohesion guard: large, low-cohesion clusters may combine
+# several lookalike identities (for example siblings). Their members are
+# regrouped at a stricter identity threshold, and very weak two-face pairs
+# are left ungrouped for manual review instead of being shown as a person.
+PRECISION_GUARD_MIN_CLUSTER_SIZE = 15
+PRECISION_GUARD_COHESION_THRESHOLD = 0.55
+PRECISION_GUARD_REGROUP_THRESHOLD = 0.72
+PRECISION_GUARD_WEAK_PAIR_SIMILARITY = 0.48
 
 ClusterMember = Tuple[str, np.ndarray]
 ConstraintPairs = Sequence[Sequence[str]]
@@ -1294,6 +1306,124 @@ def _articulation_points(
     return articulation
 
 
+def _cluster_pair_cohesion(cluster: Sequence[ClusterMember]) -> float:
+    """Return the mean pairwise cosine similarity of a cluster."""
+    count = len(cluster)
+    if count < 2:
+        return 1.0
+    vectors = np.stack([vector for _, vector in cluster]).astype(
+        np.float32, copy=False
+    )
+    total = vectors.sum(axis=0, dtype=np.float64)
+    return float((np.dot(total, total) - count) / (count * (count - 1)))
+
+
+def _apply_precision_guard(
+    members: List[List[ClusterMember]],
+    *,
+    threshold: float,
+    core_min_size: int,
+    k_neighbors: int,
+    forbidden: Dict[str, set[str]] | None = None,
+    must_pairs: set[Tuple[str, str]] | None = None,
+    min_cluster_size: int = PRECISION_GUARD_MIN_CLUSTER_SIZE,
+    cohesion_threshold: float = PRECISION_GUARD_COHESION_THRESHOLD,
+    regroup_threshold: float = PRECISION_GUARD_REGROUP_THRESHOLD,
+    weak_pair_similarity: float = PRECISION_GUARD_WEAK_PAIR_SIMILARITY,
+) -> Tuple[List[List[ClusterMember]], Dict[str, Any]]:
+    """Apply precision-first guards to questionable clusters.
+
+    Two guards keep lookalike identities apart without raising the global
+    grouping threshold for normal clusters:
+
+    * A cluster with at least ``min_cluster_size`` faces whose mean pairwise
+      similarity is below ``cohesion_threshold`` is regrouped with the
+      stricter ``regroup_threshold`` (default 0.72). The resulting coherent
+      subgroups are kept; separated faces stay singletons for review.
+    * An isolated two-face cluster below ``weak_pair_similarity`` is dissolved
+      into two singletons instead of presenting a doubtful pair as a person.
+
+    Clusters containing a user-confirmed must-link pair are never split, and
+    cannot-link pairs stay separated in the strict regrouping pass.
+    """
+    info: Dict[str, Any] = {
+        "clusters_before": len(members),
+        "clusters_after": len(members),
+        "large_clusters_regrouped": 0,
+        "weak_pairs_dissolved": 0,
+        "faces_separated": 0,
+    }
+    if not members:
+        return members, info
+    locked = {face_id for pair in sorted(must_pairs or ()) for face_id in pair}
+    strict_threshold = min(0.999, max(float(threshold), float(regroup_threshold)))
+
+    result: List[List[ClusterMember]] = []
+    for cluster in members:
+        count = len(cluster)
+        if count < 2:
+            result.append(cluster)
+            continue
+        cluster_ids = {face_id for face_id, _ in cluster}
+        if locked and (cluster_ids & locked):
+            result.append(cluster)
+            continue
+        if count == 2:
+            similarity = float(np.dot(cluster[0][1], cluster[1][1]))
+            if similarity < float(weak_pair_similarity):
+                result.extend([[cluster[0]], [cluster[1]]])
+                info["weak_pairs_dissolved"] += 1
+                info["faces_separated"] += 2
+                continue
+            result.append(cluster)
+            continue
+        if count < int(min_cluster_size):
+            result.append(cluster)
+            continue
+        if _cluster_pair_cohesion(cluster) >= float(cohesion_threshold):
+            result.append(cluster)
+            continue
+
+        vectors = np.stack([vector for _, vector in cluster]).astype(
+            np.float32, copy=False
+        )
+        local_index = {
+            face_id: index for index, (face_id, _) in enumerate(cluster)
+        }
+        forbidden_by_index: Dict[int, set[int]] | None = None
+        if forbidden:
+            local_blocked: Dict[int, set[int]] = {}
+            for index, (face_id, _) in enumerate(cluster):
+                blocked = {
+                    local_index[other]
+                    for other in forbidden.get(face_id, ())
+                    if other in local_index
+                }
+                if blocked:
+                    local_blocked[index] = blocked
+            if local_blocked:
+                forbidden_by_index = local_blocked
+        strict_k = max(1, min(int(k_neighbors), count - 1))
+        components, _graph_info = _mutual_graph_components(
+            vectors,
+            strict_k,
+            strict_threshold,
+            forbidden_by_index,
+            core_min_size=core_min_size,
+            weak_threshold=strict_threshold,
+        )
+        if len(components) <= 1:
+            result.append(cluster)
+            continue
+        for component in components:
+            result.append([cluster[index] for index in component])
+        info["large_clusters_regrouped"] += 1
+        info["faces_separated"] += count - max(len(component) for component in components)
+
+    info["clusters_after"] = len(result)
+    return result, info
+
+
 def group_embeddings(
     face_ids: Sequence[str],
     embeddings: Sequence[np.ndarray],
@@ -1307,6 +1437,7 @@ def group_embeddings(
     neighbor_backend: str = DEFAULT_NEIGHBOR_BACKEND,
     ivf_nlist: int | None = None,
     ivf_nprobe: int | None = None,
+    cohesion_guard: bool = True,
 ) -> List[Dict[str, Any]]:
     """Group unit-length embeddings into identity clusters (mutual kNN graph)."""
     return group_embeddings_staged(
@@ -1323,6 +1454,7 @@ def group_embeddings(
         neighbor_backend=neighbor_backend,
         ivf_nlist=ivf_nlist,
         ivf_nprobe=ivf_nprobe,
+        cohesion_guard=cohesion_guard,
     )["groups"]
 
 
@@ -1343,6 +1475,7 @@ def group_embeddings_staged(
     neighbor_backend: str = DEFAULT_NEIGHBOR_BACKEND,
     ivf_nlist: int | None = None,
     ivf_nprobe: int | None = None,
+    cohesion_guard: bool = True,
 ) -> Dict[str, Any]:
     """Run the grouping pipeline and return groups plus diagnostics.
 
@@ -1383,6 +1516,12 @@ def group_embeddings_staged(
     ``AUTO_IVF_MIN_FACES`` valid faces and IVF at/above it), ``"exact"``, or
     ``"ivf"`` for the memory-bounded approximate index.
 
+    ``cohesion_guard`` enables a precision-first post-pass (default on): very
+    large clusters with low mean pairwise similarity are regrouped at the
+    stricter 0.72 threshold, and isolated two-face pairs below 0.48 cosine are
+    left as singletons for manual review. User-confirmed must-link clusters
+    are never split.
+
     Stages:
       A input_validation: normalize valid vectors, skip invalid or
         mixed-dimension rows and sort deterministically
@@ -1392,6 +1531,8 @@ def group_embeddings_staged(
       E constraint_application: learned must-link/cannot-link constraints
       D cluster_refinement: must-link-safe bounded core attachment and
         optional singleton-pair recovery
+      G cohesion_guard: split large low-cohesion clusters and dissolve
+        weak two-face pairs
       F proposal_generation: merge and split review proposals (optional)
 
     Input order is fixed by face ID and results are deterministic. Returned
@@ -1575,6 +1716,27 @@ def group_embeddings_staged(
             "seconds": round(time.perf_counter() - refinement_started, 6),
         }
 
+    guard_started = time.perf_counter()
+    if cohesion_guard and members:
+        members, guard_info = _apply_precision_guard(
+            members,
+            threshold=threshold,
+            core_min_size=core_min_size,
+            k_neighbors=k_neighbors,
+            forbidden=forbidden,
+            must_pairs=must_pairs,
+        )
+        stages["G_cohesion_guard"] = {
+            **guard_info,
+            "skipped": False,
+            "seconds": round(time.perf_counter() - guard_started, 6),
+        }
+    else:
+        stages["G_cohesion_guard"] = {
+            "skipped": True,
+            "seconds": round(time.perf_counter() - guard_started, 6),
+        }
+
     groups = []
     vector_by_id = {face_id: vector for face_id, vector in items}
     for cluster_members in members:
@@ -1686,6 +1848,7 @@ def assign_new_faces_incremental(
     core_min_size: int = DEFAULT_CORE_MIN_SIZE,
     weak_threshold: float | None = None,
     create_groups: bool = True,
+    cohesion_guard: bool = True,
 ) -> Dict[str, Any]:
     """Plan incremental assignments while preserving existing clusters.
 
@@ -1941,6 +2104,7 @@ def assign_new_faces_incremental(
             include_proposals=False,
             k_neighbors=k_neighbors,
             weak_threshold=effective_weak_threshold,
+            cohesion_guard=cohesion_guard,
         )
         for group in staged["groups"]:
             if len(group["face_ids"]) < 2:

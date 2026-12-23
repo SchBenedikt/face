@@ -492,6 +492,97 @@ def test_cohesion_split_separates_lookalike_identities_and_respects_must_link():
     assert len(protected[0]) == 10
 
 
+def test_precision_guard_splits_large_low_cohesion_cluster():
+    from face_core.face_grouping import _apply_precision_guard
+
+    basis = _basis(size=32, count=20)
+    a, b = basis[0], basis[1]
+    cluster_a = [
+        (f"A{index}", _variation(a, 0.98, basis[2 + index]))
+        for index in range(7)
+    ]
+    cluster_b = [
+        (f"B{index}", _variation(b, 0.98, basis[9 + index]))
+        for index in range(8)
+    ]
+    guarded, info = _apply_precision_guard(
+        [cluster_a + cluster_b],
+        threshold=0.45,
+        core_min_size=3,
+        k_neighbors=20,
+    )
+
+    assert info["large_clusters_regrouped"] == 1
+    assert sorted(sorted(face_id for face_id, _ in group) for group in guarded) == [
+        sorted(face_id for face_id, _ in cluster_a),
+        sorted(face_id for face_id, _ in cluster_b),
+    ]
+    protected, protected_info = _apply_precision_guard(
+        [cluster_a + cluster_b],
+        threshold=0.45,
+        core_min_size=3,
+        k_neighbors=20,
+        must_pairs={("A0", "B0")},
+    )
+    assert protected_info["large_clusters_regrouped"] == 0
+    assert len(protected) == 1
+    assert len(protected[0]) == 15
+
+
+def test_precision_guard_dissolves_weak_pairs_but_keeps_must_link():
+    from face_core.face_grouping import _apply_precision_guard
+
+    basis = _basis(size=16, count=4)
+    weak = _variation(basis[0], 0.40, basis[1])
+    members = [[("P1", basis[0]), ("P2", weak)]]
+
+    guarded, info = _apply_precision_guard(
+        members, threshold=0.45, core_min_size=3, k_neighbors=4
+    )
+    assert info["weak_pairs_dissolved"] == 1
+    assert sorted(len(cluster) for cluster in guarded) == [1, 1]
+
+    protected, protected_info = _apply_precision_guard(
+        members,
+        threshold=0.45,
+        core_min_size=3,
+        k_neighbors=4,
+        must_pairs={("P1", "P2")},
+    )
+    assert protected_info["weak_pairs_dissolved"] == 0
+    assert len(protected) == 1
+    assert len(protected[0]) == 2
+
+
+def test_grouping_stage_reports_and_can_disable_cohesion_guard():
+    from face_core.face_grouping import group_embeddings_staged
+
+    basis = _basis(size=16, count=4)
+    pair_vectors = [basis[0], _variation(basis[0], 0.40, basis[1])]
+    enabled = group_embeddings_staged(
+        ["P1", "P2"],
+        pair_vectors,
+        threshold=0.30,
+        weak_threshold=0.30,
+        refine=False,
+        k_neighbors=2,
+    )
+    assert [set(group["face_ids"]) for group in enabled["groups"]] == [{"P1"}, {"P2"}]
+    assert enabled["stages"]["G_cohesion_guard"]["weak_pairs_dissolved"] == 1
+
+    disabled = group_embeddings_staged(
+        ["P1", "P2"],
+        pair_vectors,
+        threshold=0.30,
+        weak_threshold=0.30,
+        refine=False,
+        k_neighbors=2,
+        cohesion_guard=False,
+    )
+    assert [set(group["face_ids"]) for group in disabled["groups"]] == [{"P1", "P2"}]
+    assert disabled["stages"]["G_cohesion_guard"]["skipped"] is True
+
+
 def test_refine_tolerance_recovers_small_valid_fragments():
     from face_core.face_grouping import _refine_small_clusters
 

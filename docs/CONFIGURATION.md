@@ -41,13 +41,14 @@ ambiguity margin 0.05). The grouping engine itself defaults to:
 `core_min_size=3`, `k_neighbors=20`,
 `weak_threshold = threshold - 0.09`, `attach_tolerance=0.015` (bounded
 singleton core attachment, stage D), max-affinity ambiguity guard on,
-`pair_recovery_margin=None` (off), and `neighbor_backend="auto"` (exact
-blocked cosine below 50,000 valid faces, deterministic IVF-Flat at/above
-50,000; tune `ivf_nlist` / `ivf_nprobe` only for experiments). These are API
-parameters, not `FACE_*` environment variables; see [SERVICE.md](SERVICE.md),
-[CLUSTERING.md](CLUSTERING.md) and [benchmarks/README.md](benchmarks/README.md).
-No re-index is needed for 1.8.0 because embeddings, model and pipeline version
-are unchanged.
+`pair_recovery_margin=None` (off), `cohesion_guard=True` (split large
+low-cohesion clusters at 0.72 and dissolve weak two-face pairs below 0.48,
+stage G), and `neighbor_backend="auto"` (exact blocked cosine below 50,000
+valid faces, deterministic IVF-Flat at/above 50,000; tune `ivf_nlist` /
+`ivf_nprobe` only for experiments). These are API parameters, not `FACE_*`
+environment variables; see [SERVICE.md](SERVICE.md), [CLUSTERING.md](CLUSTERING.md)
+and [benchmarks/README.md](benchmarks/README.md). No re-index is needed for
+1.9.1 because embeddings, model and pipeline version are unchanged.
 
 `incremental_assignment` defaults to `off`; setting
 it to `auto` enables opt-in automatic assignment of new faces to existing
