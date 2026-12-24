@@ -6,6 +6,23 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.2] – 2026-12-24
+
+### Fixed
+
+- **Review grouping works with an index from an older pipeline version:**
+  the app no longer stops with "The index must be rebuilt with the current
+  face pipeline." when stored face vectors come from an earlier pipeline
+  version (for example v7 before tiled detection bumped the pipeline to v8).
+  `FaceVectorStore.get_face_groups()` now compares only vectors of the stored
+  version, and person name suggestions (`_person_prototypes`) read that same
+  stored version. Existing groups stay visible and can be named without a
+  reindex. An index without any stored version still reports the rebuild
+  error. Newly processed images still need a reindex before they appear in
+  search and new groups. No schema or embedding migration is needed.
+
+## [1.9.1] – 2026-12-23
+
 ### Added
 
 - **Name a face, name its group:** `assign_person_name_to_group` in
@@ -16,8 +33,6 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - After a successful image upload the app opens the face groups directly so
   the user can name each person. The import page also has a
   "Name the grouped faces" button.
-
-## [1.9.1] – 2026-12-23
 
 ### Fixed
 
@@ -675,6 +690,7 @@ auto-discovered (including the shared InsightFace `buffalo_l` cache); a
 - Roadmap item “Docker containerization” implemented; license status
   clarified from “no license” to MIT (see `LICENSE`).
 
+[1.9.2]: https://github.com/SchBenedikt/face/releases/tag/v1.9.2
 [1.8.0]: https://github.com/SchBenedikt/face/releases/tag/v1.8.0
 [1.7.0]: https://github.com/SchBenedikt/face/releases/tag/v1.7.0
 [1.6.0]: https://github.com/SchBenedikt/face/releases/tag/v1.6.0

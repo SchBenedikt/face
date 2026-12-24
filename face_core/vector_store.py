@@ -2681,18 +2681,25 @@ class FaceVectorStore:
         self,
         exclude_person_id: Optional[str] = None,
         max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+        pipeline_version: Optional[str] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Return multi-prototype models for every named person.
 
         Each person is represented by diverse, quality-weighted reference
         faces plus their centroid. Old rows without a stored quality score use
-        weight 1.0, so existing databases work without reindexing.
+        weight 1.0, so existing databases work without reindexing. Passing
+        ``pipeline_version`` reads that exact index version, which lets review
+        grouping keep working while a legacy index still waits for its reindex.
         """
         try:
-            if not self.get_embedding_pipeline_status()["compatible"]:
+            if pipeline_version is None:
+                if not self.get_embedding_pipeline_status()["compatible"]:
+                    return {}
+                pipeline_version = self._embedding_pipeline_version
+            if not pipeline_version:
                 return {}
             rows = self.collection.get(
-                where={"embedding_pipeline_version": self._embedding_pipeline_version},
+                where={"embedding_pipeline_version": pipeline_version},
                 include=['embeddings', 'metadatas'],
             )
             embeddings = rows.get('embeddings')
@@ -3805,11 +3812,20 @@ class FaceVectorStore:
         }
         try:
             status = self.get_embedding_pipeline_status()
+            grouping_version = self._embedding_pipeline_version
             if not status["compatible"]:
-                empty["error"] = "The index must be rebuilt with the current face pipeline."
-                return empty
+                # Keep review grouping available for an index that still needs
+                # a reindex. Only rows of that one stored pipeline version are
+                # compared, so no incompatible embeddings are mixed.
+                stored_version = str(status.get("stored_version") or "").strip()
+                if not stored_version:
+                    empty["error"] = (
+                        "The index must be rebuilt with the current face pipeline."
+                    )
+                    return empty
+                grouping_version = stored_version
             rows = self.collection.get(
-                where={"embedding_pipeline_version": self._embedding_pipeline_version},
+                where={"embedding_pipeline_version": grouping_version},
                 include=['embeddings', 'metadatas'],
             )
             ids = rows.get('ids') or []
@@ -3847,7 +3863,7 @@ class FaceVectorStore:
                     metadata_by_id[key] = metadata
                     embedding_by_id[key] = vector
 
-            person_models = self._person_prototypes()
+            person_models = self._person_prototypes(pipeline_version=grouping_version)
             grouping_result = group_embeddings_staged(
                 unnamed_ids,
                 unnamed_embeddings,

@@ -48,7 +48,9 @@ valid faces, deterministic IVF-Flat at/above 50,000; tune `ivf_nlist` /
 `ivf_nprobe` only for experiments). These are API parameters, not `FACE_*`
 environment variables; see [SERVICE.md](SERVICE.md), [CLUSTERING.md](CLUSTERING.md)
 and [benchmarks/README.md](benchmarks/README.md). No re-index is needed for
-1.9.1 because embeddings, model and pipeline version are unchanged.
+1.9.2 because embeddings, model and pipeline version are unchanged. Review
+grouping keeps working with an index from an older pipeline version by
+comparing only that stored version's vectors until a reindex is done.
 
 `incremental_assignment` defaults to `off`; setting
 it to `auto` enables opt-in automatic assignment of new faces to existing

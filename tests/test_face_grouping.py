@@ -928,3 +928,48 @@ def test_renaming_an_already_named_face_needs_confirmation(tmp_path):
     assert changed["assigned"] == ["A0"]
     assert store.get_face_by_id("A1")["metadata"].get("full_name", "") == ""
 
+
+def test_grouping_still_shows_groups_for_legacy_index_version(tmp_path):
+    """A stored index waiting for a reindex stays reviewable within its version."""
+    store = FaceVectorStore(
+        db_path=str(tmp_path / "face-vectors"),
+        collection_name="legacy-grouping-test",
+    )
+    legacy_version = "legacy-pipeline-v1"
+    basis = _basis()
+    a0, b0 = basis[0], basis[1]
+    embeddings = {
+        "A0": a0,
+        "A1": _variation(a0, 0.86, basis[2]),
+        "A2": _variation(a0, 0.82, basis[3]),
+        "B0": b0,
+    }
+    store.collection.add(
+        ids=list(embeddings),
+        embeddings=[embedding.tolist() for embedding in embeddings.values()],
+        metadatas=[
+            {
+                "face_id": face_id,
+                "image_path": f"/synthetic/{face_id}.jpg",
+                "embedding_pipeline_version": legacy_version,
+            }
+            for face_id in embeddings
+        ],
+    )
+    store.collection.modify(metadata={
+        "embedding_pipeline_version": legacy_version,
+        "embedding_pipeline_complete": True,
+    })
+    store._pipeline_status_cache = None
+
+    status = store.get_embedding_pipeline_status()
+    assert status["compatible"] is False
+    assert status["reindex_required"] is True
+
+    result = store.get_face_groups(threshold=0.68)
+
+    assert "error" not in result, result
+    assert result["unnamed_faces"] == 4
+    groups = {frozenset(group["face_ids"]) for group in result["groups"]}
+    assert groups == {frozenset({"A0", "A1", "A2"}), frozenset({"B0"})}
+
