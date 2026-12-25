@@ -110,11 +110,12 @@ above were taken in this demo mode.
   (presets: Balanced / High Precision / High Recall; default 0.40). Identity
   grouping defaults to the conservative Maximum Accuracy profile
 - **Live camera** – open **Live camera**, allow camera access and point the
-  webcam at a face. The page detects faces in the live picture and shows the
-  stored name automatically when a face clearly matches a named person;
-  unmatched or ambiguous faces show no name. Frames are processed in memory
-  for the open page only and are never added to the index or saved. Needs a
-  webcam, browser camera permission and localhost or HTTPS
+  webcam at a face. Frames stream over a local WebSocket connection and the
+  fast live detector shows boxes and stored names live in the picture
+  automatically when a face clearly matches a named person; unmatched or
+  ambiguous faces show no name. Models warm up in the background. Frames are
+  processed in memory for the open page only and are never added to the index
+  or saved. Needs a webcam, browser camera permission and localhost or HTTPS
 - **Import & index images** – locally by upload/folder, or via an authorized
   web import (authorization confirmation, no robots.txt check, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed

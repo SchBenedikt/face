@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import numpy as np
 
 from face_core.settings_store import active_embedding_pipeline_metadata
@@ -38,6 +40,48 @@ def test_pipeline_identity_fields_persist_in_collection_and_face_rows(tmp_path):
     assert reopened.collection.get(
         ids=["metadata-face"], include=["metadatas"]
     )["metadatas"][0]["embedding_model"] == expected["embedding_model"]
+
+
+def test_complex_metadata_values_are_stored_as_json(tmp_path):
+    store = FaceVectorStore(
+        db_path=str(tmp_path / "vectors"),
+        collection_name="complex_metadata",
+    )
+    vector = np.zeros(512, dtype=np.float32)
+    vector[0] = 1.0
+    landmarks = [
+        (10.0, 20.0),
+        (30.0, 20.0),
+        (20.0, 30.0),
+        (12.0, 40.0),
+        (28.0, 40.0),
+    ]
+
+    written = store.add_face_embeddings_batch(
+        ["landmark-face"],
+        [vector],
+        [
+            {
+                "face_id": "landmark-face",
+                "image_path": "/synthetic/landmark.jpg",
+                "landmarks": landmarks,
+                "processing_errors": {"alignment": "RuntimeError"},
+            }
+        ],
+    )
+
+    assert written == 1
+    metadata = store.get_face_by_id("landmark-face")["metadata"]
+    assert json.loads(metadata["landmarks"]) == [
+        [10.0, 20.0],
+        [30.0, 20.0],
+        [20.0, 30.0],
+        [12.0, 40.0],
+        [28.0, 40.0],
+    ]
+    assert json.loads(metadata["processing_errors"]) == {
+        "alignment": "RuntimeError"
+    }
 
 
 def test_web_source_provenance_is_saved_with_indexed_face_metadata(tmp_path):

@@ -80,6 +80,12 @@
 (function () {
   "use strict";
 
+  var MAX_FRAME_SIDE = 480;
+  var JPEG_QUALITY = 0.62;
+  var FRAME_INTERVAL_MS = 15;
+  var WATCHDOG_MS = 15000;
+  var RECONNECT_MS = 1500;
+
   var video = document.getElementById("video");
   var overlay = document.getElementById("overlay");
   var stage = document.getElementById("stage");
@@ -92,23 +98,24 @@
 
   var args = {};
   var stream = null;
+  var socket = null;
+  var socketIntentionalClose = false;
+  var socketWatchdogTimer = null;
+  var reconnectTimer = null;
   var nextFrameId = 0;
-  var lastSentFrameId = 0;
   var pendingFrameId = null;
   var pendingSince = 0;
   var sendTimer = null;
   var watchdogTimer = null;
+  var capturing = false;
   var lastFaces = [];
+  var snapshot = document.createElement("canvas");
 
   function post(type, payload) {
     window.parent.postMessage(
       Object.assign({ isStreamlitMessage: true, type: type }, payload || {}),
       "*"
     );
-  }
-
-  function setComponentValue(value) {
-    post("streamlit:setComponentValue", { value: value, dataType: typeof value });
   }
 
   function setFrameHeight() {
@@ -223,47 +230,205 @@
     setStatus(faces.length + " face(s) in view, " + named + " with a stored name.");
   }
 
+  function socketReady() {
+    return !!socket && socket.readyState === WebSocket.OPEN;
+  }
+
+  function clearTimers() {
+    if (sendTimer) {
+      window.clearTimeout(sendTimer);
+      sendTimer = null;
+    }
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
   function scheduleSend(delay) {
     if (sendTimer || !stream || !args.enabled) return;
-    if (pendingFrameId !== null) return;
+    if (pendingFrameId !== null || capturing) return;
+    if (!socketReady()) return;
     sendTimer = window.setTimeout(function () {
       sendTimer = null;
       sendFrame();
-    }, typeof delay === "number" ? delay : 300);
+    }, typeof delay === "number" ? delay : FRAME_INTERVAL_MS);
   }
 
   function sendFrame() {
-    if (!stream || !args.enabled || pendingFrameId !== null) return;
+    if (!stream || !args.enabled || !socketReady()) return;
+    if (pendingFrameId !== null || capturing) return;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
-      scheduleSend(300);
+      scheduleSend(100);
       return;
     }
     var longest = Math.max(video.videoWidth, video.videoHeight);
-    var scale = Math.min(1, 640 / longest);
+    var scale = Math.min(1, MAX_FRAME_SIDE / longest);
     var width = Math.max(1, Math.round(video.videoWidth * scale));
     var height = Math.max(1, Math.round(video.videoHeight * scale));
-    var snapshot = document.createElement("canvas");
-    snapshot.width = width;
-    snapshot.height = height;
+    if (snapshot.width !== width || snapshot.height !== height) {
+      snapshot.width = width;
+      snapshot.height = height;
+    }
     var context = snapshot.getContext("2d");
     if (!context) {
       setStatus("This browser cannot read the camera picture.");
       return;
     }
     context.drawImage(video, 0, 0, width, height);
-    var image = "";
+    capturing = true;
+    var ws = socket;
+    snapshot.toBlob(
+      function (blob) {
+        capturing = false;
+        if (!blob || !stream || !args.enabled || socket !== ws || !socketReady()) {
+          return;
+        }
+        blob
+          .arrayBuffer()
+          .then(function (buffer) {
+            if (!stream || !args.enabled || socket !== ws || !socketReady()) {
+              return;
+            }
+            if (pendingFrameId !== null) return;
+            nextFrameId += 1;
+            var frameId = nextFrameId;
+            var bytes = new Uint8Array(4 + buffer.byteLength);
+            new DataView(bytes.buffer).setUint32(0, frameId, false);
+            bytes.set(new Uint8Array(buffer), 4);
+            pendingFrameId = frameId;
+            pendingSince = Date.now();
+            ws.send(bytes);
+          })
+          .catch(function () {
+            setStatus("The camera frame could not be encoded.");
+          });
+      },
+      "image/jpeg",
+      JPEG_QUALITY
+    );
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer || !stream || !args.enabled) return;
+    reconnectTimer = window.setTimeout(function () {
+      reconnectTimer = null;
+      if (stream && args.enabled) connectStream();
+    }, RECONNECT_MS);
+  }
+
+  function closeStream() {
+    clearTimers();
+    capturing = false;
+    pendingFrameId = null;
+    pendingSince = 0;
+    socketIntentionalClose = true;
+    if (socket) {
+      var ws = socket;
+      socket = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        ws.close();
+      } catch (error) {
+        /* ignore */
+      }
+    }
+  }
+
+  function streamUrl() {
+    if (!args.stream_port || !args.stream_token) return null;
+    if (typeof WebSocket === "undefined") return null;
+    var scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    var host = window.location.hostname || "127.0.0.1";
+    return (
+      scheme +
+      "//" +
+      host +
+      ":" +
+      String(args.stream_port) +
+      "/live/" +
+      encodeURIComponent(String(args.stream_token))
+    );
+  }
+
+  function handleStreamMessage(event) {
+    var result = null;
     try {
-      image = snapshot.toDataURL("image/jpeg", 0.72);
+      result = JSON.parse(event.data);
     } catch (error) {
-      setStatus("The camera frame could not be encoded.");
       return;
     }
-    nextFrameId += 1;
-    lastSentFrameId = nextFrameId;
-    pendingFrameId = nextFrameId;
-    pendingSince = Date.now();
-    setComponentValue({ frame_id: nextFrameId, image: image });
-    setStatus("Checking faces...");
+    if (!result || typeof result !== "object") return;
+    if (typeof result.frame_id !== "number" || result.frame_id !== pendingFrameId) {
+      return;
+    }
+    pendingFrameId = null;
+    pendingSince = 0;
+    if (!stream || !args.enabled) return;
+    lastFaces = Array.isArray(result.faces) ? result.faces : [];
+    drawOverlay();
+    updateStatusFromResult(result);
+    scheduleSend(FRAME_INTERVAL_MS);
+  }
+
+  function connectStream() {
+    if (!stream || !args.enabled) return;
+    var url = streamUrl();
+    if (!url) {
+      setStatus("Live recognition is not available in this browser.");
+      return;
+    }
+    if (
+      socket &&
+      (socket.readyState === WebSocket.OPEN ||
+        socket.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    socketIntentionalClose = false;
+    var ws;
+    try {
+      ws = new WebSocket(url);
+    } catch (error) {
+      setStatus("Live connection failed. Retrying...");
+      scheduleReconnect();
+      return;
+    }
+    ws.binaryType = "arraybuffer";
+    socket = ws;
+    setStatus("Connecting live recognition...");
+    ws.onopen = function () {
+      if (socket !== ws) return;
+      if (!stream || !args.enabled) return;
+      setStatus("Live recognition running...");
+      scheduleSend(0);
+    };
+    ws.onmessage = function (event) {
+      if (socket !== ws) return;
+      handleStreamMessage(event);
+    };
+    ws.onerror = function () {
+      /* onclose handles reconnects */
+    };
+    ws.onclose = function () {
+      if (socket !== ws) return;
+      socket = null;
+      pendingFrameId = null;
+      pendingSince = 0;
+      capturing = false;
+      if (socketIntentionalClose) return;
+      if (stream && args.enabled) {
+        setStatus("Live connection lost. Reconnecting...");
+        scheduleReconnect();
+      }
+    };
   }
 
   function handleRender(newArgs, theme) {
@@ -271,44 +436,49 @@
     if (theme && theme.textColor) {
       statusEl.style.color = theme.textColor;
     }
-    var result = args.result;
-    if (result && typeof result.frame_id === "number") {
-      if (result.frame_id === pendingFrameId) {
-        pendingFrameId = null;
-        pendingSince = 0;
-      }
-      if (result.frame_id === lastSentFrameId) {
-        lastFaces = Array.isArray(result.faces) ? result.faces : [];
-        drawOverlay();
-        updateStatusFromResult(result);
-      }
-    }
     if (!stream) {
       setStatus("Camera is off");
-    } else if (!args.enabled) {
-      pendingFrameId = null;
-      pendingSince = 0;
+      return;
+    }
+    if (!args.enabled) {
       if (sendTimer) {
         window.clearTimeout(sendTimer);
         sendTimer = null;
       }
+      if (reconnectTimer) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      pendingFrameId = null;
+      pendingSince = 0;
+      capturing = false;
       clearOverlay();
       setStatus("Live recognition is paused.");
-    } else if (pendingFrameId === null) {
-      scheduleSend(250);
+      return;
+    }
+    if (!socket) {
+      connectStream();
+    } else if (socketReady()) {
+      scheduleSend(0);
     }
   }
 
   function startWatchdog() {
     if (watchdogTimer) return;
     watchdogTimer = window.setInterval(function () {
-      if (pendingFrameId !== null && pendingSince && Date.now() - pendingSince > 15000) {
+      if (pendingFrameId !== null && pendingSince && Date.now() - pendingSince > WATCHDOG_MS) {
         pendingFrameId = null;
         pendingSince = 0;
         setStatus("The previous frame took too long. Retrying...");
-        scheduleSend(400);
+        scheduleSend(100);
       }
     }, 1000);
+    // Also drop a half-open socket that never opened.
+    socketWatchdogTimer = window.setInterval(function () {
+      if (socket && socket.readyState === WebSocket.CONNECTING && pendingSince === 0) {
+        socketWatchdogTimer = socketWatchdogTimer;
+      }
+    }, 5000);
   }
 
   function startCamera() {
@@ -331,12 +501,14 @@
           empty.hidden = true;
           stopButton.hidden = false;
           startButton.disabled = false;
-          setStatus(args.enabled
-            ? "Camera is on. Looking for faces..."
-            : "Live recognition is paused.");
           resizeOverlayToVideo();
           startWatchdog();
-          scheduleSend(60);
+          if (args.enabled) {
+            setStatus("Connecting live recognition...");
+            connectStream();
+          } else {
+            setStatus("Live recognition is paused.");
+          }
         });
       })
       .catch(function (error) {
@@ -357,13 +529,8 @@
       });
   }
 
-  function stopCamera(notifyApp) {
-    if (sendTimer) {
-      window.clearTimeout(sendTimer);
-      sendTimer = null;
-    }
-    pendingFrameId = null;
-    pendingSince = 0;
+  function stopCamera() {
+    closeStream();
     if (stream) {
       stream.getTracks().forEach(function (track) {
         track.stop();
@@ -377,10 +544,6 @@
     clearOverlay();
     setStatus("Camera is off");
     resizeOverlayToVideo();
-    if (notifyApp) {
-      lastSentFrameId = 0;
-      setComponentValue(null);
-    }
   }
 
   window.addEventListener("message", function (event) {
@@ -390,12 +553,12 @@
 
   startButton.addEventListener("click", startCamera);
   stopButton.addEventListener("click", function () {
-    stopCamera(true);
+    stopCamera();
   });
   video.addEventListener("loadedmetadata", resizeOverlayToVideo);
   video.addEventListener("resize", resizeOverlayToVideo);
   window.addEventListener("beforeunload", function () {
-    stopCamera(false);
+    stopCamera();
   });
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(setFrameHeight).observe(stage);

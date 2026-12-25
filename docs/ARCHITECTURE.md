@@ -20,11 +20,17 @@ local ChromaDB collection and indexed image paths.
   navigation and session-wide actions.
 - **`app_pages/face_search.py`**, **`app_pages/search_results.py`** – query
   upload, face selection, search controls and ranked results.
-- **`app_pages/live_camera.py`** and **`app_pages/live_camera_component/`** –
+- **`app_pages/live_camera.py`**, **`app_pages/live_camera_stream.py`**,
+  **`app_pages/live_camera_component/`** and **`face_core/live_pipeline.py`** –
   webcam page: a local browser component captures frames after camera
-  permission; Python detects faces, matches them against stored named people
-  with cosine search and returns boxes, names and status. Frames stay in
-  memory and are never indexed or saved.
+  permission and streams small JPEG frames over a local WebSocket endpoint on
+  127.0.0.1 (random per-session token) to a background server thread, bypassing
+  Streamlit reruns. The fast live pipeline detects faces with OpenCV YuNet
+  when a local model file exists (fallback: the regular engine detector),
+  aligns them with the ArcFace 5-point template and embeds them with the
+  configured model; the page matches stored named people with cosine search
+  and returns boxes, names and status. Models and vector search warm up in
+  the background. Frames stay in memory and are never indexed or saved.
 - **`app_pages/face_dialogs.py`**, **`app_pages/facial_analysis.py`**,
   **`app_pages/components.py`** – face details, identity-review dialogs,
   optional attribute estimates, shared UI components.

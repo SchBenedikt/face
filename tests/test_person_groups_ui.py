@@ -85,6 +85,10 @@ metrics = {{metric.label: str(metric.value) for metric in at.metric}}
 assert metrics.get("Unassigned faces") == "8", metrics
 assert metrics.get("Groups") == "2", metrics
 assert metrics.get("Faces in groups") == "8", metrics
+assert metrics.get("Single faces") == "0", metrics
+subheaders = [str(element.value) for element in at.subheader]
+assert "Groups of the same person (2)" in subheaders, subheaders
+assert not any("Single faces" in label for label in subheaders), subheaders
 
 expanders = [getattr(element, "label", "") for element in at.expander]
 assert len(expanders) == 2, expanders
@@ -240,6 +244,12 @@ assert any(
     for message in at.success
 ), [str(message.value) for message in at.success]
 
+metrics = {{metric.label: str(metric.value) for metric in at.metric}}
+assert metrics.get("Groups") == "0", metrics
+assert metrics.get("Faces in groups") == "0", metrics
+assert metrics.get("Single faces") == "4", metrics
+subheaders = [str(element.value) for element in at.subheader]
+assert "Single faces (4)" in subheaders, subheaders
 cache = at.session_state["person_groups_cache"]
 assert len(cache["groups"]) == 4, [
     group["face_ids"] for group in cache["groups"]
@@ -453,7 +463,19 @@ assert not any(
 ), [str(message.value) for message in at.info]
 metrics = {{metric.label: str(metric.value) for metric in at.metric}}
 assert metrics.get("Unassigned faces") == "4", metrics
-assert metrics.get("Groups") == "2", metrics
+assert metrics.get("Groups") == "1", metrics
+assert metrics.get("Faces in groups") == "3", metrics
+assert metrics.get("Single faces") == "1", metrics
+subheaders = [str(element.value) for element in at.subheader]
+assert "Groups of the same person (1)" in subheaders, subheaders
+assert "Single faces (1)" in subheaders, subheaders
+expanders = [getattr(element, "label", "") for element in at.expander]
+assert len(expanders) == 2, expanders
+assert any(label.startswith("Group 1: 3 faces") for label in expanders), expanders
+assert any(label.startswith("Single face: ") for label in expanders), expanders
+assert any(button.label == "Assign name" for button in at.button), [
+    button.label for button in at.button
+]
 cache = at.session_state["person_groups_cache"]
 assert cache["unnamed_faces"] == 4, cache
 assert sorted(group["size"] for group in cache["groups"]) == [1, 3], [

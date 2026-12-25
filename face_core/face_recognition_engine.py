@@ -1351,35 +1351,33 @@ class FaceRecognitionEngine:
             logger.debug("Could not extract crop for face %s: %s", face_location, exc)
             return None
     
-    def extract_face_embedding(self, image: np.ndarray, face_location: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
-        """
-        Extract face embedding using optimized single model approach for speed
-        
-        Args:
-            image: Input image
-            face_location: Face bounding box (top, right, bottom, left)
-            
-        Returns:
-            Face embedding vector or None if extraction fails
+    def extract_embedding_from_crop(
+        self,
+        face_image: np.ndarray,
+        face_box_size: Optional[Tuple[int, int]] = None,
+    ) -> Optional[np.ndarray]:
+        """Extract one embedding from a ready RGB face crop.
+
+        The crop is expected to use the active pipeline's alignment (usually
+        the 112 px ArcFace template). The Live camera uses this after aligning
+        YuNet landmarks with the same template, so live embeddings stay
+        comparable with the stored index.
         """
         try:
-            top, right, bottom, left = face_location
-            
-            # Use the same crop for UI preview and embedding. DeepFace results
-            # provide an eye-aligned RGB crop; dlib/Haar use a padded source box.
-            face_image = self.get_face_crop(image, face_location)
-            if face_image is None:
-                logger.debug("No crop available for face at %s", face_location)
+            if not isinstance(face_image, np.ndarray):
+                return None
+            if face_image.size == 0 or face_image.ndim < 2:
                 return None
 
             # Difficult-face enhancement is opt-in and non-generative; by
             # default the detector crop stays untouched for compatibility.
             policy = self._active_policy()
             if policy.enhance != "off":
-                top, right, bottom, left = face_location
+                if face_box_size is None:
+                    face_box_size = (face_image.shape[1], face_image.shape[0])
                 quality = assess_face_quality(
                     face_image,
-                    face_box_size=(right - left, bottom - top),
+                    face_box_size=face_box_size,
                 )
                 face_image, applied = enhance_face_crop(
                     face_image,
@@ -1389,7 +1387,7 @@ class FaceRecognitionEngine:
                 if applied:
                     logger.debug("Applied non-generative crop enhancement: %s", applied)
             if face_image is None:
-                logger.debug("Enhancement produced no crop for face at %s", face_location)
+                logger.debug("Enhancement produced no crop")
                 return None
 
             # Very small crops are retained so they can still be attempted;
@@ -1409,7 +1407,7 @@ class FaceRecognitionEngine:
                     return self._finalize_embedding(embedding, [self.primary_model])
             except Exception as model_e:
                 logger.debug(f"Primary model {self.primary_model} failed: {model_e}")
-            
+
             # Never mix embeddings from different recognition models. The
             # face_recognition fallback produces 128-dimensional dlib vectors,
             # while the configured DeepFace model normally contains 512 values.
@@ -1421,7 +1419,33 @@ class FaceRecognitionEngine:
                 self.primary_model,
             )
             return None
-                
+
+        except Exception as e:
+            logger.error(f"Error extracting face embedding: {e}")
+            return None
+
+    def extract_face_embedding(self, image: np.ndarray, face_location: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
+        """
+        Extract face embedding using optimized single model approach for speed
+
+        Args:
+            image: Input image
+            face_location: Face bounding box (top, right, bottom, left)
+
+        Returns:
+            Face embedding vector or None if extraction fails
+        """
+        try:
+            # Use the same crop for UI preview and embedding. DeepFace results
+            # provide an eye-aligned RGB crop; dlib/Haar use a padded source box.
+            face_image = self.get_face_crop(image, face_location)
+            if face_image is None:
+                logger.debug("No crop available for face at %s", face_location)
+                return None
+            top, right, bottom, left = face_location
+            return self.extract_embedding_from_crop(
+                face_image, face_box_size=(right - left, bottom - top)
+            )
         except Exception as e:
             logger.error(f"Error extracting face embedding: {e}")
             return None

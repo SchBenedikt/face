@@ -17,7 +17,10 @@ The detector uses RetinaFace in `auto` mode and reuses its aligned crops; other 
 - `app.py` — Streamlit entry point, navigation and page routing.
 - `app_pages/` — one module per UI page (search, live camera, library, groups,
   processing, web import, settings, statistics, dialogs). The live camera
-  page serves its local browser component from `app_pages/live_camera_component/`.
+  page serves its local browser component from `app_pages/live_camera_component/`
+  and streams frames over the local WebSocket server in
+  `app_pages/live_camera_stream.py`; `face_core/live_pipeline.py` holds the
+  fast YuNet live detector and warmup used by the page.
 - `face_core/` — library modules (configuration, engine, vector store,
   grouping, privacy, duplicate and scraper utilities).
 - `face_service/` — embeddable Python service, REST API and Immich-compatible

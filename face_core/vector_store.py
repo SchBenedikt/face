@@ -245,6 +245,23 @@ def _preserve_face_metadata(
     return preserved
 
 
+def _chroma_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Return metadata with complex values encoded for ChromaDB.
+
+    ChromaDB metadata accepts only strings, numbers and booleans. Lists,
+    tuples and dicts (for example five-point landmarks or processing errors)
+    are stored as JSON text so one complex field cannot make a whole face
+    batch write fail.
+    """
+    clean: Dict[str, Any] = {}
+    for key, value in (metadata or {}).items():
+        if isinstance(value, (list, tuple, dict)):
+            clean[key] = json.dumps(value, default=str)
+        else:
+            clean[key] = value
+    return clean
+
+
 def _inherit_matched_person_metadata(
     incoming_metadatas: List[Dict[str, Any]],
     existing_metadatas: List[Dict[str, Any]],
@@ -627,7 +644,7 @@ class FaceVectorStore:
             # Add or replace the row; re-adding a face must not fail.
             self.collection.upsert(
                 embeddings=[embedding_list],
-                metadatas=[full_metadata],
+                metadatas=[_chroma_metadata(full_metadata)],
                 ids=[face_id]
             )
             self._mark_pipeline_write()
@@ -694,7 +711,7 @@ class FaceVectorStore:
                     "embedding_dimension": int(vector.size),
                     "embedding_pipeline_version": self._embedding_pipeline_version,
                 }
-                full_metadatas.append(full_metadata)
+                full_metadatas.append(_chroma_metadata(full_metadata))
             
             # Add or update the new rows first. Only delete stale rows after a
             # successful write, so a failed reprocess keeps the old data.
@@ -1203,7 +1220,7 @@ class FaceVectorStore:
             # Update in collection
             self.collection.update(
                 ids=[face_id],
-                metadatas=[updated_metadata]
+                metadatas=[_chroma_metadata(updated_metadata)]
             )
             
             return True
@@ -1239,11 +1256,11 @@ class FaceVectorStore:
                     if not change:
                         continue
                     merged_ids.append(str(row_id))
-                    merged_metadatas.append({
+                    merged_metadatas.append(_chroma_metadata({
                         **(metadata or {}),
                         **change,
                         "updated_at": now,
-                    })
+                    }))
                 if merged_ids:
                     self.collection.update(
                         ids=merged_ids, metadatas=merged_metadatas

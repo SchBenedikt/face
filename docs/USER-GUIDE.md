@@ -59,7 +59,9 @@ required); afterwards everything runs locally.
 1. You can give a recognized person a **name** in the results or library
    view (this initially affects only the selected face).
 2. The app additionally suggests similar, still unnamed faces as **groups**
-   (**Review groups**). Only adopt suggestions after visually reviewing
+   (**Review groups**). A group collects faces from several images that
+   likely show the same person; faces without a match are listed separately
+   as **Single faces**. Only adopt suggestions after visually reviewing
    them – wrong assignments can be undone within the session and are logged
    with a history (who/when/from-to).
 3. Under **People** you manage names; duplicate names with identical
@@ -127,21 +129,24 @@ deleted there separately. There is no automatic retention/expiry policy.
 automatically when the face clearly matches a named person in your library.
 
 1. Open **Live camera** and click **Start camera**. Allow camera access in your
-   browser. Camera access works on localhost or HTTPS.
+   browser. Camera access works on localhost or HTTPS. The page warms up the
+   face models and vector search in the background, so the very first match
+   can take a moment on slower hardware.
 2. Hold a face in good light in the picture. A green box with a name means the
-   face matches a stored person clearly; the **Faces in the current frame**
-   list shows the name and ranking score. One frame is checked at a time, so
-   the refresh rate depends on your hardware (the very first frame also loads
-   the face model).
+   face matches a stored person clearly; the label updates live in the picture
+   while the video runs (typically several frames per second on CPU). Orange
+   boxes mark unclear matches, amber boxes show detected faces without a
+   stored name.
 3. Unmatched faces, weak matches and ambiguous close matches show no name.
    Use **Review groups** or **Face library** to name unknown faces first. The
    threshold slider and the active recognition profile's ambiguity margin
    control how strict a name match must be; similarity is a ranking signal,
    not proof of identity.
-4. Frames stay in memory while the page is open. They are not added to the
-   face index and are not saved to disk. If the index needs a pipeline update,
-   name matching pauses until you update the index (**Batch processing ->
-   Update All Images**).
+4. Frames stay in memory while the page is open. They are streamed to the local
+   app on this device, are not added to the face index and are not saved to
+   disk. If the index needs a pipeline update, name matching pauses until you
+   update the index (**Batch processing -> Update All Images**). Click **Stop
+   camera** to end the camera and the stream.
 
 ## Frequently asked questions
 

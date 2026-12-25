@@ -117,7 +117,7 @@ SPLIT_MAX_ITERATIONS = 25
 PRECISION_GUARD_MIN_CLUSTER_SIZE = 15
 PRECISION_GUARD_COHESION_THRESHOLD = 0.55
 PRECISION_GUARD_REGROUP_THRESHOLD = 0.72
-PRECISION_GUARD_WEAK_PAIR_SIMILARITY = 0.48
+PRECISION_GUARD_WEAK_PAIR_SIMILARITY = 0.50
 
 ClusterMember = Tuple[str, np.ndarray]
 ConstraintPairs = Sequence[Sequence[str]]
@@ -1518,7 +1518,7 @@ def group_embeddings_staged(
 
     ``cohesion_guard`` enables a precision-first post-pass (default on): very
     large clusters with low mean pairwise similarity are regrouped at the
-    stricter 0.72 threshold, and isolated two-face pairs below 0.48 cosine are
+    stricter 0.72 threshold, and isolated two-face pairs below 0.50 cosine are
     left as singletons for manual review. User-confirmed must-link clusters
     are never split.
 

@@ -10,6 +10,8 @@ import sys as _sys
 from pathlib import Path as _Path
 
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
+import hashlib
+import json
 import logging
 import sys
 import time
@@ -62,6 +64,57 @@ def filter_unprocessed_images(image_files: list[Path], processed_paths: set) -> 
     return [path for path in image_files if _normalised_path(path) not in processed_paths]
 
 
+def _file_content_hash(path: Path) -> str | None:
+    """Return a SHA-256 digest of the file bytes, or None when unreadable."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def filter_duplicate_images(
+    image_files: list[Path], processed_paths: set | None = None
+) -> tuple[list[Path], int]:
+    """Keep one file per byte-identical image so duplicates are indexed once.
+
+    An already indexed path is preferred, then the newest file, then the
+    lexicographically first path. Unreadable files are kept so processing
+    reports them. Returns the filtered files and the number skipped.
+    """
+    processed = {_normalised_path(path) for path in (processed_paths or set())}
+
+    def rank(path: Path) -> tuple[int, float, str]:
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        return (0 if _normalised_path(path) in processed else 1, -mtime, str(path))
+
+    hashes: dict[int, str | None] = {}
+    chosen: dict[str, Path] = {}
+    for path in image_files:
+        content_hash = _file_content_hash(path)
+        hashes[id(path)] = content_hash
+        if content_hash is None:
+            continue
+        current = chosen.get(content_hash)
+        if current is None or rank(path) < rank(current):
+            chosen[content_hash] = path
+    kept: list[Path] = []
+    skipped = 0
+    for path in image_files:
+        content_hash = hashes[id(path)]
+        if content_hash is not None and chosen.get(content_hash) is not path:
+            skipped += 1
+            continue
+        kept.append(path)
+    return kept, skipped
+
+
 def _face_metadata(face_data: dict, image_path: str) -> dict:
     location = face_data["location"]
     metadata = {
@@ -79,10 +132,13 @@ def _face_metadata(face_data: dict, image_path: str) -> dict:
     for field in (
         "detection_backend", "detection_state", "alignment_state",
         "embedding_status", "embedding_trust", "recognition_state",
-        "detected_but_unrecognized", "manual_confirmed", "landmarks",
+        "detected_but_unrecognized", "manual_confirmed",
     ):
         if face_data.get(field) is not None:
             metadata[field] = face_data[field]
+    if face_data.get("landmarks") is not None:
+        # ChromaDB metadata accepts only scalars; keep landmarks as JSON text.
+        metadata["landmarks"] = json.dumps(face_data["landmarks"], default=str)
     return metadata
 
 
@@ -158,12 +214,20 @@ def process_images_fast(update_existing=False):
     # Initialize with fast settings
     face_engine = FaceRecognitionEngine()
     vector_store = FaceVectorStore()
-    
+    processed_images = processed_image_paths(vector_store)
+
+    # Byte-identical copies are the same image; indexing every copy would
+    # store the same face twice and put duplicate photos into review groups.
+    image_files, duplicate_count = filter_duplicate_images(
+        image_files, processed_images
+    )
+    if duplicate_count:
+        print(f"⏭️ Skipping {duplicate_count} duplicate image file(s) with identical content")
+
     # Filter already processed images if not updating. Compare full paths:
     # equal file names in different folders are different images.
     if not update_existing:
         print("🔍 Checking for already processed images...")
-        processed_images = processed_image_paths(vector_store)
         original_count = len(image_files)
         image_files = filter_unprocessed_images(image_files, processed_images)
         skipped = original_count - len(image_files)
@@ -175,6 +239,8 @@ def process_images_fast(update_existing=False):
         if total_images == 0:
             print("✅ All images already processed!")
             return
+    else:
+        total_images = len(image_files)
     
     print(f"📁 Processing {total_images} images")
     print(f"⚙️ Batch size: {BATCH_SIZE}")
@@ -311,11 +377,21 @@ def process_images_streamlit(
         
         if status_callback:
             status_callback(f"🔍 Found {total_images} images in {target_directory}")
+        processed_images = processed_image_paths(vector_store)
+
+        # Byte-identical copies are the same image; indexing every copy would
+        # store the same face twice and put duplicate photos into review groups.
+        image_files, duplicate_count = filter_duplicate_images(
+            image_files, processed_images
+        )
+        if duplicate_count and status_callback:
+            status_callback(
+                f"⏭️ Skipping {duplicate_count} duplicate image file(s) with identical content"
+            )
         
         # Filter already processed images if not updating. Compare full paths:
         # equal file names in different folders are different images.
         if not update_existing:
-            processed_images = processed_image_paths(vector_store)
             original_count = len(image_files)
             image_files = filter_unprocessed_images(image_files, processed_images)
             skipped = original_count - len(image_files)
@@ -326,6 +402,8 @@ def process_images_streamlit(
             total_images = len(image_files)
             if total_images == 0:
                 return {"success": True, "message": "All images already processed!", "faces_added": 0}
+        else:
+            total_images = len(image_files)
         
         # Process in batches; the batch size is editable on the Settings page.
         try:

@@ -1,15 +1,13 @@
 """Live camera page: detect faces in webcam frames and show stored names.
 
-The browser component captures single frames after the user allows camera
-access. Python detects faces, searches the stored index for the closest
-named people and returns boxes plus names. Frames stay in memory for the
-open page; nothing is written to the index or to disk.
+The browser component streams small JPEG frames over a local WebSocket
+connection to a background server thread. Python detects faces with the
+fast live pipeline, searches the stored index for the closest named people
+and returns boxes plus names. Frames stay in memory for the open page only;
+nothing is written to the index or to disk.
 """
 from __future__ import annotations
 
-import base64
-import binascii
-import io
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -18,15 +16,19 @@ import numpy as np
 import streamlit as st
 import streamlit.components.v1 as components
 
+from app_pages.live_camera_stream import (
+    get_live_camera_server,
+    new_live_session_token,
+    register_live_session,
+    unregister_live_session,
+)
+from face_core.live_pipeline import FastLiveEngine
 from face_core.settings_store import active_recognition_policy, load_settings
-from face_core.utils import load_uploaded_image
 
 logger = logging.getLogger(__name__)
 
 LIVE_CAMERA_COMPONENT_NAME = "live_camera"
 LIVE_CAMERA_COMPONENT_PATH = Path(__file__).with_name("live_camera_component")
-MAX_LIVE_FRAME_BYTES = 2 * 1024 * 1024
-MAX_LIVE_FRAME_DATA_URL_CHARS = 4 * 1024 * 1024
 MAX_LIVE_MATCH_CANDIDATES = 12
 DEFAULT_AMBIGUITY_MARGIN = 0.05
 
@@ -71,40 +73,6 @@ def _clamp_location(
     if right <= left or bottom <= top:
         return None
     return top, right, bottom, left
-
-
-def decode_camera_frame(value: Any) -> Optional[np.ndarray]:
-    """Decode a browser camera frame into an RGB ``uint8`` array.
-
-    Accepts the component's ``{"frame_id": ..., "image": "data:image/..."}``
-    dictionary (or the data URL directly). Size and format limits are checked
-    before decoding so a malformed frame cannot exhaust memory.
-    """
-    data_url = value.get("image") if isinstance(value, dict) else value
-    if not isinstance(data_url, str):
-        return None
-    header, separator, payload = data_url.partition(",")
-    if (
-        not separator
-        or not header.lower().startswith("data:image/")
-        or "base64" not in header.lower()
-    ):
-        return None
-    if len(payload) > MAX_LIVE_FRAME_DATA_URL_CHARS:
-        return None
-    try:
-        raw = base64.b64decode(payload, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    if not raw or len(raw) > MAX_LIVE_FRAME_BYTES:
-        return None
-    image = load_uploaded_image(io.BytesIO(raw))
-    if image is None:
-        return None
-    array = np.asarray(image, dtype=np.uint8)
-    if array.ndim != 3 or array.shape[2] != 3 or array.shape[0] < 1 or array.shape[1] < 1:
-        return None
-    return array
 
 
 def analyze_live_frame(
@@ -276,20 +244,6 @@ def analyze_live_frame(
     return result
 
 
-def _frame_id_from_value(value: Any) -> Optional[int]:
-    """Return the positive integer frame id sent by the camera component."""
-    if not isinstance(value, dict):
-        return None
-    raw = value.get("frame_id")
-    if isinstance(raw, bool):
-        return None
-    try:
-        frame_id = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return frame_id if frame_id > 0 else None
-
-
 def _build_frame_result(
     frame_id: int,
     analysis: Dict[str, Any],
@@ -317,52 +271,22 @@ def _build_frame_result(
     }
 
 
-def _render_face_summary(index: int, face: Dict[str, Any]) -> None:
-    """Show one detected face as readable text below the camera preview."""
-    status = face.get("status")
-    if status == "named":
-        name = face.get("name") or "Person"
-        similarity = face.get("similarity")
-        score_text = (
-            f" (similarity {float(similarity):.2f})"
-            if isinstance(similarity, (int, float))
-            else ""
-        )
-        st.success(f"Face {index}: **{name}**{score_text}")
-    elif status == "ambiguous":
-        options = ", ".join(
-            f"{candidate.get('name')} ({float(candidate.get('similarity', 0.0)):.2f})"
-            for candidate in face.get("candidates") or []
-            if candidate.get("name")
-        )
-        detail = f" Close stored people: {options}." if options else ""
-        st.warning(f"Face {index}: unclear match - no name shown.{detail}")
-    elif status == "no_embedding":
-        st.caption(
-            f"Face {index}: detected, but no reliable face features could be extracted."
-        )
-    elif status == "search_failed":
-        st.warning(f"Face {index}: name lookup failed for this frame.")
-    elif status == "names_paused":
-        st.caption(
-            f"Face {index}: detected. Name matching is paused until the face index "
-            "is updated."
-        )
-    elif status == "unknown":
-        st.info(f"Face {index}: no stored name matches clearly.")
-    else:
-        st.caption(f"Face {index}: {face.get('label', 'Face detected')}.")
+def release_live_camera_session(state: Any) -> None:
+    """Stop the local live stream session for one Streamlit session."""
+    token = state.pop("live_camera_session_token", None)
+    state.pop("live_camera_engine", None)
+    if token:
+        unregister_live_session(str(token))
 
 
 def render_live_camera_page(show_embedding_pipeline_status) -> None:
     """Render the live webcam page with automatic stored-name display."""
     st.header("Live camera", icon=":material/photo_camera:")
     st.caption(
-        "Point your webcam at a face. The page finds faces in the live picture "
+        "Point your webcam at a face. The page detects faces live in the video "
         "and shows the stored name automatically when a face clearly matches a "
         "named person. Frames are processed in memory for this open page only; "
-        "they are not added to the library and not saved. One frame is checked at "
-        "a time, so the refresh rate depends on the device. Scores are ranking "
+        "they are not added to the library and not saved. Scores are ranking "
         "signals, not proof of identity."
     )
     show_embedding_pipeline_status()
@@ -426,99 +350,55 @@ def render_live_camera_page(show_embedding_pipeline_status) -> None:
             "or **Face library**."
         )
 
-    component_key = "live_camera_widget"
-    widget_value = st.session_state.get(component_key)
-    frame_id = _frame_id_from_value(widget_value)
-    threshold_key = round(float(threshold), 4)
-    result_payload: Optional[Dict[str, Any]] = None
-
-    if frame_id is not None:
-        cache = st.session_state.get("live_camera_last_result")
+    server = get_live_camera_server()
+    stream_port = server.ensure_started()
+    component_args: Dict[str, Any] = {"enabled": bool(live_enabled)}
+    if stream_port:
+        token = st.session_state.get("live_camera_session_token")
+        if not isinstance(token, str) or not token:
+            token = new_live_session_token()
+            st.session_state["live_camera_session_token"] = token
+        current_engine = st.session_state.get("face_engine")
+        fast_engine = st.session_state.get("live_camera_engine")
         if (
-            isinstance(cache, dict)
-            and cache.get("frame_id") == frame_id
-            and cache.get("threshold") == threshold_key
-            and cache.get("pipeline_compatible") == pipeline_compatible
-            and isinstance(cache.get("payload"), dict)
+            not isinstance(fast_engine, FastLiveEngine)
+            or fast_engine.engine is not current_engine
         ):
-            result_payload = cache["payload"]
-        else:
-            frame = decode_camera_frame(widget_value)
-            if frame is None:
-                analysis: Dict[str, Any] = {
-                    "pipeline_compatible": pipeline_compatible,
-                    "detected": 0,
-                    "faces": [],
-                    "error": "invalid_frame",
-                }
-                width = height = 0
-            else:
-                height, width = int(frame.shape[0]), int(frame.shape[1])
-                analysis = analyze_live_frame(
-                    frame,
-                    st.session_state.face_engine,
-                    store,
-                    threshold=threshold,
-                    ambiguity_margin=ambiguity_margin,
-                )
-            result_payload = _build_frame_result(frame_id, analysis, width, height)
-            st.session_state["live_camera_last_result"] = {
-                "frame_id": frame_id,
-                "threshold": threshold_key,
-                "pipeline_compatible": pipeline_compatible,
-                "payload": result_payload,
-            }
+            fast_engine = FastLiveEngine(current_engine)
+            st.session_state["live_camera_engine"] = fast_engine
+        register_live_session(
+            token=token,
+            engine=fast_engine,
+            store=store,
+            threshold=threshold,
+            ambiguity_margin=ambiguity_margin,
+            enabled=bool(live_enabled),
+        )
+        component_args["stream_port"] = int(stream_port)
+        component_args["stream_token"] = token
+    else:
+        st.error(
+            "The live stream service could not start on this device. "
+            "Restart the app and reload this page."
+        )
 
     component = components.declare_component(
         LIVE_CAMERA_COMPONENT_NAME, path=str(LIVE_CAMERA_COMPONENT_PATH)
     )
     component(
-        enabled=bool(live_enabled),
-        result=result_payload,
+        **component_args,
         height=560,
-        key=component_key,
+        key="live_camera_widget",
         default=None,
     )
 
-    st.subheader("Faces in the current frame", icon=":material/face:")
     if not live_enabled:
         st.caption(
             "Live name recognition is turned off. Turn it on to check new frames."
         )
-    elif result_payload is None:
-        st.caption(
-            "Click **Start camera** in the player above and allow camera access. "
-            "Stored names appear in the picture and in this list."
-        )
-    elif result_payload.get("error") == "invalid_frame":
-        st.warning(
-            "The camera frame could not be read. Wait for the next frame or start "
-            "the camera again."
-        )
     else:
-        faces = result_payload.get("faces") or []
-        if not faces:
-            if not pipeline_compatible:
-                st.caption(
-                    "Name matching is paused until the face index is updated."
-                )
-            else:
-                st.info(
-                    "No face is visible in the current frame. Face the camera in good "
-                    "light and keep the face large enough in the picture."
-                )
-        else:
-            if not pipeline_compatible:
-                st.caption(
-                    f"{len(faces)} face(s) detected - name matching is paused until "
-                    "the face index is updated"
-                )
-            else:
-                named_count = sum(
-                    1 for face in faces if face.get("status") == "named"
-                )
-                st.caption(
-                    f"{len(faces)} face(s) detected - {named_count} matched to a stored name"
-                )
-            for index, face in enumerate(faces, start=1):
-                _render_face_summary(index, face)
+        st.caption(
+            "Green boxes show a clear stored-name match, orange boxes an unclear "
+            "match, and amber boxes a detected face without a stored name. Faces "
+            "and names update live in the picture above; frames stay in memory."
+        )

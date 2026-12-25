@@ -28,5 +28,6 @@ aiofiles>=23.0
 beautifulsoup4>=4.12
 tqdm>=4.66
 playwright>=1.40       # danach einmalig: python -m playwright install chromium
+websockets>=13         # local live-camera frame stream (127.0.0.1)
 requests>=2.31
 python-dotenv>=1.0

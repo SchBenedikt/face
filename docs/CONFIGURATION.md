@@ -42,7 +42,7 @@ ambiguity margin 0.05). The grouping engine itself defaults to:
 `weak_threshold = threshold - 0.09`, `attach_tolerance=0.015` (bounded
 singleton core attachment, stage D), max-affinity ambiguity guard on,
 `pair_recovery_margin=None` (off), `cohesion_guard=True` (split large
-low-cohesion clusters at 0.72 and dissolve weak two-face pairs below 0.48,
+low-cohesion clusters at 0.72 and dissolve weak two-face pairs below 0.50,
 stage G), and `neighbor_backend="auto"` (exact blocked cosine below 50,000
 valid faces, deterministic IVF-Flat at/above 50,000; tune `ivf_nlist` /
 `ivf_nprobe` only for experiments). These are API parameters, not `FACE_*`

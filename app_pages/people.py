@@ -36,8 +36,9 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
     st.header("Review face groups", icon=":material/groups:")
     st.markdown(
         "Unlabeled faces are grouped based on their embeddings. "
-        "A face that matches no other unlabeled face is its own group of one, "
-        "so you can review and name it here too. "
+        "A group is a collection of faces from several images that likely "
+        "show the same person. Faces that match no other unlabeled face are "
+        "listed separately as single faces, so you can review and name them too. "
         "Suggestions are assigned to a person only after you confirm them."
     )
 
@@ -140,16 +141,22 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
 
     groups = data.get("groups", [])
     unnamed_faces = data.get("unnamed_faces", 0)
-    grouped_faces = data.get("grouped_faces", 0)
+    # A group collects several faces that likely show the same person. Faces
+    # without a match are listed separately as single faces.
+    identity_groups = [group for group in groups if group.get("size", 0) > 1]
+    single_groups = [group for group in groups if group.get("size", 0) <= 1]
+    grouped_faces = sum(group["size"] for group in identity_groups)
+    ordered_groups = identity_groups + single_groups
 
     if unnamed_faces == 0:
         st.info("All faces are already assigned to a person.")
         return
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
     col1.metric("Unassigned faces", unnamed_faces)
-    col2.metric("Groups", len(groups))
+    col2.metric("Groups", len(identity_groups))
     col3.metric("Faces in groups", grouped_faces)
+    col4.metric("Single faces", len(single_groups))
 
     merge_proposals = data.get("merge_proposals") or []
     split_proposals = data.get("split_proposals") or []
@@ -236,13 +243,14 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                     )
                     st.rerun()
 
-    if not groups:
+    if not ordered_groups:
         st.info("No face groups were found. Recalculate the groups or lower the threshold.")
         return
 
     st.caption(
-        "Groups with one face contain a face that matches no other unassigned face. "
-        "You can assign a name to them like any other group."
+        "A group collects several faces that likely show the same person. "
+        "Faces that match no other unassigned face are listed separately as "
+        "single faces, so you can still review and name them."
     )
     st.markdown("---")
 
@@ -253,17 +261,17 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
         person_choices[label] = person
 
     # Render one page of groups at a time. Streamlit executes every expander
-    # body even when collapsed, so thousands of single-face groups would load
+    # body even when collapsed, so thousands of single faces would load
     # thousands of thumbnails on one page visit without this limit.
     page_col, per_page_col = st.columns([2, 1])
     with per_page_col:
         groups_per_page = st.selectbox(
-            "Groups per page",
+            "Items per page",
             [10, 20, 50, 100],
             index=1,
             key="person_groups_per_page",
         )
-    total_pages = max(1, (len(groups) + groups_per_page - 1) // groups_per_page)
+    total_pages = max(1, (len(ordered_groups) + groups_per_page - 1) // groups_per_page)
     if st.session_state.get("person_groups_page_key") != cache_key:
         st.session_state.person_groups_page_key = cache_key
         st.session_state.person_groups_page = 1
@@ -280,8 +288,8 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                 st.session_state.person_groups_page = current_page - 1
                 st.rerun()
             info_col.caption(
-                f"Showing groups {(current_page - 1) * groups_per_page + 1}–"
-                f"{min(len(groups), current_page * groups_per_page)} of {len(groups)}"
+                f"Showing entries {(current_page - 1) * groups_per_page + 1}–"
+                f"{min(len(ordered_groups), current_page * groups_per_page)} of {len(ordered_groups)}"
             )
             if next_col.button(
                 "Next", disabled=current_page >= total_pages, key="person_groups_next"
@@ -289,27 +297,49 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                 st.session_state.person_groups_page = current_page + 1
                 st.rerun()
         else:
-            st.caption(f"Showing all {len(groups)} group(s).")
+            st.caption(f"Showing all {len(ordered_groups)} entries.")
 
     page_start = (current_page - 1) * groups_per_page
-    page_groups = groups[page_start:page_start + groups_per_page]
+    page_groups = ordered_groups[page_start:page_start + groups_per_page]
+    shown_group_heading = False
+    shown_single_heading = False
     for offset, group in enumerate(page_groups):
         index = page_start + offset
         group_key = group["face_ids"][0]
         group_size = group["size"]
-        size_label = "1 face" if group_size == 1 else f"{group_size} faces"
-        if group_size == 1:
-            header = f"Group {index + 1}: {size_label} · single face"
-        else:
+        if group_size > 1:
+            if not shown_group_heading:
+                st.subheader(f"Groups of the same person ({len(identity_groups)})")
+                st.caption(
+                    "Each group collects faces from several images that likely "
+                    "show the same person. Review all faces before you assign a name."
+                )
+                shown_group_heading = True
             header = (
-                f"Group {index + 1}: {size_label} · "
+                f"Group {index + 1}: {group_size} faces · "
                 f"mean similarity {group['mean_similarity']:.0%}"
             )
+        else:
+            if not shown_single_heading:
+                st.subheader(f"Single faces ({len(single_groups)})")
+                st.caption(
+                    "No other unassigned face is similar enough to join a group. "
+                    "You can still assign a name."
+                )
+                shown_single_heading = True
+            single_metadata = (
+                group["faces"][0].get("metadata", {}) if group.get("faces") else {}
+            )
+            single_source = (
+                Path(single_metadata.get("image_path", "")).name
+                or group["face_ids"][0]
+            )
+            header = f"Single face: {single_source}"
         with st.expander(header, expanded=index < 3):
             if group_size == 1:
                 st.caption(
                     "Single face: no other unassigned face is similar enough to join "
-                    "this group. You can still assign a name."
+                    "a group. You can still assign a name."
                 )
             else:
                 st.caption(
@@ -427,7 +457,7 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                         default_choice = option_index
                         break
             choice = st.selectbox(
-                "Assign group to",
+                "Assign group to" if group_size > 1 else "Assign face to",
                 list(person_choices.keys()),
                 index=default_choice,
                 key=f"group_target_{group_key}",
@@ -456,7 +486,7 @@ def render_person_groups_page(get_cached_all_persons, invalidate_persons_cache, 
                     "Similarity scores are not proof of identity."
                 )
             if st.button(
-                "Assign group",
+                "Assign group" if group_size > 1 else "Assign name",
                 key=f"assign_group_{group_key}",
                 type="primary",
             ):

@@ -79,7 +79,7 @@ from app_pages.web_import import render_web_import_page
 from app_pages.duplicates import render_duplicate_manager_page
 from app_pages.people import render_people_page, render_person_groups_page
 from app_pages.face_search import load_query_image, render_face_search_page
-from app_pages.live_camera import render_live_camera_page
+from app_pages.live_camera import release_live_camera_session, render_live_camera_page
 from app_pages.face_details import (
     render_face_info_modal,
     render_name_assignment_modal,
@@ -540,13 +540,13 @@ def main():
     if 'active_page' not in st.session_state:
         st.session_state.active_page = page
     elif st.session_state.active_page != page:
-        # Page changed - clear all modal states
+        # Page changed - clear modal states and stop any live camera stream
+        release_live_camera_session(st.session_state)
         modal_keys_to_clear = [
             'info_face_id', 'info_image_path', 'info_face_location',
             'full_image_path', 'full_image_face_location',
             'analysis_image_path', 'analysis_face_location', 'analysis_face_id',
-            'name_assign_face_id', 'name_assign_image_path', 'name_assign_face_location',
-            'live_camera_widget', 'live_camera_last_result'
+            'name_assign_face_id', 'name_assign_image_path', 'name_assign_face_location'
         ]
 
         for key in modal_keys_to_clear:

@@ -8,19 +8,48 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Live camera page:** the new **Live camera** section uses the browser webcam
-  through a local component, detects faces in live frames and shows the stored
-  name automatically when a face clearly matches a named person. A name needs
-  the similarity threshold plus the active recognition profile's ambiguity
-  margin over the next stored person; unmatched, ambiguous and low-quality
-  faces show no name. Frames are analyzed in memory for the open page only and
-  are never added to the index or saved. The page pauses name matching when
-  the stored index needs a pipeline update. Includes pure matching/decoding
-  helpers, regression tests and user documentation; a physical browser camera
-  was not tested in CI.
+- **Live camera page (real-time stream):** the new **Live camera** section
+  uses the browser webcam through a local component and streams small JPEG
+  frames over a local WebSocket endpoint on 127.0.0.1 with a random
+  per-session token, so a frame no longer triggers a Streamlit rerun. A fast
+  live detector (OpenCV YuNet when the local model file is available,
+  otherwise the regular engine detector) finds faces in a few milliseconds,
+  aligns them with the ArcFace 5-point template and embeds them with the
+  configured model, so live names stay compatible with the stored index. The
+  page warms the models and vector search in the background, shows boxes and
+  stored names directly in the live picture and keeps the stored-name rule
+  (similarity threshold plus the active recognition profile's ambiguity
+  margin over the next stored person); unmatched, ambiguous and low-quality
+  faces show no name. Frames are analyzed in memory for the open page only
+  and are never added to the index or saved. Name matching pauses when the
+  stored index needs a pipeline update. Includes matching/stream tests and
+  user documentation; a physical browser camera was not tested in CI.
+
+### Changed
+
+- **Review groups lists only real groups:** the page now counts and shows
+  only collections of two or more faces as groups, with a separate **Single
+  faces** section for faces without a match. Single faces use **Assign
+  face to** / **Assign name** labels. The grouping API still returns single
+  faces (`min_size=1` default).
 
 ### Fixed
 
+- **Batch processing saves faces with landmarks again:** since 1.9.0 a
+  detection's five-point landmarks were passed to ChromaDB as a list, which
+  ChromaDB rejects. `FaceVectorStore.add_face_embeddings_batch()` caught the
+  error and wrote 0 faces, so newly processed or reindexed images stayed out
+  of search and review groups. `scripts/fast_process.py` now stores landmarks
+  as JSON text, and `FaceVectorStore` encodes list, tuple and dict metadata
+  values as JSON at every write, so one complex field cannot fail a batch.
+- **Byte-identical duplicate images are indexed once:** batch processing now
+  skips files whose content already appears in the same run (preferring the
+  already indexed path, then the newest copy). Duplicate copies no longer
+  create duplicate faces or duplicate photos inside review groups.
+- **Doubtful two-face groups are dissolved up to 0.50 cosine:** the precision
+  guard now splits isolated two-face clusters below 0.50 cosine (was 0.48)
+  into singletons for manual review, so a near-threshold pair of different
+  people is not shown as one person.
 - **Review grouping keeps legacy faces visible in a mixed index:** after a
   new image was processed, the collection metadata could report the current
   pipeline version while most rows still had the legacy version. The review
