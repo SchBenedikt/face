@@ -68,6 +68,9 @@ Issues = "https://github.com/SchBenedikt/face/issues"
 py-modules = ["app"]
 packages = ["app_pages", "face_core", "face_service", "scripts"]
 
+[tool.setuptools.package-data]
+app_pages = ["live_camera_component/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

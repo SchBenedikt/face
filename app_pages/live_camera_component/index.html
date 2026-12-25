@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live camera</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #app { width: 100%; max-width: 720px; margin: 0 auto; }
+  #stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #0f172a;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  #video { display: block; width: 100%; height: 100%; object-fit: contain; background: #0f172a; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 24px;
+    box-sizing: border-box;
+    text-align: center;
+    color: #e2e8f0;
+  }
+  #empty[hidden] { display: none; }
+  #empty-title { font-size: 1.05rem; font-weight: 600; }
+  #message { font-size: 0.92rem; line-height: 1.4; color: #cbd5e1; max-width: 34rem; }
+  button {
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    padding: 0.5rem 0.9rem;
+    background: #1e293b;
+    color: #f8fafc;
+  }
+  button:hover:not(:disabled) { background: #334155; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  #bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 2px 2px 2px;
+    min-height: 34px;
+    font-size: 0.85rem;
+    color: #6b7280;
+  }
+  #status { flex: 1; min-width: 0; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+    <div id="empty">
+      <div id="empty-title">Live camera</div>
+      <div id="message">Click Start camera and allow camera access. Faces and stored names appear in the live picture.</div>
+      <button id="start" type="button">Start camera</button>
+    </div>
+  </div>
+  <div id="bar">
+    <span id="status" role="status">Camera is off</span>
+    <button id="stop" type="button" hidden>Stop camera</button>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  var video = document.getElementById("video");
+  var overlay = document.getElementById("overlay");
+  var stage = document.getElementById("stage");
+  var app = document.getElementById("app");
+  var empty = document.getElementById("empty");
+  var messageEl = document.getElementById("message");
+  var startButton = document.getElementById("start");
+  var stopButton = document.getElementById("stop");
+  var statusEl = document.getElementById("status");
+
+  var args = {};
+  var stream = null;
+  var nextFrameId = 0;
+  var lastSentFrameId = 0;
+  var pendingFrameId = null;
+  var pendingSince = 0;
+  var sendTimer = null;
+  var watchdogTimer = null;
+  var lastFaces = [];
+
+  function post(type, payload) {
+    window.parent.postMessage(
+      Object.assign({ isStreamlitMessage: true, type: type }, payload || {}),
+      "*"
+    );
+  }
+
+  function setComponentValue(value) {
+    post("streamlit:setComponentValue", { value: value, dataType: typeof value });
+  }
+
+  function setFrameHeight() {
+    if (!app) return;
+    var height = Math.ceil(app.getBoundingClientRect().height) + 8;
+    post("streamlit:setFrameHeight", { height: Math.max(160, height) });
+  }
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  function clearOverlay() {
+    var context = overlay.getContext("2d");
+    if (context) {
+      context.clearRect(0, 0, overlay.width, overlay.height);
+    }
+    lastFaces = [];
+  }
+
+  function drawOverlay() {
+    var context = overlay.getContext("2d");
+    if (!context) return;
+    context.clearRect(0, 0, overlay.width, overlay.height);
+    if (!stream || !lastFaces.length || !overlay.width || !overlay.height) return;
+
+    var width = overlay.width;
+    var height = overlay.height;
+    var fontSize = Math.max(12, Math.round(height * 0.038));
+    var lineWidth = Math.max(2, Math.round(height / 240));
+
+    for (var index = 0; index < lastFaces.length; index += 1) {
+      var face = lastFaces[index];
+      var box = face && face.box;
+      if (!Array.isArray(box) || box.length !== 4) continue;
+
+      var x = Math.max(0, Math.min(width, box[0] * width));
+      var y = Math.max(0, Math.min(height, box[1] * height));
+      var right = Math.max(0, Math.min(width, box[2] * width));
+      var bottom = Math.max(0, Math.min(height, box[3] * height));
+      var color = "#f59e0b";
+      if (face.status === "named") color = "#22c55e";
+      else if (face.status === "ambiguous") color = "#fb923c";
+      else if (face.status === "no_embedding" || face.status === "search_failed") {
+        color = "#94a3b8";
+      }
+
+      context.strokeStyle = color;
+      context.lineWidth = lineWidth;
+      context.strokeRect(x, y, Math.max(1, right - x), Math.max(1, bottom - y));
+
+      var label = String(face.label || face.name || "No stored name");
+      context.font =
+        "600 " + fontSize + "px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      context.textBaseline = "middle";
+      var padding = Math.round(fontSize * 0.35);
+      var labelHeight = Math.round(fontSize * 1.4);
+      var maxTextWidth = Math.max(20, width - 4);
+      var textWidth = Math.min(
+        context.measureText(label).width,
+        Math.max(10, maxTextWidth - padding * 2)
+      );
+      var labelWidth = Math.min(width, textWidth + padding * 2);
+      var labelX = Math.max(0, Math.min(x, width - labelWidth));
+      var labelY = y - labelHeight >= 0
+        ? y - labelHeight
+        : Math.min(height - labelHeight, y);
+      context.fillStyle = color;
+      context.fillRect(labelX, labelY, labelWidth, labelHeight);
+      context.fillStyle = "#0b1220";
+      context.fillText(
+        label,
+        labelX + padding,
+        labelY + labelHeight / 2,
+        Math.max(10, labelWidth - padding * 2)
+      );
+    }
+  }
+
+  function resizeOverlayToVideo() {
+    if (video.videoWidth && video.videoHeight) {
+      overlay.width = video.videoWidth;
+      overlay.height = video.videoHeight;
+      stage.style.aspectRatio = video.videoWidth + " / " + video.videoHeight;
+    }
+    drawOverlay();
+    setFrameHeight();
+  }
+
+  function updateStatusFromResult(result) {
+    if (!result) return;
+    if (result.error === "pipeline_mismatch") {
+      setStatus("Name matching is paused because the face index needs an update.");
+      return;
+    }
+    if (result.error === "invalid_frame") {
+      setStatus("The camera frame could not be read. Retrying...");
+      return;
+    }
+    if (result.error) {
+      setStatus("The frame could not be checked. Retrying...");
+      return;
+    }
+    var faces = Array.isArray(result.faces) ? result.faces : [];
+    if (!faces.length) {
+      setStatus("No face in view.");
+      return;
+    }
+    var named = faces.filter(function (face) {
+      return face.status === "named";
+    }).length;
+    setStatus(faces.length + " face(s) in view, " + named + " with a stored name.");
+  }
+
+  function scheduleSend(delay) {
+    if (sendTimer || !stream || !args.enabled) return;
+    if (pendingFrameId !== null) return;
+    sendTimer = window.setTimeout(function () {
+      sendTimer = null;
+      sendFrame();
+    }, typeof delay === "number" ? delay : 300);
+  }
+
+  function sendFrame() {
+    if (!stream || !args.enabled || pendingFrameId !== null) return;
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+      scheduleSend(300);
+      return;
+    }
+    var longest = Math.max(video.videoWidth, video.videoHeight);
+    var scale = Math.min(1, 640 / longest);
+    var width = Math.max(1, Math.round(video.videoWidth * scale));
+    var height = Math.max(1, Math.round(video.videoHeight * scale));
+    var snapshot = document.createElement("canvas");
+    snapshot.width = width;
+    snapshot.height = height;
+    var context = snapshot.getContext("2d");
+    if (!context) {
+      setStatus("This browser cannot read the camera picture.");
+      return;
+    }
+    context.drawImage(video, 0, 0, width, height);
+    var image = "";
+    try {
+      image = snapshot.toDataURL("image/jpeg", 0.72);
+    } catch (error) {
+      setStatus("The camera frame could not be encoded.");
+      return;
+    }
+    nextFrameId += 1;
+    lastSentFrameId = nextFrameId;
+    pendingFrameId = nextFrameId;
+    pendingSince = Date.now();
+    setComponentValue({ frame_id: nextFrameId, image: image });
+    setStatus("Checking faces...");
+  }
+
+  function handleRender(newArgs, theme) {
+    args = newArgs || {};
+    if (theme && theme.textColor) {
+      statusEl.style.color = theme.textColor;
+    }
+    var result = args.result;
+    if (result && typeof result.frame_id === "number") {
+      if (result.frame_id === pendingFrameId) {
+        pendingFrameId = null;
+        pendingSince = 0;
+      }
+      if (result.frame_id === lastSentFrameId) {
+        lastFaces = Array.isArray(result.faces) ? result.faces : [];
+        drawOverlay();
+        updateStatusFromResult(result);
+      }
+    }
+    if (!stream) {
+      setStatus("Camera is off");
+    } else if (!args.enabled) {
+      pendingFrameId = null;
+      pendingSince = 0;
+      if (sendTimer) {
+        window.clearTimeout(sendTimer);
+        sendTimer = null;
+      }
+      clearOverlay();
+      setStatus("Live recognition is paused.");
+    } else if (pendingFrameId === null) {
+      scheduleSend(250);
+    }
+  }
+
+  function startWatchdog() {
+    if (watchdogTimer) return;
+    watchdogTimer = window.setInterval(function () {
+      if (pendingFrameId !== null && pendingSince && Date.now() - pendingSince > 15000) {
+        pendingFrameId = null;
+        pendingSince = 0;
+        setStatus("The previous frame took too long. Retrying...");
+        scheduleSend(400);
+      }
+    }, 1000);
+  }
+
+  function startCamera() {
+    if (stream) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      messageEl.textContent = "This browser does not support camera access.";
+      return;
+    }
+    startButton.disabled = true;
+    messageEl.textContent = "Waiting for camera permission...";
+    navigator.mediaDevices
+      .getUserMedia({
+        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        audio: false,
+      })
+      .then(function (mediaStream) {
+        stream = mediaStream;
+        video.srcObject = stream;
+        return video.play().then(function () {
+          empty.hidden = true;
+          stopButton.hidden = false;
+          startButton.disabled = false;
+          setStatus(args.enabled
+            ? "Camera is on. Looking for faces..."
+            : "Live recognition is paused.");
+          resizeOverlayToVideo();
+          startWatchdog();
+          scheduleSend(60);
+        });
+      })
+      .catch(function (error) {
+        stream = null;
+        startButton.disabled = false;
+        var name = error && error.name ? error.name : "";
+        var text = "Could not start the camera. Check the browser permission and try again.";
+        if (name === "NotAllowedError" || name === "SecurityError") {
+          text = "Camera access was denied. Allow camera access in your browser and click Start camera again.";
+        } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+          text = "No camera was found on this device.";
+        } else if (name === "NotReadableError") {
+          text = "The camera is already in use by another app.";
+        } else if (error && error.message) {
+          text = "Could not start the camera: " + error.message;
+        }
+        messageEl.textContent = text;
+      });
+  }
+
+  function stopCamera(notifyApp) {
+    if (sendTimer) {
+      window.clearTimeout(sendTimer);
+      sendTimer = null;
+    }
+    pendingFrameId = null;
+    pendingSince = 0;
+    if (stream) {
+      stream.getTracks().forEach(function (track) {
+        track.stop();
+      });
+      stream = null;
+    }
+    video.srcObject = null;
+    empty.hidden = false;
+    stopButton.hidden = true;
+    messageEl.textContent = "Click Start camera and allow camera access. Faces and stored names appear in the live picture.";
+    clearOverlay();
+    setStatus("Camera is off");
+    resizeOverlayToVideo();
+    if (notifyApp) {
+      lastSentFrameId = 0;
+      setComponentValue(null);
+    }
+  }
+
+  window.addEventListener("message", function (event) {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    handleRender(event.data.args, event.data.theme);
+  });
+
+  startButton.addEventListener("click", startCamera);
+  stopButton.addEventListener("click", function () {
+    stopCamera(true);
+  });
+  video.addEventListener("loadedmetadata", resizeOverlayToVideo);
+  video.addEventListener("resize", resizeOverlayToVideo);
+  window.addEventListener("beforeunload", function () {
+    stopCamera(false);
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(setFrameHeight).observe(stage);
+  }
+  window.addEventListener("resize", setFrameHeight);
+
+  post("streamlit:componentReady", { apiVersion: 1 });
+  setFrameHeight();
+})();
+</script>
+</body>
+</html>

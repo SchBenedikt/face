@@ -3812,82 +3812,62 @@ class FaceVectorStore:
         }
         try:
             status = self.get_embedding_pipeline_status()
-            grouping_version = self._embedding_pipeline_version
             if not status["compatible"]:
-                # Keep review grouping available for an index that still needs
-                # a reindex. Only rows of that one stored pipeline version are
-                # compared, so no incompatible embeddings are mixed.
                 stored_version = str(status.get("stored_version") or "").strip()
                 if not stored_version:
                     empty["error"] = (
                         "The index must be rebuilt with the current face pipeline."
                     )
                     return empty
-                grouping_version = stored_version
-            rows = self.collection.get(
-                where={"embedding_pipeline_version": grouping_version},
-                include=['embeddings', 'metadatas'],
-            )
-            ids = rows.get('ids') or []
-            metadatas = rows.get('metadatas') or []
-            embeddings = rows.get('embeddings')
-            if embeddings is None:
-                embeddings = []
+
+            # Group every embedding pipeline version separately. This keeps
+            # review grouping available for legacy rows while a reindex is
+            # pending, and also handles a mixed index whose collection metadata
+            # has already moved to the new version after one image was
+            # processed. Vectors from different pipeline versions are never
+            # compared.
+            all_rows = self.collection.get(include=['embeddings', 'metadatas'])
+            all_ids = all_rows.get('ids') or []
+            all_metadatas = all_rows.get('metadatas') or []
+            all_embeddings = all_rows.get('embeddings')
+            if all_embeddings is None:
+                all_embeddings = []
+
+            rows_by_version: Dict[str, Dict[str, List[Any]]] = {}
+            unversioned_unnamed = 0
+            for face_id, metadata, embedding in zip(
+                all_ids, all_metadatas, all_embeddings
+            ):
+                metadata = metadata or {}
+                version = str(
+                    metadata.get('embedding_pipeline_version') or ''
+                ).strip()
+                if not version:
+                    vector = normalise_embedding(embedding)
+                    if (
+                        np.any(vector)
+                        and not str(metadata.get('person_id') or '').strip()
+                    ):
+                        unversioned_unnamed += 1
+                    continue
+                bucket = rows_by_version.setdefault(
+                    version, {'ids': [], 'metadatas': [], 'embeddings': []}
+                )
+                bucket['ids'].append(face_id)
+                bucket['metadatas'].append(metadata)
+                bucket['embeddings'].append(embedding)
+
+            if unversioned_unnamed:
+                # Never claim that unnamed faces are assigned when rows without
+                # a pipeline version still need to be reindexed.
+                empty["error"] = (
+                    "The index must be rebuilt with the current face pipeline."
+                )
+                return empty
 
             feedback = load_feedback(self._identity_feedback_path)
             same_constraints = feedback.get('same') or []
             different_constraints = feedback.get('different') or []
-
-            unnamed_ids: List[str] = []
-            unnamed_embeddings: List[np.ndarray] = []
-            metadata_by_id: Dict[str, Dict[str, Any]] = {}
-            embedding_by_id: Dict[str, np.ndarray] = {}
-            person_vectors: Dict[str, List[np.ndarray]] = {}
-            person_metadata: Dict[str, Dict[str, Any]] = {}
-            named_face_person: Dict[str, str] = {}
-
-            for face_id, metadata, embedding in zip(ids, metadatas, embeddings):
-                metadata = metadata or {}
-                vector = normalise_embedding(embedding)
-                if not np.any(vector):
-                    continue
-                person_id = str(metadata.get('person_id') or '').strip()
-                if person_id:
-                    person_vectors.setdefault(person_id, []).append(vector)
-                    person_metadata.setdefault(person_id, metadata)
-                    named_face_person[str(face_id)] = person_id
-                else:
-                    key = str(face_id)
-                    unnamed_ids.append(key)
-                    unnamed_embeddings.append(vector)
-                    metadata_by_id[key] = metadata
-                    embedding_by_id[key] = vector
-
-            person_models = self._person_prototypes(pipeline_version=grouping_version)
-            grouping_result = group_embeddings_staged(
-                unnamed_ids,
-                unnamed_embeddings,
-                threshold=threshold,
-                margin=margin,
-                core_min_size=core_min_size,
-                must_link=same_constraints,
-                cannot_link=different_constraints,
-                include_proposals=False,
-                k_neighbors=max(1, int(k_neighbors)),
-                weak_threshold=weak_threshold,
-                neighbor_backend=neighbor_backend,
-                ivf_nlist=ivf_nlist,
-                ivf_nprobe=ivf_nprobe,
-            )
-            clusters = grouping_result["groups"]
-            clusters = [
-                cluster for cluster in clusters
-                if len(cluster['face_ids']) >= min_size
-            ]
-
-            # One vectorised similarity pass against all named-person centroids
-            # instead of one Python loop per group and person.
-            person_suggestions: List[Optional[Dict[str, Any]]] = [None] * len(clusters)
             feedback_forbidden: Dict[str, set[str]] = {}
             feedback_must: Dict[str, set[str]] = {}
             if same_constraints or different_constraints:
@@ -3897,115 +3877,207 @@ class FaceVectorStore:
                 for first, second in same_constraints:
                     feedback_must.setdefault(first, set()).add(second)
                     feedback_must.setdefault(second, set()).add(first)
-            if person_models and clusters:
-                cluster_matrix = np.stack(
-                    [cluster['centroid'] for cluster in clusters]
-                ).astype(np.float32)
-                person_ids, similarities = match_person_matrix(
-                    cluster_matrix, person_models
-                )
-                person_index = {
-                    person_id: index for index, person_id in enumerate(person_ids)
-                }
-                best_indices = np.argmax(similarities, axis=1)
-                for row_index, cluster in enumerate(clusters):
-                    selected_index: Optional[int] = None
-                    if feedback_forbidden or feedback_must:
-                        blocked_ids: set[str] = set()
-                        linked_ids: set[str] = set()
-                        for face_id in cluster['face_ids']:
-                            blocked_ids |= feedback_forbidden.get(face_id, set())
-                            linked_ids |= feedback_must.get(face_id, set())
-                        blocked_persons = {
-                            named_face_person[face_id]
-                            for face_id in blocked_ids
-                            if face_id in named_face_person
-                        }
-                        linked_persons = sorted({
-                            named_face_person[face_id]
-                            for face_id in linked_ids
-                            if face_id in named_face_person
-                            and named_face_person[face_id] not in blocked_persons
-                        })
-                        if linked_persons:
-                            selected_index = person_index[linked_persons[0]]
-                        else:
-                            for candidate in np.argsort(
-                                -similarities[row_index]
-                            ).tolist():
-                                if float(similarities[row_index, candidate]) < threshold:
-                                    break
-                                if person_ids[candidate] in blocked_persons:
-                                    continue
-                                selected_index = candidate
-                                break
-                    else:
-                        selected_index = int(best_indices[row_index])
-                        if float(similarities[row_index, selected_index]) < threshold:
-                            selected_index = None
-                    if selected_index is None:
-                        continue
-                    best_similarity = float(similarities[row_index, selected_index])
-                    best_person_id = person_ids[selected_index]
-                    metadata = person_metadata.get(best_person_id, {})
-                    name = metadata.get('full_name') or ' '.join(
-                        part for part in (
-                            metadata.get('first_name', ''),
-                            metadata.get('last_name', ''),
-                        ) if part
-                    )
-                    person_suggestions[row_index] = {
-                        'person_id': best_person_id,
-                        'full_name': name or 'Unknown person',
-                        'similarity': best_similarity,
-                    }
 
-            groups = []
-            for cluster_index, cluster in enumerate(clusters):
-                suggestion = person_suggestions[cluster_index]
-                groups.append({
-                    'face_ids': cluster['face_ids'],
-                    'faces': [
-                        {
-                            'face_id': face_id,
-                            'metadata': metadata_by_id.get(face_id, {}),
-                            'quality_score': metadata_by_id.get(face_id, {}).get('quality_score'),
-                            'group_similarity': float(np.dot(
-                                embedding_by_id[face_id], cluster['centroid']
-                            )),
-                        }
-                        for face_id in cluster['face_ids']
-                    ],
-                    'size': len(cluster['face_ids']),
-                    'mean_similarity': cluster['mean_similarity'],
-                    'min_similarity': cluster['min_similarity'],
-                    'suggested_person': suggestion,
-                })
+            all_groups: List[Dict[str, Any]] = []
+            all_merge_proposals: List[Dict[str, Any]] = []
+            all_split_proposals: List[Dict[str, Any]] = []
+            total_unnamed = 0
+            merged_stages: Dict[str, Any] = {}
+            merged_summary: Dict[str, Any] = {}
 
-            merge_proposals = propose_cluster_merges(
-                clusters, threshold, forbidden_pairs=different_constraints
+            def merge_counts(target: Dict[str, Any], source: Dict[str, Any]) -> None:
+                for key, value in (source or {}).items():
+                    if isinstance(value, dict):
+                        nested = target.setdefault(key, {})
+                        if isinstance(nested, dict):
+                            merge_counts(nested, value)
+                    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                        target[key] = target.get(key, 0) + value
+                    elif key not in target:
+                        target[key] = value
+
+            version_items = sorted(
+                rows_by_version.items(),
+                key=lambda item: (-len(item[1]['ids']), item[0]),
             )
-            for proposal in merge_proposals:
-                left_index = proposal['left_index']
-                right_index = proposal['right_index']
-                if 0 <= left_index < len(groups) and 0 <= right_index < len(groups):
-                    proposal['left_face_ids'] = list(groups[left_index]['face_ids'])
-                    proposal['right_face_ids'] = list(groups[right_index]['face_ids'])
-                    proposal['left_thumbnail'] = groups[left_index]['faces'][0] if groups[left_index]['faces'] else None
-                    proposal['right_thumbnail'] = groups[right_index]['faces'][0] if groups[right_index]['faces'] else None
-            split_proposals = propose_cluster_splits(groups, threshold)
+            for grouping_version, version_rows in version_items:
+                ids = version_rows['ids']
+                metadatas = version_rows['metadatas']
+                embeddings = version_rows['embeddings']
 
-            grouped_faces = sum(group['size'] for group in groups)
+                unnamed_ids: List[str] = []
+                unnamed_embeddings: List[np.ndarray] = []
+                metadata_by_id: Dict[str, Dict[str, Any]] = {}
+                embedding_by_id: Dict[str, np.ndarray] = {}
+                person_vectors: Dict[str, List[np.ndarray]] = {}
+                person_metadata: Dict[str, Dict[str, Any]] = {}
+                named_face_person: Dict[str, str] = {}
+
+                for face_id, metadata, embedding in zip(ids, metadatas, embeddings):
+                    metadata = metadata or {}
+                    vector = normalise_embedding(embedding)
+                    if not np.any(vector):
+                        continue
+                    person_id = str(metadata.get('person_id') or '').strip()
+                    if person_id:
+                        person_vectors.setdefault(person_id, []).append(vector)
+                        person_metadata.setdefault(person_id, metadata)
+                        named_face_person[str(face_id)] = person_id
+                    else:
+                        key = str(face_id)
+                        unnamed_ids.append(key)
+                        unnamed_embeddings.append(vector)
+                        metadata_by_id[key] = metadata
+                        embedding_by_id[key] = vector
+
+                person_models = self._person_prototypes(pipeline_version=grouping_version)
+                grouping_result = group_embeddings_staged(
+                    unnamed_ids,
+                    unnamed_embeddings,
+                    threshold=threshold,
+                    margin=margin,
+                    core_min_size=core_min_size,
+                    must_link=same_constraints,
+                    cannot_link=different_constraints,
+                    include_proposals=False,
+                    k_neighbors=max(1, int(k_neighbors)),
+                    weak_threshold=weak_threshold,
+                    neighbor_backend=neighbor_backend,
+                    ivf_nlist=ivf_nlist,
+                    ivf_nprobe=ivf_nprobe,
+                )
+                clusters = grouping_result["groups"]
+                clusters = [
+                    cluster for cluster in clusters
+                    if len(cluster['face_ids']) >= min_size
+                ]
+
+                # One vectorised similarity pass against all named-person centroids
+                # instead of one Python loop per group and person.
+                person_suggestions: List[Optional[Dict[str, Any]]] = [None] * len(clusters)
+                if person_models and clusters:
+                    cluster_matrix = np.stack(
+                        [cluster['centroid'] for cluster in clusters]
+                    ).astype(np.float32)
+                    person_ids, similarities = match_person_matrix(
+                        cluster_matrix, person_models
+                    )
+                    person_index = {
+                        person_id: index for index, person_id in enumerate(person_ids)
+                    }
+                    best_indices = np.argmax(similarities, axis=1)
+                    for row_index, cluster in enumerate(clusters):
+                        selected_index: Optional[int] = None
+                        if feedback_forbidden or feedback_must:
+                            blocked_ids: set[str] = set()
+                            linked_ids: set[str] = set()
+                            for face_id in cluster['face_ids']:
+                                blocked_ids |= feedback_forbidden.get(face_id, set())
+                                linked_ids |= feedback_must.get(face_id, set())
+                            blocked_persons = {
+                                named_face_person[face_id]
+                                for face_id in blocked_ids
+                                if face_id in named_face_person
+                            }
+                            linked_persons = sorted({
+                                named_face_person[face_id]
+                                for face_id in linked_ids
+                                if face_id in named_face_person
+                                and named_face_person[face_id] not in blocked_persons
+                            })
+                            if linked_persons:
+                                selected_index = person_index[linked_persons[0]]
+                            else:
+                                for candidate in np.argsort(
+                                    -similarities[row_index]
+                                ).tolist():
+                                    if float(similarities[row_index, candidate]) < threshold:
+                                        break
+                                    if person_ids[candidate] in blocked_persons:
+                                        continue
+                                    selected_index = candidate
+                                    break
+                        else:
+                            selected_index = int(best_indices[row_index])
+                            if float(similarities[row_index, selected_index]) < threshold:
+                                selected_index = None
+                        if selected_index is None:
+                            continue
+                        best_similarity = float(similarities[row_index, selected_index])
+                        best_person_id = person_ids[selected_index]
+                        metadata = person_metadata.get(best_person_id, {})
+                        name = metadata.get('full_name') or ' '.join(
+                            part for part in (
+                                metadata.get('first_name', ''),
+                                metadata.get('last_name', ''),
+                            ) if part
+                        )
+                        person_suggestions[row_index] = {
+                            'person_id': best_person_id,
+                            'full_name': name or 'Unknown person',
+                            'similarity': best_similarity,
+                        }
+
+                version_groups = []
+                for cluster_index, cluster in enumerate(clusters):
+                    suggestion = person_suggestions[cluster_index]
+                    version_groups.append({
+                        'face_ids': cluster['face_ids'],
+                        'faces': [
+                            {
+                                'face_id': face_id,
+                                'metadata': metadata_by_id.get(face_id, {}),
+                                'quality_score': metadata_by_id.get(face_id, {}).get('quality_score'),
+                                'group_similarity': float(np.dot(
+                                    embedding_by_id[face_id], cluster['centroid']
+                                )),
+                            }
+                            for face_id in cluster['face_ids']
+                        ],
+                        'size': len(cluster['face_ids']),
+                        'mean_similarity': cluster['mean_similarity'],
+                        'min_similarity': cluster['min_similarity'],
+                        'suggested_person': suggestion,
+                    })
+
+                offset = len(all_groups)
+                merge_proposals = propose_cluster_merges(
+                    clusters, threshold, forbidden_pairs=different_constraints
+                )
+                for proposal in merge_proposals:
+                    left_index = proposal['left_index']
+                    right_index = proposal['right_index']
+                    if 0 <= left_index < len(version_groups) and 0 <= right_index < len(version_groups):
+                        proposal['left_index'] = offset + left_index
+                        proposal['right_index'] = offset + right_index
+                        proposal['left_face_ids'] = list(version_groups[left_index]['face_ids'])
+                        proposal['right_face_ids'] = list(version_groups[right_index]['face_ids'])
+                        proposal['left_thumbnail'] = version_groups[left_index]['faces'][0] if version_groups[left_index]['faces'] else None
+                        proposal['right_thumbnail'] = version_groups[right_index]['faces'][0] if version_groups[right_index]['faces'] else None
+                        all_merge_proposals.append(proposal)
+                for proposal in propose_cluster_splits(version_groups, threshold):
+                    if 'group_index' in proposal:
+                        proposal['group_index'] = offset + int(proposal['group_index'])
+                    all_split_proposals.append(proposal)
+
+                total_unnamed += len(unnamed_ids)
+                all_groups.extend(version_groups)
+                merge_counts(merged_stages, grouping_result.get('stages') or {})
+                merge_counts(
+                    merged_summary, grouping_result.get('diagnostics') or {}
+                )
+
+            grouped_faces = sum(group['size'] for group in all_groups)
             empty.update({
-                'groups': groups,
-                'unnamed_faces': len(unnamed_ids),
+                'groups': all_groups,
+                'unnamed_faces': total_unnamed,
                 'grouped_faces': grouped_faces,
-                'singletons': len(unnamed_ids) - grouped_faces,
-                'merge_proposals': merge_proposals,
-                'split_proposals': split_proposals,
+                'singletons': total_unnamed - grouped_faces,
+                'merge_proposals': all_merge_proposals,
+                'split_proposals': all_split_proposals,
                 'grouping_diagnostics': {
-                    'stages': grouping_result.get('stages') or {},
-                    'summary': grouping_result.get('diagnostics') or {},
+                    'stages': merged_stages,
+                    'summary': merged_summary,
                 },
             })
             return empty

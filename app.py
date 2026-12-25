@@ -79,6 +79,7 @@ from app_pages.web_import import render_web_import_page
 from app_pages.duplicates import render_duplicate_manager_page
 from app_pages.people import render_people_page, render_person_groups_page
 from app_pages.face_search import load_query_image, render_face_search_page
+from app_pages.live_camera import render_live_camera_page
 from app_pages.face_details import (
     render_face_info_modal,
     render_name_assignment_modal,
@@ -92,6 +93,7 @@ IMAGE_SUFFIXES = tuple(sorted(IMAGE_EXTENSIONS))
 
 PAGE_LABELS = {
     "face_search": "Face search",
+    "live_camera": "Live camera",
     "image_import": "Import images",
     "batch_processing": "Batch processing",
     "web_import": "Web import",
@@ -543,7 +545,8 @@ def main():
             'info_face_id', 'info_image_path', 'info_face_location',
             'full_image_path', 'full_image_face_location',
             'analysis_image_path', 'analysis_face_location', 'analysis_face_id',
-            'name_assign_face_id', 'name_assign_image_path', 'name_assign_face_location'
+            'name_assign_face_id', 'name_assign_image_path', 'name_assign_face_location',
+            'live_camera_widget', 'live_camera_last_result'
         ]
 
         for key in modal_keys_to_clear:
@@ -592,6 +595,8 @@ def main():
     # Main content area - always render, modals will overlay
     if page == "face_search":
         face_search_page()
+    elif page == "live_camera":
+        live_camera_page()
     elif page == "image_import":
         upload_processing_page()
     elif page == "batch_processing":
@@ -618,6 +623,10 @@ def main():
 
 def face_search_page():
     render_face_search_page(show_embedding_pipeline_status)
+
+
+def live_camera_page():
+    render_live_camera_page(show_embedding_pipeline_status)
 
 
 

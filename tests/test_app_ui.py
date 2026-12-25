@@ -102,6 +102,7 @@ def test_shared_deployment_requires_oidc_sign_in(seeded_data, monkeypatch):
 @pytest.mark.parametrize(
     "page, needle",
     [
+        ("live_camera", "Live camera"),
         ("👥 Face Gallery", "Showing"),
         ("🏷️ Name Gallery", "Erika"),
         ("🔧 Duplicate Manager", "Duplicate"),

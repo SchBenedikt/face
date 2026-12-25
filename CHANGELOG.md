@@ -6,6 +6,30 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Live camera page:** the new **Live camera** section uses the browser webcam
+  through a local component, detects faces in live frames and shows the stored
+  name automatically when a face clearly matches a named person. A name needs
+  the similarity threshold plus the active recognition profile's ambiguity
+  margin over the next stored person; unmatched, ambiguous and low-quality
+  faces show no name. Frames are analyzed in memory for the open page only and
+  are never added to the index or saved. The page pauses name matching when
+  the stored index needs a pipeline update. Includes pure matching/decoding
+  helpers, regression tests and user documentation; a physical browser camera
+  was not tested in CI.
+
+### Fixed
+
+- **Review grouping keeps legacy faces visible in a mixed index:** after a
+  new image was processed, the collection metadata could report the current
+  pipeline version while most rows still had the legacy version. The review
+  page then showed "All faces are already assigned to a person." even though
+  unnamed legacy faces existed. `FaceVectorStore.get_face_groups()` now groups
+  each embedding pipeline version separately and never compares vectors from
+  different versions. Rows without a stored pipeline version still report the
+  reindex error instead of claiming every face is assigned.
+
 ## [1.9.2] – 2026-12-24
 
 ### Fixed

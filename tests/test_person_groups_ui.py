@@ -363,3 +363,119 @@ print("PROPOSAL_UI_OK")
     output = completed.stdout + completed.stderr
     assert completed.returncode == 0, output[-7000:]
     assert "PROPOSAL_UI_OK" in output, output[-7000:]
+
+
+def test_person_groups_page_shows_legacy_faces_in_mixed_index(tmp_path):
+    """Unnamed legacy rows must not be reported as already assigned."""
+    data_dir = tmp_path / "mixed-ui-data"
+
+    script = f"""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {str(PROJECT_ROOT)!r})
+sys.path.insert(0, {str(STUBS_DIR)!r})
+
+import numpy as np
+from PIL import Image
+from streamlit.testing.v1 import AppTest
+
+from face_core.config import IMAGES_DIR
+from face_core.vector_store import FaceVectorStore
+
+IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+rng = np.random.default_rng(20261121)
+basis, _ = np.linalg.qr(rng.normal(size=(512, 12)))
+basis = basis.T.astype(np.float32)
+
+
+def variation(base, cosine, orthogonal):
+    return (
+        np.float32(cosine) * base
+        + np.sqrt(1.0 - cosine * cosine) * orthogonal
+    ).astype(np.float32)
+
+
+store = FaceVectorStore()
+legacy_version = "legacy-pipeline-v1"
+embeddings = {{
+    "A0": basis[0],
+    "A1": variation(basis[0], 0.86, basis[2]),
+    "A2": variation(basis[0], 0.82, basis[3]),
+    "B0": basis[1],
+}}
+for index, (face_id, embedding) in enumerate(embeddings.items()):
+    image_path = IMAGES_DIR / f"{{face_id}}.jpg"
+    Image.new("RGB", (400, 400), (40 + index * 20, 80, 160)).save(
+        image_path, format="JPEG"
+    )
+store.collection.add(
+    ids=list(embeddings),
+    embeddings=[embedding.tolist() for embedding in embeddings.values()],
+    metadatas=[
+        {{
+            "face_id": face_id,
+            "image_path": str(IMAGES_DIR / f"{{face_id}}.jpg"),
+            "location": "10,210,210,10",
+            "embedding_pipeline_version": legacy_version,
+        }}
+        for face_id in embeddings
+    ],
+)
+store.collection.modify(metadata={{
+    "embedding_pipeline_version": legacy_version,
+    "embedding_pipeline_complete": True,
+}})
+store._pipeline_status_cache = None
+
+new_image = IMAGES_DIR / "NEW0.jpg"
+Image.new("RGB", (400, 400), (90, 90, 90)).save(new_image, format="JPEG")
+new_embedding = variation(basis[0], 0.90, basis[4])
+assert store.add_face_embedding("NEW0", new_embedding, {{
+    "face_id": "NEW0",
+    "image_path": str(new_image),
+    "location": "10,210,210,10",
+}})
+store.assign_person_name(
+    "NEW0",
+    {{"first_name": "Neu", "middle_names": "", "last_name": "Test"}},
+    person_id="person-new",
+)
+
+at = AppTest.from_file({str(APP_FILE)!r}, default_timeout=180)
+at.run()
+assert not at.exception, [str(element.value) for element in at.exception]
+at.sidebar.selectbox[0].set_value("person_groups").run()
+assert not at.exception, [str(element.value) for element in at.exception]
+assert not any(
+    "All faces are already assigned to a person." in str(message.value)
+    for message in at.info
+), [str(message.value) for message in at.info]
+metrics = {{metric.label: str(metric.value) for metric in at.metric}}
+assert metrics.get("Unassigned faces") == "4", metrics
+assert metrics.get("Groups") == "2", metrics
+cache = at.session_state["person_groups_cache"]
+assert cache["unnamed_faces"] == 4, cache
+assert sorted(group["size"] for group in cache["groups"]) == [1, 3], [
+    group["face_ids"] for group in cache["groups"]
+]
+print("MIXED_INDEX_UI_OK")
+"""
+    env = {
+        "FACE_DATA_DIR": str(data_dir),
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "ANONYMIZED_TELEMETRY": "False",
+        "PYTHONPATH": f"{STUBS_DIR}:{PROJECT_ROOT}",
+    }
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output[-7000:]
+    assert "MIXED_INDEX_UI_OK" in output, output[-7000:]

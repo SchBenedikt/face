@@ -121,11 +121,34 @@ Save a separate backup outside the app first if needed – deletion is
 final. Manually exported copies are outside the app's control and must be
 deleted there separately. There is no automatic retention/expiry policy.
 
+## 8. Live camera
+
+**Live camera** points your webcam at a face and shows the stored name
+automatically when the face clearly matches a named person in your library.
+
+1. Open **Live camera** and click **Start camera**. Allow camera access in your
+   browser. Camera access works on localhost or HTTPS.
+2. Hold a face in good light in the picture. A green box with a name means the
+   face matches a stored person clearly; the **Faces in the current frame**
+   list shows the name and ranking score. One frame is checked at a time, so
+   the refresh rate depends on your hardware (the very first frame also loads
+   the face model).
+3. Unmatched faces, weak matches and ambiguous close matches show no name.
+   Use **Review groups** or **Face library** to name unknown faces first. The
+   threshold slider and the active recognition profile's ambiguity margin
+   control how strict a name match must be; similarity is a ranking signal,
+   not proof of identity.
+4. Frames stay in memory while the page is open. They are not added to the
+   face index and are not saved to disk. If the index needs a pipeline update,
+   name matching pauses until you update the index (**Batch processing ->
+   Update All Images**).
+
 ## Frequently asked questions
 
 **The app warns “the searched index uses a different pipeline”.**
 The model/pipeline was changed: perform step 6 above (**Batch processing →
-Update All Images** for all folders).
+Update All Images** for all folders). **Live camera** name matching stays
+paused until this update is done.
 
 **Why does the search find nothing?**
 Check: Are images imported/indexed at all? Lower the threshold (e.g. preset

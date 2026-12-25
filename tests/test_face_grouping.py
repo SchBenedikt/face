@@ -973,3 +973,103 @@ def test_grouping_still_shows_groups_for_legacy_index_version(tmp_path):
     groups = {frozenset(group["face_ids"]) for group in result["groups"]}
     assert groups == {frozenset({"A0", "A1", "A2"}), frozenset({"B0"})}
 
+
+def _make_legacy_grouping_store(tmp_path, collection_name):
+    store = FaceVectorStore(
+        db_path=str(tmp_path / "face-vectors"),
+        collection_name=collection_name,
+    )
+    legacy_version = "legacy-pipeline-v1"
+    basis = _basis()
+    a0, b0 = basis[0], basis[1]
+    embeddings = {
+        "A0": a0,
+        "A1": _variation(a0, 0.86, basis[2]),
+        "A2": _variation(a0, 0.82, basis[3]),
+        "B0": b0,
+    }
+    store.collection.add(
+        ids=list(embeddings),
+        embeddings=[embedding.tolist() for embedding in embeddings.values()],
+        metadatas=[
+            {
+                "face_id": face_id,
+                "image_path": f"/synthetic/{face_id}.jpg",
+                "embedding_pipeline_version": legacy_version,
+            }
+            for face_id in embeddings
+        ],
+    )
+    store.collection.modify(metadata={
+        "embedding_pipeline_version": legacy_version,
+        "embedding_pipeline_complete": True,
+    })
+    store._pipeline_status_cache = None
+    return store, basis
+
+
+def test_grouping_keeps_legacy_faces_in_mixed_index(tmp_path):
+    """New rows must not hide unnamed legacy faces or mix pipeline versions."""
+    store, basis = _make_legacy_grouping_store(tmp_path, "mixed-grouping-test")
+    # A new-pipeline face that is nearly identical to A0. It must stay a
+    # singleton because vectors from different pipeline versions are never
+    # compared.
+    new_embedding = _variation(basis[0], 0.90, basis[4])
+    assert store.add_face_embedding(
+        "NEW0",
+        new_embedding,
+        {"face_id": "NEW0", "image_path": "/synthetic/NEW0.jpg"},
+    )
+    status = store.get_embedding_pipeline_status()
+    assert status["compatible"] is True
+    assert status["complete"] is False
+
+    result = store.get_face_groups(threshold=0.68)
+
+    assert "error" not in result, result
+    assert result["unnamed_faces"] == 5
+    groups = {frozenset(group["face_ids"]) for group in result["groups"]}
+    assert groups == {
+        frozenset({"A0", "A1", "A2"}),
+        frozenset({"B0"}),
+        frozenset({"NEW0"}),
+    }
+
+    store.assign_person_name(
+        "NEW0",
+        {"first_name": "Neu", "middle_names": "", "last_name": "Test"},
+        person_id="person-new",
+    )
+    after_naming = store.get_face_groups(threshold=0.68)
+
+    assert "error" not in after_naming, after_naming
+    assert after_naming["unnamed_faces"] == 4
+    assert {frozenset(group["face_ids"]) for group in after_naming["groups"]} == {
+        frozenset({"A0", "A1", "A2"}),
+        frozenset({"B0"}),
+    }
+
+
+def test_grouping_keeps_legacy_faces_when_current_version_has_no_rows(tmp_path):
+    """Deleting the only new row must not turn legacy unnamed faces into 0."""
+    store, basis = _make_legacy_grouping_store(tmp_path, "empty-current-test")
+    new_embedding = _variation(basis[0], 0.90, basis[4])
+    assert store.add_face_embedding(
+        "TMP0",
+        new_embedding,
+        {"face_id": "TMP0", "image_path": "/synthetic/TMP0.jpg"},
+    )
+    assert store.delete_face("TMP0")
+    status = store.get_embedding_pipeline_status()
+    assert status["compatible"] is True
+    assert status["complete"] is False
+
+    result = store.get_face_groups(threshold=0.68)
+
+    assert "error" not in result, result
+    assert result["unnamed_faces"] == 4
+    assert {frozenset(group["face_ids"]) for group in result["groups"]} == {
+        frozenset({"A0", "A1", "A2"}),
+        frozenset({"B0"}),
+    }
+

@@ -109,6 +109,12 @@ above were taken in this demo mode.
   small faces in large images), cosine ranking and an adjustable threshold
   (presets: Balanced / High Precision / High Recall; default 0.40). Identity
   grouping defaults to the conservative Maximum Accuracy profile
+- **Live camera** – open **Live camera**, allow camera access and point the
+  webcam at a face. The page detects faces in the live picture and shows the
+  stored name automatically when a face clearly matches a named person;
+  unmatched or ambiguous faces show no name. Frames are processed in memory
+  for the open page only and are never added to the index or saved. Needs a
+  webcam, browser camera permission and localhost or HTTPS
 - **Import & index images** – locally by upload/folder, or via an authorized
   web import (authorization confirmation, no robots.txt check, public-host checks,
   per-image provenance, redirects and CDN images, **all images** or a fixed
@@ -350,8 +356,8 @@ Done: Docker containerization and GHCR publishing (v1.0.0/v1.1.0), embeddable
 library + HTTP service. The [roadmap status](docs/ROADMAP.md) lists implemented,
 partial and open items from the 14-section technical roadmap, including the
 real-dataset and live-integration work that is still missing. Planned (not
-included): live-camera mode, mobile companion apps, REST gateway beyond the
-ML service, multi-language UI.
+included): mobile companion apps, REST gateway beyond the ML service,
+multi-language UI.
 
 ## 📄 License & acknowledgments
 

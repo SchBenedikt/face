@@ -20,6 +20,11 @@ local ChromaDB collection and indexed image paths.
   navigation and session-wide actions.
 - **`app_pages/face_search.py`**, **`app_pages/search_results.py`** – query
   upload, face selection, search controls and ranked results.
+- **`app_pages/live_camera.py`** and **`app_pages/live_camera_component/`** –
+  webcam page: a local browser component captures frames after camera
+  permission; Python detects faces, matches them against stored named people
+  with cosine search and returns boxes, names and status. Frames stay in
+  memory and are never indexed or saved.
 - **`app_pages/face_dialogs.py`**, **`app_pages/facial_analysis.py`**,
   **`app_pages/components.py`** – face details, identity-review dialogs,
   optional attribute estimates, shared UI components.

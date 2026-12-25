@@ -15,8 +15,9 @@ The detector uses RetinaFace in `auto` mode and reuses its aligned crops; other 
 ## Folder layout
 
 - `app.py` — Streamlit entry point, navigation and page routing.
-- `app_pages/` — one module per UI page (search, library, groups, processing,
-  web import, settings, statistics, dialogs).
+- `app_pages/` — one module per UI page (search, live camera, library, groups,
+  processing, web import, settings, statistics, dialogs). The live camera
+  page serves its local browser component from `app_pages/live_camera_component/`.
 - `face_core/` — library modules (configuration, engine, vector store,
   grouping, privacy, duplicate and scraper utilities).
 - `face_service/` — embeddable Python service, REST API and Immich-compatible

@@ -9,6 +9,7 @@ APP_FILE = Path(__file__).resolve().parents[1] / "app.py"
 
 PAGE_IDS = (
     "face_search",
+    "live_camera",
     "image_import",
     "batch_processing",
     "web_import",
