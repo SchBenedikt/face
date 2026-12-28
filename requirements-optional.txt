@@ -5,4 +5,4 @@
 # fallback HOG/CNN detector. Without it, the app uses DeepFace detectors
 # (RetinaFace, MTCNN, OpenCV) followed by an OpenCV Haar fallback.
 # It also provides face_recognition_models used by fast_process.py.
-face-recognition>=1.3.0
+face-recognition>=1.4.2
