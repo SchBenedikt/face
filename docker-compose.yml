@@ -15,6 +15,7 @@ services:
     container_name: face-search
     ports:
       - "127.0.0.1:8501:8501"
+      - "127.0.0.1:8765:8765"
     environment:
       # Optional: set FACE_FORCE_CPU=1 if no GPU backend should be used.
       FACE_DATA_DIR: /app/data

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import socket
 from pathlib import Path
 
 import numpy as np
@@ -555,6 +556,29 @@ def test_live_stream_token_path_parsing():
     assert LiveCameraServer._token_from_path("/live/") is None
     assert LiveCameraServer._token_from_path("/other/abc") is None
     assert LiveCameraServer._token_from_path("") is None
+
+
+def test_live_stream_server_uses_configured_bind_port(monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    monkeypatch.setenv("FACE_LIVE_CAMERA_HOST", "127.0.0.1")
+    monkeypatch.setenv("FACE_LIVE_CAMERA_PORT", str(port))
+    server = LiveCameraServer()
+    try:
+        assert server.ensure_started() == port
+    finally:
+        server.stop()
+
+
+def test_live_camera_component_times_out_a_hung_websocket_connection():
+    component = (PROJECT_ROOT / "app_pages/live_camera_component/index.html").read_text()
+
+    assert "CONNECT_TIMEOUT_MS" in component
+    assert "socketConnectingSince" in component
+    assert "Date.now() - socketConnectingSince <= CONNECT_TIMEOUT_MS" in component
+    assert "ws.close()" in component
 
 
 def test_live_camera_page_renders_controls(seeded_data):

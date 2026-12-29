@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import secrets
 import struct
 import threading
@@ -126,8 +127,15 @@ def analyze_stream_frame(session: LiveCameraSession, message: bytes) -> Dict[str
 class LiveCameraServer:
     """One local WebSocket endpoint shared by all live camera sessions."""
 
-    def __init__(self, host: str = "127.0.0.1") -> None:
-        self.host = host
+    def __init__(self, host: Optional[str] = None, port: Optional[int] = None) -> None:
+        configured_host = host or os.environ.get("FACE_LIVE_CAMERA_HOST", "127.0.0.1")
+        configured_port = port
+        if configured_port is None:
+            configured_port = int(os.environ.get("FACE_LIVE_CAMERA_PORT", "0"))
+        if not 0 <= int(configured_port) <= 65535:
+            raise ValueError("FACE_LIVE_CAMERA_PORT must be between 0 and 65535")
+        self.host = configured_host
+        self.bind_port = int(configured_port)
         self._sessions: Dict[str, LiveCameraSession] = {}
         self._sessions_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -207,7 +215,7 @@ class LiveCameraServer:
             async with serve(
                 self._handle_connection,
                 self.host,
-                0,
+                self.bind_port,
                 max_size=MAX_STREAM_MESSAGE_BYTES,
                 compression=None,
                 ping_interval=20,

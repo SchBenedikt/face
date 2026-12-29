@@ -57,7 +57,11 @@ device, no cloud, no account.**
 
 ```bash
 docker pull ghcr.io/schbenedikt/face:latest
-docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest
+docker run --rm \
+  -p 127.0.0.1:8501:8501 \
+  -p 127.0.0.1:8765:8765 \
+  -v face-data:/app/data \
+  ghcr.io/schbenedikt/face:latest
 ```
 
 Or from a clone (builds the same image locally):
@@ -335,6 +339,10 @@ Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) ·
 Feature matrix: [docs/FEATURES.md](docs/FEATURES.md).
 
 ## 📚 Documentation
+
+Browse the complete documentation by topic in the
+[documentation index](docs/README.md), including the
+[project structure](docs/PROJECT-STRUCTURE.md).
 
 | Document | Contents |
 | --- | --- |

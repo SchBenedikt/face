@@ -84,6 +84,7 @@
   var JPEG_QUALITY = 0.62;
   var FRAME_INTERVAL_MS = 15;
   var WATCHDOG_MS = 15000;
+  var CONNECT_TIMEOUT_MS = 10000;
   var RECONNECT_MS = 1500;
 
   var video = document.getElementById("video");
@@ -100,6 +101,7 @@
   var stream = null;
   var socket = null;
   var socketIntentionalClose = false;
+  var socketConnectingSince = 0;
   var socketWatchdogTimer = null;
   var reconnectTimer = null;
   var nextFrameId = 0;
@@ -319,9 +321,18 @@
 
   function closeStream() {
     clearTimers();
+    if (watchdogTimer) {
+      window.clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
+    if (socketWatchdogTimer) {
+      window.clearInterval(socketWatchdogTimer);
+      socketWatchdogTimer = null;
+    }
     capturing = false;
     pendingFrameId = null;
     pendingSince = 0;
+    socketConnectingSince = 0;
     socketIntentionalClose = true;
     if (socket) {
       var ws = socket;
@@ -403,10 +414,12 @@
     }
     ws.binaryType = "arraybuffer";
     socket = ws;
+    socketConnectingSince = Date.now();
     setStatus("Connecting live recognition...");
     ws.onopen = function () {
       if (socket !== ws) return;
       if (!stream || !args.enabled) return;
+      socketConnectingSince = 0;
       setStatus("Live recognition running...");
       scheduleSend(0);
     };
@@ -420,6 +433,7 @@
     ws.onclose = function () {
       if (socket !== ws) return;
       socket = null;
+      socketConnectingSince = 0;
       pendingFrameId = null;
       pendingSince = 0;
       capturing = false;
@@ -475,9 +489,26 @@
     }, 1000);
     // Also drop a half-open socket that never opened.
     socketWatchdogTimer = window.setInterval(function () {
-      if (socket && socket.readyState === WebSocket.CONNECTING && pendingSince === 0) {
-        socketWatchdogTimer = socketWatchdogTimer;
+      if (
+        !socket ||
+        socket.readyState !== WebSocket.CONNECTING ||
+        !socketConnectingSince ||
+        Date.now() - socketConnectingSince <= CONNECT_TIMEOUT_MS
+      ) return;
+      var stuckSocket = socket;
+      socket = null;
+      socketConnectingSince = 0;
+      stuckSocket.onopen = null;
+      stuckSocket.onmessage = null;
+      stuckSocket.onerror = null;
+      stuckSocket.onclose = null;
+      setStatus("Live connection timed out. Check that the live-camera port is reachable; retrying...");
+      try {
+        stuckSocket.close();
+      } catch (error) {
+        /* ignore */
       }
+      scheduleReconnect();
     }, 5000);
   }
 
