@@ -1,6 +1,6 @@
 # Face Search – Docker image (easiest installation, no local Python needed)
 # Build:  docker build -t face-search:local .
-# Run:    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data face-search:local
+# Run:    docker run --rm -p 127.0.0.1:8501:8501 -p 127.0.0.1:8765:8765 -v face-data:/app/data face-search:local
 #         (or with docker-compose.yml: docker compose up --build)
 # Published releases: docker pull ghcr.io/schbenedikt/face:latest
 FROM python:3.12-slim
@@ -8,7 +8,9 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    FACE_DATA_DIR=/app/data
+    FACE_DATA_DIR=/app/data \
+    FACE_LIVE_CAMERA_HOST=0.0.0.0 \
+    FACE_LIVE_CAMERA_PORT=8765
 
 WORKDIR /app
 
@@ -51,7 +53,7 @@ RUN useradd --create-home --uid 10001 appuser \
 
 ENTRYPOINT ["/app/scripts/docker-entrypoint.sh"]
 
-EXPOSE 8501
+EXPOSE 8501 8765
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD curl -f http://127.0.0.1:8501/_stcore/health || exit 1

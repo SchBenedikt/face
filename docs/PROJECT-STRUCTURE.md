@@ -14,22 +14,30 @@ The detector uses RetinaFace in `auto` mode and reuses its aligned crops; other 
 
 ## Folder layout
 
-- `app.py` — Streamlit entry point, navigation and page routing.
-- `app_pages/` — one module per UI page (search, live camera, library, groups,
-  processing, web import, settings, statistics, dialogs). The live camera
-  page serves its local browser component from `app_pages/live_camera_component/`
-  and streams frames over the local WebSocket server in
-  `app_pages/live_camera_stream.py`; `face_core/live_pipeline.py` holds the
-  fast YuNet live detector and warmup used by the page.
-- `face_core/` — library modules (configuration, engine, vector store,
-  grouping, privacy, duplicate and scraper utilities).
+- `app.py` — Streamlit entry point and page routing.
+- `app_pages/` — Streamlit page modules and page-specific UI components. The
+  live-camera browser component lives in `app_pages/live_camera_component/`;
+  its WebSocket server is `app_pages/live_camera_stream.py`.
+- `face_core/` — application and library logic: face processing, search,
+  grouping, storage, configuration, privacy and supporting jobs.
 - `face_service/` — embeddable Python service, REST API and Immich-compatible
   ML endpoints.
-- `scripts/` — setup/start/doctor launchers (`setup.sh|bat|ps1`, `start.*`,
-  `doctor.*`), `bootstrap.py`, CLI tools and demo data.
-- `examples/` — integration examples (Python embedding, HTTP client, Nextcloud
-  PHP client).
-- `tests/`, `docs/`, `.github/` — regression tests, documentation and CI.
+- `scripts/` — setup/start/doctor launchers, the package bootstrap entry point,
+  operational and evaluation tools, and synthetic demo-data generation.
+- `examples/` — Python library, HTTP and Nextcloud integration examples.
+- `tests/` — regression tests and test support; run with `make test`.
+- `docs/` — user and developer documentation. `docs/README.md` is the index;
+  `benchmarks/`, `releases/`, `reports/` and `screenshots/` group generated
+  results, release notes, technical reports and app images.
+- `.github/` — CI, Docker and release workflows plus the repository artifact
+  guard in `.github/scripts/`.
+- Root configuration and packaging files — `pyproject.toml`, the
+  `requirements*.txt` files, `Makefile`, `Dockerfile` and
+  `docker-compose.yml`.
+
+Local runtime data belongs under `data/` by default and is excluded from Git.
+Build output (`dist/`, `build/`, `*.egg-info/`) and logs are also ignored; they
+may appear in a working copy but are not source directories.
 
 ## Main modules
 
@@ -57,5 +65,9 @@ The detector uses RetinaFace in `auto` mode and reuses its aligned crops; other 
 
 - `requirements.txt` contains the Streamlit app runtime dependencies.
 - `requirements-optional.txt` contains optional dlib and MediaPipe packages.
-- `tests/` contains the current pytest suite and local stubs.
-- `README.md`, `docs/FEATURES.md`, and `docs/TESTING-GUIDE.md` describe setup, features, and validation guidance.
+- `pyproject.toml` defines package metadata, installable extras and CLI entry
+  points; keep its runtime dependency list in sync with `requirements.txt`.
+- `make test` runs the pytest suite, and `make check` verifies tracked files do
+  not include generated or sensitive artifacts.
+- `README.md` is the project entry point; `docs/README.md` lists the detailed
+  user, developer and technical documentation.

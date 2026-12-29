@@ -35,6 +35,10 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Live camera no longer stays on “Connecting live recognition”:** a stuck
+  WebSocket handshake now times out and reconnects. Docker now binds the live
+  stream to its dedicated port and publishes it on host loopback, and the
+  manual `docker run` instructions include that port.
 - **Batch processing saves faces with landmarks again:** since 1.9.0 a
   detection's five-point landmarks were passed to ChromaDB as a list, which
   ChromaDB rejects. `FaceVectorStore.add_face_embeddings_batch()` caught the

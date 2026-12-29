@@ -30,7 +30,11 @@ No Python needed, one command – either pull the published image:
 
 ```bash
 docker pull ghcr.io/schbenedikt/face:latest
-docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest
+docker run --rm \
+  -p 127.0.0.1:8501:8501 \
+  -p 127.0.0.1:8765:8765 \
+  -v face-data:/app/data \
+  ghcr.io/schbenedikt/face:latest
 ```
 
 …or build locally from a clone:
@@ -57,8 +61,9 @@ Then open **http://127.0.0.1:8501** in your browser.
   `docker compose --profile api up face-service` (port 127.0.0.1:8000, same
   data volume) – see [SERVICE.md](SERVICE.md) including the warning not to
   run UI and service simultaneously against the same index.
-- The port is intentionally bound to **127.0.0.1 only** – only this computer
-  can reach the app. Details: [SECURITY.md](../SECURITY.md).
+- Both the app and Live camera stream ports are intentionally bound to
+  **127.0.0.1 only** – only this computer can reach them. Details:
+  [SECURITY.md](../SECURITY.md).
 
 The first start takes longer (building the image, installing dependencies
 and Chromium, possibly downloading model weights). Later starts are fast.
