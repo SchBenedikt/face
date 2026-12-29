@@ -21,6 +21,7 @@ concurrency:
 jobs:
   docker:
     name: Publish Docker image (GHCR)
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +50,7 @@ jobs:
 
   pypi:
     name: Publish Python package (PyPI)
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -79,6 +81,7 @@ jobs:
 
   release:
     name: GitHub release with artifacts
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

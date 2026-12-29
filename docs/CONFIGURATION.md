@@ -20,7 +20,7 @@ the `.env`** – it is excluded via `.gitignore`.
 | `FACE_ALLOWED_EMAILS` | empty | Comma-separated exact email allowlist for login mode (wildcards are ignored; empty = everyone denied). |
 | `FACE_SERVICE_TOKEN` | empty | (HTTP service only) if set, all endpoints except `/health` require `Authorization: Bearer <token>` – see [SERVICE.md](SERVICE.md). |
 | `FACE_LIVE_CAMERA_HOST` | `127.0.0.1` | Bind address for the local live-camera WebSocket. Docker sets this to `0.0.0.0` inside the container and publishes the port on host loopback only. |
-| `FACE_LIVE_CAMERA_PORT` | `0` (automatic) | Live-camera WebSocket port. Docker uses `8765`; forward that port to `127.0.0.1:8765` when starting the container manually. |
+| `FACE_LIVE_CAMERA_PORT` | `0` (automatic) | Live-camera WebSocket port. Docker uses `8765`; forward that port to `127.0.0.1:8765` when starting the container manually. For HTTPS domains, route `/live/` to this internal port; see [Installation](INSTALLATION.md#https-domain--reverse-proxy). |
 | `FACE_SCRFD_MODEL_PATH` | empty | Optional local SCRFD ONNX model file; weights are not bundled. Without it SCRFD is unavailable and skipped (no silent MTCNN/OpenCV substitution). |
 | `FACE_SCRFD_INPUT_SIZE` | `640` | Square input size of the configured SCRFD ONNX export. |
 

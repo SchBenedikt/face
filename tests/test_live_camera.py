@@ -581,6 +581,18 @@ def test_live_camera_component_times_out_a_hung_websocket_connection():
     assert "ws.close()" in component
 
 
+def test_live_camera_component_uses_same_origin_websocket_for_https_domains():
+    component = (PROJECT_ROOT / "app_pages/live_camera_component/index.html").read_text()
+    stream_url = component.split("function streamUrl() {", 1)[1].split(
+        "function handleStreamMessage", 1
+    )[0]
+
+    assert 'window.location.protocol === "https:"' in stream_url
+    assert 'window.location.host +' in stream_url
+    assert '"/live/"' in stream_url
+    assert "String(args.stream_port)" in stream_url
+
+
 def test_live_camera_page_renders_controls(seeded_data):
     from streamlit.testing.v1 import AppTest
 

@@ -61,9 +61,51 @@ Then open **http://127.0.0.1:8501** in your browser.
   `docker compose --profile api up face-service` (port 127.0.0.1:8000, same
   data volume) – see [SERVICE.md](SERVICE.md) including the warning not to
   run UI and service simultaneously against the same index.
-- Both the app and Live camera stream ports are intentionally bound to
-  **127.0.0.1 only** – only this computer can reach them. Details:
+- The app and Live camera stream host-port mappings are bound to
+  **127.0.0.1**, so they are not exposed directly. A reverse proxy can still
+  serve them on a domain as described below. Details:
   [SECURITY.md](../SECURITY.md).
+
+### HTTPS domain / reverse proxy
+
+When the app is opened through an HTTPS domain, the browser connects to the
+same-domain WebSocket path `wss://<domain>/live/<session-token>` on the HTTPS
+port. The reverse proxy must send `/live/` to the live-stream listener and
+preserve the path.
+
+#### Coolify
+
+Keep the app's existing HTTPS domain route on port `8501`, then add a second
+route for the same domain in the Coolify resource's **Domains** settings:
+select the Compose service `face-search`, set port `8765`, and set path `/live`.
+In **Advanced → Proxy**, enable **Keep paths as-is** for path prefixes; Coolify
+strips prefixes by default, but the live-stream server expects the full
+`/live/<session-token>` path. Coolify handles the WebSocket upgrade over the
+HTTPS domain, so do not enter a `wss://` scheme in the Domains settings. The
+stream port does not need to be exposed publicly; Coolify routes to the
+container's internal port.
+
+#### Other reverse proxies
+
+For a host-level Nginx proxy with the default Docker port binding, add this
+inside the app's `server` block:
+
+```nginx
+location /live/ {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 60s;
+    proxy_buffering off;
+}
+```
+
+If another reverse proxy runs in a container, route `/live/` to the app
+container's reachable address (for example `face-search:8765`) and preserve the
+path. Keep the stream listener private and preserve the app's existing
+authentication/access controls; do not expose port `8765` directly to the
+internet.
 
 The first start takes longer (building the image, installing dependencies
 and Chromium, possibly downloading model weights). Later starts are fast.

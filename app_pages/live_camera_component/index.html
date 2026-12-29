@@ -352,16 +352,18 @@
   function streamUrl() {
     if (!args.stream_port || !args.stream_token) return null;
     if (typeof WebSocket === "undefined") return null;
-    var scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+    var token = encodeURIComponent(String(args.stream_token));
+    if (window.location.protocol === "https:") {
+      return "wss://" + window.location.host + "/live/" + token;
+    }
     var host = window.location.hostname || "127.0.0.1";
     return (
-      scheme +
-      "//" +
+      "ws://" +
       host +
       ":" +
       String(args.stream_port) +
       "/live/" +
-      encodeURIComponent(String(args.stream_token))
+      token
     );
   }
 
