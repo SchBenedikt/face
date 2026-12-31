@@ -16,6 +16,8 @@ project overview is in [`README.md`](../README.md).
 ## Integrating and operating the service
 
 - [Service API](SERVICE.md) — Python library, HTTP endpoints and integrations.
+- [HTTP API v1](API.md) — versioned REST reference, ETag/conditional requests,
+  media sync and Nextcloud integration notes.
 - [Architecture](ARCHITECTURE.md) — runtime flow, data layout and pipeline
   versioning.
 - [Project structure](PROJECT-STRUCTURE.md) — repository layout and component

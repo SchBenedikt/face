@@ -128,6 +128,22 @@ class DetectedFaceStore:
                 "CREATE INDEX IF NOT EXISTS idx_detected_faces_image "
                 "ON detected_faces(image_path)"
             )
+            # Expression indexes turn the person and image-set lookups below
+            # into index lookups instead of reading every sidecar row. They are
+            # created idempotently on existing databases; no data is changed.
+            try:
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_detected_faces_person "
+                    "ON detected_faces(json_extract(metadata, '$.person_id'))"
+                )
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_detected_faces_image_person "
+                    "ON detected_faces(image_path, json_extract(metadata, '$.person_id'))"
+                )
+            except sqlite3.OperationalError:
+                # Very old SQLite builds without JSON1 keep working with the
+                # Python-side fallback in the read methods below.
+                pass
 
     def upsert_faces(self, image_path: str, faces: Iterable[Dict[str, Any]]) -> int:
         """Store unembedded faces for one image, preserving manual names."""
@@ -231,26 +247,127 @@ class DetectedFaceStore:
         return True
 
     def get_faces_by_person_id(self, person_id: str) -> List[Dict[str, Any]]:
-        matches = []
-        for row in self.get_all_faces_metadata():
-            metadata = row.get("metadata") or {}
-            if str(metadata.get("person_id") or "") == str(person_id):
-                matches.append(
-                    {
-                        "face_id": row["face_id"],
-                        "metadata": metadata,
-                        "embedding": None,
-                    }
-                )
-        return matches
+        """Return metadata-only faces of one person (indexed SQL lookup)."""
+        target = str(person_id or "")
+        try:
+            with self._lock, self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT face_id, metadata FROM detected_faces "
+                    "WHERE json_extract(metadata, '$.person_id') = ? "
+                    "ORDER BY face_id",
+                    (target,),
+                ).fetchall()
+            return [
+                {
+                    "face_id": row["face_id"],
+                    "metadata": json.loads(row["metadata"] or "{}"),
+                    "embedding": None,
+                }
+                for row in rows
+            ]
+        except sqlite3.OperationalError:
+            pass
+        return [
+            {
+                "face_id": row["face_id"],
+                "metadata": row["metadata"],
+                "embedding": None,
+            }
+            for row in self.get_all_faces_metadata()
+            if str((row.get("metadata") or {}).get("person_id") or "") == target
+        ]
+
+    def get_faces_for_images(self, image_paths: Iterable[str]) -> List[Dict[str, Any]]:
+        """Return metadata-only faces for a set of image paths."""
+        paths = sorted({str(path) for path in image_paths if path})
+        if not paths:
+            return []
+        matches: List[Dict[str, Any]] = []
+        try:
+            with self._lock, self._connect() as connection:
+                for start in range(0, len(paths), 200):
+                    chunk = paths[start:start + 200]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = connection.execute(
+                        "SELECT face_id, metadata FROM detected_faces "
+                        f"WHERE image_path IN ({placeholders}) ORDER BY face_id",
+                        chunk,
+                    ).fetchall()
+                    matches.extend(
+                        {
+                            "face_id": row["face_id"],
+                            "metadata": json.loads(row["metadata"] or "{}"),
+                            "embedding": None,
+                        }
+                        for row in rows
+                    )
+            return matches
+        except sqlite3.OperationalError:
+            pass
+        wanted = set(paths)
+        return [
+            {"face_id": row["face_id"], "metadata": row["metadata"], "embedding": None}
+            for row in self.get_all_faces_metadata()
+            if str((row.get("metadata") or {}).get("image_path") or "") in wanted
+        ]
 
     def search_faces_by_name(self, search_term: str) -> List[Dict[str, Any]]:
-        term = str(search_term or "").casefold()
+        """Return metadata-only faces whose person name contains the term."""
+        raw = str(search_term or "")
+        term = raw.casefold()
+        if term.isascii():
+            # SQLite's lower() folds ASCII reliably; non-ASCII terms use the
+            # Python casefold fallback below so umlauts and accents still match.
+            try:
+                with self._lock, self._connect() as connection:
+                    rows = connection.execute(
+                        "SELECT face_id, metadata FROM detected_faces "
+                        "WHERE instr(lower(json_extract(metadata, '$.full_name')), ?) > 0 "
+                        "ORDER BY face_id",
+                        (term,),
+                    ).fetchall()
+                return [
+                    {
+                        "face_id": row["face_id"],
+                        "metadata": json.loads(row["metadata"] or "{}"),
+                        "embedding": None,
+                    }
+                    for row in rows
+                ]
+            except sqlite3.OperationalError:
+                pass
         return [
-            row
+            {"face_id": row["face_id"], "metadata": row["metadata"], "embedding": None}
             for row in self.get_all_faces_metadata()
             if term in str((row.get("metadata") or {}).get("full_name") or "").casefold()
         ]
+
+    def get_faces_with_errors(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Return metadata-only detections that recorded processing errors."""
+        bounded = max(1, min(int(limit), 1000))
+        try:
+            with self._lock, self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT face_id, metadata FROM detected_faces "
+                    "WHERE COALESCE(json_extract(metadata, '$.processing_errors'), '') <> '' "
+                    "ORDER BY updated_at DESC, face_id LIMIT ?",
+                    (bounded,),
+                ).fetchall()
+            return [
+                {
+                    "face_id": row["face_id"],
+                    "metadata": json.loads(row["metadata"] or "{}"),
+                    "embedding": None,
+                }
+                for row in rows
+            ]
+        except sqlite3.OperationalError:
+            pass
+        return [
+            {"face_id": row["face_id"], "metadata": row["metadata"], "embedding": None}
+            for row in self.get_all_faces_metadata()
+            if str((row.get("metadata") or {}).get("processing_errors") or "")
+        ][:bounded]
 
     def count(self) -> int:
         with self._lock, self._connect() as connection:
@@ -268,6 +385,15 @@ class DetectedFaceStore:
         return int(row["total"] if row else 0)
 
     def get_person_ids(self) -> List[str]:
+        try:
+            with self._lock, self._connect() as connection:
+                rows = connection.execute(
+                    "SELECT DISTINCT json_extract(metadata, '$.person_id') AS pid "
+                    "FROM detected_faces WHERE pid IS NOT NULL AND pid <> '' ORDER BY pid"
+                ).fetchall()
+            return [str(row["pid"]).strip() for row in rows if str(row["pid"]).strip()]
+        except sqlite3.OperationalError:
+            pass
         person_ids = set()
         for row in self.get_all_faces_metadata():
             person_id = str((row.get("metadata") or {}).get("person_id") or "").strip()

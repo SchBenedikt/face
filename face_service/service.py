@@ -36,6 +36,7 @@ import math
 import os
 import threading
 from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -856,37 +857,198 @@ class FaceService:
         offset: int = 0,
         sort_by: str | None = None,
         descending: bool = False,
+        person_id: str | None = None,
+        image_path: str | None = None,
+        unnamed: bool | None = None,
+        include_hidden: bool = False,
     ) -> list[FaceRecord]:
         """List indexed faces (metadata only).
 
         ``sort_by`` is one of ``added_at``, ``image_path``, ``person_name``
         or ``face_id`` (``None`` preserves store order). Sorting happens
-        before offset/limit slicing, so paged clients get stable pages.
+        before offset/limit slicing, so paged clients get stable pages. The
+        optional filters narrow by person, media file or named/unnamed state.
         """
+        return list(
+            self.list_faces_page(
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                descending=descending,
+                person_id=person_id,
+                image_path=image_path,
+                unnamed=unnamed,
+                include_hidden=include_hidden,
+            )["faces"]
+        )
+
+    def list_faces_page(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        sort_by: str | None = None,
+        descending: bool = False,
+        person_id: str | None = None,
+        image_path: str | None = None,
+        unnamed: bool | None = None,
+        include_hidden: bool = False,
+    ) -> dict[str, Any]:
+        """One page of faces plus ``total`` and ``has_more`` pagination data."""
         if sort_by not in (None, "added_at", "image_path", "person_name", "face_id"):
             raise ValueError(f"unsupported sort_by: {sort_by!r}")
-        if int(limit) < 1 or int(offset) < 0:
+        limit = int(limit)
+        offset = int(offset)
+        if limit < 1 or offset < 0:
             raise ValueError("limit must be >= 1 and offset must be >= 0")
-        rows = self._ensure_store().get_all_faces_metadata() or []
+        store = self._ensure_store()
+        page_fn = getattr(store, "get_faces_sorted_page", None)
+        if callable(page_fn):
+            result = page_fn(
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                descending=bool(descending),
+                person_id=person_id,
+                image_path=image_path,
+                unnamed=unnamed,
+                include_hidden=bool(include_hidden),
+            ) or {}
+            records = [FaceRecord.from_store_row(row) for row in (result.get("faces") or [])]
+            return {
+                "faces": records,
+                "total": int(result.get("total") or len(records)),
+                "offset": offset,
+                "limit": limit,
+                "has_more": bool(result.get("has_more", False)),
+                "sort_by": sort_by,
+                "descending": bool(descending),
+            }
+        # Fallback for custom stores that only implement get_all_faces_metadata.
+        rows = store.get_all_faces_metadata() or []
         records = [FaceRecord.from_store_row(row) for row in rows]
+        if person_id is not None:
+            records = [r for r in records if r.person_id == str(person_id)]
+        if image_path is not None:
+            records = [r for r in records if r.image_path == str(image_path)]
+        if unnamed is True:
+            records = [r for r in records if not r.person_id]
+        elif unnamed is False:
+            records = [r for r in records if r.person_id]
         if sort_by is not None:
             records.sort(
-                key=lambda r: (getattr(r, sort_by) or ""),
+                key=lambda r: (getattr(r, sort_by) or "", r.face_id),
                 reverse=bool(descending),
             )
-        return records[int(offset): int(offset) + int(limit)]
+        total = len(records)
+        page = records[offset: offset + limit]
+        return {
+            "faces": page,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "sort_by": sort_by,
+            "descending": bool(descending),
+        }
 
     # -- persons ---------------------------------------------------------------
-    def list_persons(self) -> list[PersonRecord]:
-        """All named persons, sorted by display name (case-insensitive)."""
-        rows = self._ensure_store().get_all_persons() or []
+    def _person_rows(self, *, include_hidden: bool = False) -> list[dict[str, Any]]:
+        store = self._ensure_store()
+        directory_fn = getattr(store, "get_person_directory", None)
+        if callable(directory_fn):
+            try:
+                rows = directory_fn(include_hidden=include_hidden) or []
+            except TypeError:
+                rows = directory_fn() or []
+                if not include_hidden:
+                    rows = [row for row in rows if not row.get("hidden")]
+            return rows
+        rows = store.get_all_persons() or []
+        if include_hidden:
+            return rows
+        return [row for row in rows if not row.get("hidden")]
+
+    def list_persons_page(
+        self,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort: str = "name",
+        include_hidden: bool = False,
+    ) -> dict[str, Any]:
+        """One page of named people, optionally filtered by a name substring."""
+        if sort not in {"name", "face_count"}:
+            raise ValueError("sort must be 'name' or 'face_count'")
+        if limit is not None and int(limit) < 1:
+            raise ValueError("limit must be at least 1")
+        offset = int(offset)
+        if offset < 0:
+            raise ValueError("offset must be >= 0")
+        rows = self._person_rows(include_hidden=include_hidden)
+        if query is not None and str(query).strip():
+            term = str(query).strip().casefold()
+            rows = [
+                row for row in rows
+                if term in str(row.get("full_name") or "").casefold()
+                or term in str(row.get("first_name") or "").casefold()
+                or term in str(row.get("last_name") or "").casefold()
+            ]
         persons = [PersonRecord.from_store_row(row) for row in rows]
-        persons.sort(key=lambda p: p.full_name.casefold())
-        return persons
+        if sort == "face_count":
+            persons.sort(key=lambda p: (-p.face_count, p.full_name.casefold(), p.person_id))
+        else:
+            persons.sort(key=lambda p: (p.full_name.casefold(), p.person_id))
+        total = len(persons)
+        if limit is not None:
+            page = persons[offset: offset + int(limit)]
+        else:
+            page = persons[offset:]
+        return {
+            "persons": page,
+            "total": total,
+            "offset": offset,
+            "limit": int(limit) if limit is not None else None,
+            "has_more": offset + len(page) < total,
+        }
+
+    def list_persons(
+        self,
+        *,
+        query: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort: str = "name",
+        include_hidden: bool = False,
+    ) -> list[PersonRecord]:
+        """All named persons, sorted by display name (case-insensitive)."""
+        return list(
+            self.list_persons_page(
+                query=query,
+                limit=limit,
+                offset=offset,
+                sort=sort,
+                include_hidden=include_hidden,
+            )["persons"]
+        )
 
     def get_person(self, person_id: str) -> PersonRecord | None:
         """Return one person by id, or ``None`` if unknown."""
-        for person in self.list_persons():
+        store = self._ensure_store()
+        getter = getattr(store, "get_person_by_id", None)
+        if callable(getter):
+            try:
+                row = getter(str(person_id))
+            except Exception:  # noqa: BLE001 - fall back to the directory scan
+                row = None
+            if row is not None:
+                return PersonRecord.from_store_row(row)
+            # The built-in store answers targeted lookups completely; custom
+            # stores without a real index fall back to the list scan below.
+            if getattr(store, "collection", None) is not None:
+                return None
+        for person in self.list_persons(include_hidden=True):
             if person.person_id == str(person_id):
                 return person
         return None
@@ -897,12 +1059,22 @@ class FaceService:
         Raises:
             FaceNotFoundError: if the person id is unknown.
         """
-        if self.get_person(person_id) is None:
+        rows = self._ensure_store().get_faces_by_person_id(str(person_id)) or []
+        records = [FaceRecord.from_store_row(row) for row in rows]
+        if not records and self.get_person(person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        records.sort(key=lambda r: (r.image_path, r.added_at or ""))
+        return records
+
+    def person_with_faces(self, person_id: str) -> tuple[PersonRecord, list[FaceRecord]]:
+        """Return one person and their faces with a single faces lookup."""
+        person = self.get_person(person_id)
+        if person is None:
             raise FaceNotFoundError(f"unknown person_id: {person_id}")
         rows = self._ensure_store().get_faces_by_person_id(str(person_id)) or []
         records = [FaceRecord.from_store_row(row) for row in rows]
         records.sort(key=lambda r: (r.image_path, r.added_at or ""))
-        return records
+        return person, records
 
     def search_by_name(self, query: str) -> list[FaceRecord]:
         """Find faces whose assigned person name contains ``query``."""
@@ -923,13 +1095,25 @@ class FaceService:
     ) -> list[SearchHit]:
         """Unassigned faces that look like this person (review candidates).
 
-        Aggregates similarity to *each* face already assigned to the person
-        and keeps the best score per candidate face. Nothing is assigned —
-        the caller (or a human in the UI) decides. Sorted by score desc.
+        Uses the person's multi-prototype profile and the best score per
+        candidate face (sorted by score desc). Nothing is assigned — the
+        caller (or a human in the UI) decides.
         """
-        assigned = self.faces_of_person(person_id)  # raises if unknown
-        assigned_ids = {face.face_id for face in assigned}
+        if self.get_person(person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
         count = int(limit) if limit is not None else int(self.config.default_limit)
+        store = self._ensure_store()
+        candidate_fn = getattr(store, "candidate_hits_for_person", None)
+        if callable(candidate_fn):
+            rows = candidate_fn(
+                str(person_id), limit=count, min_similarity=min_similarity
+            ) or []
+            hits = [SearchHit.from_store_row(row) for row in rows]
+            hits.sort(key=lambda hit: hit.score, reverse=True)
+            return hits[:count]
+        # Backward-compatible per-face aggregation for custom stores.
+        assigned = self.faces_of_person(person_id)
+        assigned_ids = {face.face_id for face in assigned}
         best: dict[str, SearchHit] = {}
         for face in assigned:
             for hit in self.similar_to_face(
@@ -937,13 +1121,623 @@ class FaceService:
                 limit=max(count * 3, count),
                 min_similarity=min_similarity,
             ):
-                if hit.face_id in assigned_ids:
+                if hit.face_id in assigned_ids or hit.person_id:
                     continue
                 current = best.get(hit.face_id)
                 if current is None or hit.score > current.score:
                     best[hit.face_id] = hit
         ranked = sorted(best.values(), key=lambda h: h.score, reverse=True)
         return ranked[:count]
+
+    # -- person management: rename, merge, split, hide, stats, media ----------
+    def update_person(
+        self,
+        person_id: str,
+        updates: dict[str, Any] | None = None,
+        *,
+        actor: str = "local-user",
+        **fields: Any,
+    ) -> PersonRecord:
+        """Rename a person or update profile fields (birth date, notes, ...)."""
+        if self.get_person(person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        payload = dict(updates or {})
+        payload.update({key: value for key, value in fields.items() if value is not None})
+        allowed_fields = (
+            "full_name", "first_name", "middle_names", "last_name",
+            "birth_date", "birth_place", "notes",
+        )
+        for key, value in payload.items():
+            if key in allowed_fields and value is not None and not isinstance(value, (str, int, float)):
+                raise ValueError(f"{key} must be a string")
+        if not any(
+            key in payload and payload[key] is not None
+            and str(payload[key]).strip() for key in allowed_fields
+        ):
+            raise ValueError("No supported metadata fields supplied.")
+        parts_supplied = any(
+            str(payload.get(key) or "").strip()
+            for key in ("first_name", "middle_names", "last_name")
+        )
+        if (
+            "full_name" in payload
+            and payload["full_name"] is not None
+            and not str(payload["full_name"]).strip()
+            and not parts_supplied
+        ):
+            raise ValueError("full_name must not be empty")
+        store = self._ensure_store()
+        updater = getattr(store, "update_person_metadata", None)
+        if callable(updater):
+            result = updater(str(person_id), payload, actor=actor) or {}
+            if not result.get("success"):
+                raise FaceServiceError(str(result.get("error") or "person update failed"))
+        else:
+            allowed = {
+                "first_name", "middle_names", "last_name", "full_name",
+                "birth_date", "birth_place", "notes",
+            }
+            clean = {
+                key: str(value).strip()
+                for key, value in payload.items()
+                if key in allowed and value is not None
+            }
+            if not clean:
+                raise ValueError("No supported metadata fields supplied.")
+            parts_supplied = any(
+                key in clean for key in ("first_name", "middle_names", "last_name")
+            )
+            if "full_name" in clean and not parts_supplied:
+                parts = clean["full_name"].split()
+                if not parts:
+                    raise ValueError("full_name must not be empty")
+                clean.update({
+                    "first_name": parts[0],
+                    "middle_names": " ".join(parts[1:-1]) if len(parts) > 2 else "",
+                    "last_name": parts[-1] if len(parts) > 1 else "",
+                })
+            updated = 0
+            for face in self.faces_of_person(person_id):
+                if store.update_face_metadata(face.face_id, clean):
+                    updated += 1
+            if not updated:
+                raise FaceServiceError("person update failed")
+        person = self.get_person(person_id)
+        if person is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        return person
+
+    def merge_persons(
+        self,
+        source_person_id: str,
+        target_person_id: str,
+        *,
+        actor: str = "local-user",
+    ) -> dict[str, Any]:
+        """Merge one named person into another (every face takes the target)."""
+        if str(source_person_id).strip() == str(target_person_id).strip():
+            raise ValueError("source_person_id and target_person_id must be different")
+        if self.get_person(source_person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {source_person_id}")
+        if self.get_person(target_person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {target_person_id}")
+        merger = getattr(self._ensure_store(), "merge_persons", None)
+        if not callable(merger):
+            raise FaceServiceError("person merge is not supported by this store")
+        result = merger(str(source_person_id), str(target_person_id), actor=actor) or {}
+        if not result.get("success"):
+            raise FaceServiceError(str(result.get("error") or "person merge failed"))
+        return result
+
+    def undo_person_merge(
+        self,
+        source_person_id: str,
+        target_person_id: str,
+        merged_at: str,
+        *,
+        actor: str = "local-user",
+    ) -> dict[str, Any]:
+        """Undo a merge when it is still the latest edit on its faces."""
+        undo = getattr(self._ensure_store(), "undo_person_merge", None)
+        if not callable(undo):
+            raise FaceServiceError("person merge undo is not supported by this store")
+        result = undo(
+            str(source_person_id), str(target_person_id), str(merged_at), actor=actor
+        ) or {}
+        if not result.get("success"):
+            raise FaceServiceError(str(result.get("error") or "undo merge failed"))
+        return result
+
+    def split_person_faces(
+        self,
+        person_id: str,
+        face_ids: Sequence[str],
+        *,
+        actor: str = "local-user",
+    ) -> dict[str, Any]:
+        """Separate incorrectly assigned faces from a person (unassign them)."""
+        if self.get_person(person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        cleaned = [str(face_id).strip() for face_id in face_ids if str(face_id).strip()]
+        if not cleaned:
+            raise ValueError("face_ids must contain at least one face id")
+        assigned_ids = {face.face_id for face in self.faces_of_person(person_id)}
+        store = self._ensure_store()
+        removed: list[str] = []
+        skipped: list[str] = []
+        for face_id in cleaned:
+            if face_id not in assigned_ids:
+                skipped.append(face_id)
+                continue
+            if store.remove_person_name(face_id, actor=actor):
+                removed.append(face_id)
+            else:
+                skipped.append(face_id)
+        return {
+            "success": bool(removed),
+            "person_id": str(person_id),
+            "removed_face_ids": removed,
+            "skipped_face_ids": skipped,
+        }
+
+    def _set_person_hidden(self, person_id: str, hidden: bool, actor: str) -> PersonRecord:
+        if self.get_person(person_id) is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        setter = getattr(self._ensure_store(), "set_person_hidden", None)
+        if not callable(setter):
+            raise FaceServiceError("hiding people is not supported by this store")
+        result = setter(str(person_id), bool(hidden), actor=actor) or {}
+        if not result.get("success"):
+            raise FaceServiceError(
+                str(result.get("error") or "could not update person visibility")
+            )
+        person = self.get_person(person_id)
+        if person is None:
+            raise FaceNotFoundError(f"unknown person_id: {person_id}")
+        return person
+
+    def hide_person(self, person_id: str, *, actor: str = "local-user") -> PersonRecord:
+        """Hide a person in default listings; nothing is deleted."""
+        return self._set_person_hidden(person_id, True, actor)
+
+    def restore_person(self, person_id: str, *, actor: str = "local-user") -> PersonRecord:
+        """Undo :meth:`hide_person`."""
+        return self._set_person_hidden(person_id, False, actor)
+
+    def person_stats(self, person_id: str) -> dict[str, Any]:
+        """Counters and dates for one person (no embeddings or pixels)."""
+        person, faces = self.person_with_faces(person_id)
+        images = {face.image_path for face in faces if face.image_path}
+        added = sorted(face.added_at for face in faces if face.added_at)
+        qualities = [
+            float(face.quality_score) for face in faces if face.quality_score is not None
+        ]
+        states: dict[str, int] = {}
+        for face in faces:
+            state = face.recognition_state or "unknown"
+            states[state] = states.get(state, 0) + 1
+        return {
+            "person_id": person.person_id,
+            "full_name": person.full_name,
+            "hidden": person.hidden,
+            "face_count": len(faces),
+            "image_count": len(images),
+            "first_seen": added[0] if added else None,
+            "last_seen": added[-1] if added else None,
+            "average_quality": round(sum(qualities) / len(qualities), 4) if qualities else None,
+            "recognition_states": states,
+        }
+
+    @staticmethod
+    def _people_summary(faces: list[FaceRecord]) -> list[dict[str, Any]]:
+        people: dict[str, dict[str, Any]] = {}
+        for face in faces:
+            if not face.person_id:
+                continue
+            entry = people.setdefault(
+                face.person_id,
+                {
+                    "person_id": face.person_id,
+                    "full_name": face.person_name or "Unknown person",
+                    "face_count": 0,
+                },
+            )
+            entry["face_count"] += 1
+        return sorted(
+            people.values(), key=lambda item: (item["full_name"].casefold(), item["person_id"])
+        )
+
+    def face_thumbnail(self, face_id: str, *, size: int = 160) -> bytes | None:
+        """JPEG thumbnail of one indexed face crop (``None`` if unavailable)."""
+        size = int(size)
+        if not 16 <= size <= 1024:
+            raise ValueError("size must be between 16 and 1024")
+        face = self.get_face(face_id)
+        if face is None:
+            raise FaceNotFoundError(f"unknown face_id: {face_id}")
+        if not face.image_path:
+            return None
+        from face_core.utils import encode_face_thumbnail
+
+        box = face.box.to_tuple() if face.box else None
+        return encode_face_thumbnail(face.image_path, box, size=(size, size))
+
+    def person_thumbnail(self, person_id: str, *, size: int = 160) -> bytes | None:
+        """JPEG thumbnail of the person's best reference face."""
+        size = int(size)
+        if not 16 <= size <= 1024:
+            raise ValueError("size must be between 16 and 1024")
+        person, faces = self.person_with_faces(person_id)
+        ordered: list[FaceRecord] = []
+        profile_fn = getattr(self._ensure_store(), "get_person_profile", None)
+        by_id = {face.face_id: face for face in faces}
+        if callable(profile_fn):
+            try:
+                profile = profile_fn(str(person_id)) or {}
+            except Exception:  # noqa: BLE001 - thumbnails must stay optional
+                profile = {}
+            for face_id in profile.get("prototype_face_ids") or []:
+                face = by_id.get(str(face_id))
+                if face is not None and face not in ordered:
+                    ordered.append(face)
+        for face in sorted(faces, key=lambda f: (-(f.quality_score or 0.0), f.face_id)):
+            if face not in ordered:
+                ordered.append(face)
+        from face_core.utils import encode_face_thumbnail
+
+        for face in ordered:
+            if not face.image_path:
+                continue
+            box = face.box.to_tuple() if face.box else None
+            try:
+                data = encode_face_thumbnail(face.image_path, box, size=(size, size))
+            except Exception:  # noqa: BLE001 - an unreadable image must not fail the request
+                data = None
+            if data:
+                return data
+        return None
+
+    def media_faces(self, image_path: str) -> dict[str, Any]:
+        """Return all detected faces and people of one media file."""
+        path = str(image_path or "").strip()
+        if not path:
+            raise ValueError("image_path must not be empty")
+        store = self._ensure_store()
+        getter = getattr(store, "get_faces_for_image", None)
+        if callable(getter):
+            rows = getter(path) or []
+        else:
+            rows = [
+                row for row in (store.get_all_faces_metadata() or [])
+                if str((row.get("metadata") or {}).get("image_path") or "") == path
+            ]
+        faces = [FaceRecord.from_store_row(row) for row in rows]
+        faces.sort(
+            key=lambda r: (
+                r.box.top if r.box else 0,
+                r.box.left if r.box else 0,
+                r.face_id,
+            )
+        )
+        return {
+            "image_path": path,
+            "indexed": bool(faces),
+            "face_count": len(faces),
+            "embedded_faces": sum(
+                1 for face in faces if (face.embedding_status or "") != "unavailable"
+            ),
+            "unembedded_faces": sum(
+                1 for face in faces if (face.embedding_status or "") == "unavailable"
+            ),
+            "status": "indexed" if faces else "not_indexed",
+            "people": self._people_summary(faces),
+            "faces": [face.to_dict() for face in faces],
+        }
+
+    def media_batch(
+        self,
+        paths: Sequence[str],
+        *,
+        include_faces: bool = False,
+    ) -> dict[str, Any]:
+        """Recognition status and people for many media files in one request."""
+        cleaned = [str(path).strip() for path in paths if str(path).strip()]
+        if not cleaned:
+            raise ValueError("paths must contain at least one path")
+        if len(cleaned) > 500:
+            raise ValueError("at most 500 paths per batch request")
+        store = self._ensure_store()
+        grouped_getter = getattr(store, "get_faces_for_images", None)
+        if callable(grouped_getter):
+            grouped = grouped_getter(cleaned) or {}
+        else:
+            grouped = {path: [] for path in cleaned}
+            for row in store.get_all_faces_metadata() or []:
+                metadata = row.get("metadata") or {}
+                path = str(metadata.get("image_path") or "")
+                if path in grouped:
+                    grouped[path].append(row)
+        results: list[dict[str, Any]] = []
+        for path in cleaned:
+            faces = [FaceRecord.from_store_row(row) for row in (grouped.get(path) or [])]
+            faces.sort(
+                key=lambda r: (
+                    r.box.top if r.box else 0,
+                    r.box.left if r.box else 0,
+                    r.face_id,
+                )
+            )
+            unembedded = sum(
+                1 for face in faces if (face.embedding_status or "") == "unavailable"
+            )
+            status = (
+                "not_indexed"
+                if not faces
+                else ("unembedded_only" if unembedded == len(faces) else "indexed")
+            )
+            item: dict[str, Any] = {
+                "image_path": path,
+                "indexed": bool(faces),
+                "status": status,
+                "face_count": len(faces),
+                "embedded_faces": len(faces) - unembedded,
+                "unembedded_faces": unembedded,
+                "people": self._people_summary(faces),
+            }
+            if include_faces:
+                item["faces"] = [face.to_dict() for face in faces]
+            results.append(item)
+        return {"results": results, "count": len(results)}
+
+    def media_for_persons(
+        self,
+        person_ids: Sequence[str],
+        *,
+        match: str = "any",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Media files showing one or more people (``match`` any/all)."""
+        cleaned = [str(pid).strip() for pid in person_ids if str(pid).strip()]
+        if not cleaned:
+            raise ValueError("person_ids must contain at least one person id")
+        if match not in {"any", "all"}:
+            raise ValueError("match must be 'any' or 'all'")
+        limit = int(limit)
+        offset = int(offset)
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        store = self._ensure_store()
+        getter = getattr(store, "get_media_for_persons", None)
+        if callable(getter):
+            return getter(cleaned, limit=limit, offset=offset, match=match) or {
+                "media": [], "total": 0, "offset": offset, "limit": limit,
+                "has_more": False, "match": match, "person_ids": cleaned,
+            }
+        # Fallback for custom stores: group all face metadata in memory.
+        wanted = set(cleaned)
+        groups: dict[str, dict[str, Any]] = {}
+        for row in store.get_all_faces_metadata() or []:
+            metadata = row.get("metadata") or {}
+            person_id = str(metadata.get("person_id") or "").strip()
+            if person_id not in wanted or metadata.get("hidden"):
+                continue
+            path = str(metadata.get("image_path") or "")
+            if not path:
+                continue
+            group = groups.setdefault(
+                path,
+                {"image_path": path, "face_count": 0, "person_ids": [],
+                 "person_names": [], "added_at": None},
+            )
+            group["face_count"] += 1
+            if person_id not in group["person_ids"]:
+                group["person_ids"].append(person_id)
+            name = str(metadata.get("full_name") or "").strip()
+            if name and name not in group["person_names"]:
+                group["person_names"].append(name)
+        if match == "all":
+            groups = {p: g for p, g in groups.items() if wanted.issubset(set(g["person_ids"]))}
+        ordered = sorted(groups.values(), key=lambda g: g["image_path"])
+        total = len(ordered)
+        page = ordered[offset: offset + limit]
+        for group in page:
+            group["person_ids"].sort()
+            group["person_names"].sort()
+        return {
+            "media": page,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "match": match,
+            "person_ids": sorted(wanted),
+        }
+
+    def faces_changed_since(
+        self, since: str, *, limit: int = 500, after: str | None = None
+    ) -> dict[str, Any]:
+        """Faces added or updated after an ISO timestamp (incremental sync).
+
+        Pages use the opaque ``cursor`` value from the previous response as
+        ``after`` so batch-updated faces with the same timestamp are not lost
+        between pages.
+        """
+        since_text = str(since or "").strip()
+        if not since_text:
+            raise ValueError("since must be an ISO timestamp")
+        try:
+            datetime.fromisoformat(since_text.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("since must be an ISO 8601 timestamp") from exc
+        limit = int(limit)
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        after_text = str(after or "").strip()
+        if after_text:
+            token_ts = after_text.split("|", 1)[0]
+            if "|" not in after_text:
+                raise ValueError("after must be a cursor returned by this endpoint")
+            try:
+                datetime.fromisoformat(token_ts.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("after must be a cursor returned by this endpoint") from exc
+        store = self._ensure_store()
+        getter = getattr(store, "get_faces_changed_since", None)
+        if callable(getter):
+            result = getter(
+                since_text, limit=limit, after=after_text or None
+            ) or {}
+            rows = result.get("faces") or []
+            records: list[dict[str, Any]] = []
+            for row in rows:
+                record = FaceRecord.from_store_row(row).to_dict()
+                record["changed_at"] = row.get("changed_at")
+                records.append(record)
+            return {
+                "faces": records,
+                "total": int(result.get("total") or len(records)),
+                "limit": limit,
+                "has_more": bool(result.get("has_more", False)),
+                "since": since_text,
+                "after": after_text or None,
+                "cursor": result.get("cursor") or (after_text or since_text),
+            }
+        # Fallback for custom stores: filter and sort in memory.
+        matched: list[tuple[str, str, FaceRecord]] = []
+        for row in store.get_all_faces_metadata() or []:
+            metadata = row.get("metadata") or {}
+            record = FaceRecord.from_store_row(row)
+            changed_at = str(metadata.get("updated_at") or metadata.get("added_at") or "")
+            if after_text:
+                after_ts, after_id = after_text.split("|", 1)
+                if (changed_at, record.face_id) <= (after_ts, after_id):
+                    continue
+            elif changed_at <= since_text:
+                continue
+            matched.append((changed_at, record.face_id, record))
+        matched.sort(key=lambda item: (item[0], item[1]))
+        total = len(matched)
+        page = matched[:limit]
+        records = []
+        for changed_at, _face_id, record in page:
+            payload = record.to_dict()
+            payload["changed_at"] = changed_at
+            records.append(payload)
+        cursor = (
+            f"{page[-1][0]}|{page[-1][1]}"
+            if page
+            else (after_text or since_text)
+        )
+        return {
+            "faces": records,
+            "total": total,
+            "limit": limit,
+            "has_more": total > len(records),
+            "since": since_text,
+            "after": after_text or None,
+            "cursor": cursor,
+        }
+
+    def reprocess_face(self, face_id: str, *, apply: bool = True) -> dict[str, Any]:
+        """Request recognition/reprocessing of the media file behind a face."""
+        face = self.get_face(face_id)
+        if face is None:
+            raise FaceNotFoundError(f"unknown face_id: {face_id}")
+        if not face.image_path:
+            raise FaceServiceError("face has no source image path")
+        return self.start_detection_rescan(
+            paths=[face.image_path], preview=not bool(apply), apply=bool(apply)
+        )
+
+    # -- processing status / errors / capabilities -----------------------------
+    def processing_status(self) -> dict[str, Any]:
+        """Readiness plus background job progress for administration tools."""
+        health = self.health().to_dict()
+        rescan = self.detection_rescan_status()
+        pipeline: dict[str, Any] = {}
+        try:
+            status_fn = getattr(self._ensure_store(), "get_embedding_pipeline_status", None)
+            if callable(status_fn):
+                pipeline = status_fn() or {}
+        except Exception:  # noqa: BLE001 - diagnostics must not raise
+            pipeline = {}
+        stats = self.stats()
+        return {
+            "health": health,
+            "pipeline": {
+                "stored_version": pipeline.get("stored_version") or pipeline.get("version"),
+                "current_version": pipeline.get("current_version"),
+                "compatible": bool(pipeline.get("compatible", True)),
+                "complete": bool(pipeline.get("complete", True)),
+                "reindex_required": bool(pipeline.get("reindex_required", False)),
+            },
+            "counts": {
+                "total_faces": int(stats.get("total_faces", 0) or 0),
+                "embedded_faces": int(stats.get("embedded_faces", 0) or 0),
+                "unembedded_faces": int(stats.get("unembedded_faces", 0) or 0),
+                "unique_images": int(stats.get("unique_images", 0) or 0),
+            },
+            "detection_rescan": rescan,
+        }
+
+    def processing_errors(self, *, limit: int = 50) -> dict[str, Any]:
+        """List recorded per-face processing errors (no embeddings or pixels)."""
+        bounded = max(1, min(int(limit), 1000))
+        store = self._ensure_store()
+        errors: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        sidecar = getattr(store, "detected_face_store", None)
+        if sidecar is not None and hasattr(sidecar, "get_faces_with_errors"):
+            for row in sidecar.get_faces_with_errors(bounded):
+                metadata = row.get("metadata") or {}
+                face_id = str(row.get("face_id") or "")
+                seen.add(face_id)
+                errors.append({
+                    "face_id": face_id,
+                    "image_path": metadata.get("image_path"),
+                    "processing_errors": metadata.get("processing_errors"),
+                    "detection_state": metadata.get("detection_state"),
+                    "embedding_status": metadata.get("embedding_status"),
+                })
+        iterator = getattr(store, "_iter_metadata_chunks", None)
+        if callable(iterator) and len(errors) < bounded:
+            for face_id, metadata in iterator():
+                if len(errors) >= bounded:
+                    break
+                if face_id in seen:
+                    continue
+                raw = metadata.get("processing_errors")
+                if raw:
+                    errors.append({
+                        "face_id": face_id,
+                        "image_path": metadata.get("image_path"),
+                        "processing_errors": raw,
+                        "detection_state": metadata.get("detection_state"),
+                        "embedding_status": metadata.get("embedding_status"),
+                    })
+        return {"errors": errors[:bounded], "count": len(errors[:bounded])}
+
+    def capabilities(self) -> dict[str, Any]:
+        """Detection/recognition capabilities plus service feature flags."""
+        payload = self.detection_capabilities()
+        try:
+            from . import __version__ as service_version
+        except Exception:  # noqa: BLE001 - version is informational only
+            service_version = None
+        payload["service"] = {
+            "version": service_version,
+            "api_versions": ["v1"],
+            "features": [
+                "person_management",
+                "face_management",
+                "media_integration",
+                "incremental_sync",
+                "thumbnails",
+                "conditional_requests",
+            ],
+        }
+        return payload
 
     # -- grouping / clustering ---------------------------------------------------
     def suggest_face_groups(

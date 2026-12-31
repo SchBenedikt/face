@@ -258,6 +258,17 @@ def _stable_cluster_id(parts: list[str]) -> str:
     return f"cluster_{digest}"
 
 
+PERSON_METADATA_FIELDS = (
+    "full_name",
+    "first_name",
+    "middle_names",
+    "last_name",
+    "birth_date",
+    "birth_place",
+    "notes",
+)
+
+
 @dataclass(frozen=True)
 class PersonRecord:
     """A named person known to the index (from ``get_all_persons``)."""
@@ -265,12 +276,26 @@ class PersonRecord:
     person_id: str
     full_name: str
     face_count: int = 0
+    hidden: bool = False
+    first_name: str = ""
+    middle_names: str = ""
+    last_name: str = ""
+    birth_date: str = ""
+    birth_place: str = ""
+    notes: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "person_id": self.person_id,
             "full_name": self.full_name,
+            "first_name": self.first_name,
+            "middle_names": self.middle_names,
+            "last_name": self.last_name,
+            "birth_date": self.birth_date,
+            "birth_place": self.birth_place,
+            "notes": self.notes,
             "face_count": self.face_count,
+            "hidden": self.hidden,
         }
 
     @classmethod
@@ -286,6 +311,13 @@ class PersonRecord:
             person_id=str(row.get("person_id", "")),
             full_name=name or "Unknown person",
             face_count=int(row.get("face_count") or len(row.get("face_ids") or []) or 0),
+            hidden=bool(row.get("hidden", False)),
+            first_name=str(row.get("first_name") or ""),
+            middle_names=str(row.get("middle_names") or ""),
+            last_name=str(row.get("last_name") or ""),
+            birth_date=str(row.get("birth_date") or ""),
+            birth_place=str(row.get("birth_place") or ""),
+            notes=str(row.get("notes") or ""),
         )
 
 

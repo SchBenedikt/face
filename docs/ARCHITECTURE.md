@@ -73,6 +73,16 @@ local ChromaDB collection and indexed image paths.
   - Multi-prototype person suggestions and quality-aware prototypes.
   - Learned feedback applied to grouping and person suggestions.
   - Merge/split review proposals computed from near-threshold groups.
+  - Scalable data access: targeted Chroma `where` lookups for a person or
+    media file instead of full metadata scans, chunked metadata streaming for
+    persons and name search, a cached person directory (face IDs excluded,
+    invalidated on every metadata write), bounded top-K heap sorting for face
+    pages (direct Chroma offset paging when unfiltered and unsorted), and
+    prototype-based candidate search (at most five vector queries per person).
+  - `face_core/detected_faces.py` keeps metadata-only detections in SQLite
+    and creates idempotent JSON expression indexes (`idx_detected_faces_person`,
+    `idx_detected_faces_image_person`) on open, so person and file lookups use
+    SQL instead of Python scans on existing databases without a data migration.
 - **`face_core/image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
 - **`scripts/fast_process.py`** – batch processing as a command-line tool.
@@ -84,9 +94,13 @@ local ChromaDB collection and indexed image paths.
 - **`face_service/`** – embeddable library + optional HTTP service for other
   applications: `FaceService` (`service.py`) wraps engine + store behind
   stable DTOs (`models.py`, without embeddings), `http_api.py` offers the
-  same operations via REST (FastAPI extra `service`), `immich_api.py` adds the
-  Immich-compatible `/predict` and `/ping` endpoints, `__main__.py` starts
-  the service. Details: [SERVICE.md](SERVICE.md).
+  same operations via REST (FastAPI extra `service`) under the canonical
+  `/v1` prefix and the legacy root paths, with OpenAPI tags, weak ETag
+  conditional requests for `GET` JSON responses, person/face management,
+  media batch lookup, incremental sync and administration endpoints;
+  `immich_api.py` adds the Immich-compatible `/predict` and `/ping`
+  endpoints, `__main__.py` starts the service. Details:
+  [SERVICE.md](SERVICE.md) and [API.md](API.md).
 
 ## Models and search
 

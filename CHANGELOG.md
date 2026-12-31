@@ -25,8 +25,68 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stored index needs a pipeline update. Includes matching/stream tests and
   user documentation; a physical browser camera was not tested in CI.
 
+- **Versioned HTTP API v1 and person/face/media management:** all REST
+  endpoints are served under `/v1` (legacy root paths stay as aliases from
+  the same router; `GET /health` reports `api_version`, OpenAPI version
+  `1.3.0`). New endpoints: `GET /persons` with search, sort and pagination
+  (`q`, `limit`, `offset`, `sort`, `include_hidden`), `PATCH /persons/{id}`
+  for rename/profile fields with assignment history, `GET /persons/{id}/stats`,
+  `/media`, `/thumbnail`, `POST /persons/{id}/split`, `/hide`, `/restore`,
+  `POST /persons/merge`, `POST /persons/merge/undo`; `GET /faces` filters
+  (`person_id`, `image_path`, `unnamed`, `include_hidden`) and page metadata,
+  `GET /faces/{id}/thumbnail`, `DELETE /faces/{id}/name`,
+  `POST /faces/{id}/reprocess`, `GET /faces/changes` incremental sync;
+  `GET /media/faces`, `POST /media/batch` (up to 500 paths with per-file
+  status/people/optional faces), `GET /media?person_ids=&match=any|all`;
+  `GET /capabilities`, `GET /processing/status`, `GET /processing/errors`.
+  Successful JSON `GET` responses send a weak `ETag` and answer
+  `If-None-Match` with `304 Not Modified`. OpenAPI tags and descriptions
+  document the groups; response examples and integration notes are in
+  [docs/API.md](docs/API.md). The same operations are available on
+  `FaceService` (`list_persons_page`, `update_person`, `merge_persons`,
+  `undo_person_merge`, `split_person_faces`, `hide_person`, `restore_person`,
+  `person_stats`, `person_with_faces`, `face_thumbnail`,
+  `person_thumbnail`, `media_faces`, `media_batch`, `media_for_persons`,
+  `faces_changed_since`, `reprocess_face`, `processing_status`,
+  `processing_errors`, `capabilities`).
+- **Scalable store and service queries with measured before/after results:**
+  targeted Chroma `where` lookups for person and media queries, chunked
+  metadata scans, cached person directory with write invalidation, bounded
+  top-K heap for sorted/paged face listings, prototype-based candidate search
+  (at most five vector queries per person), `$in` batch media lookup and
+  idempotent SQLite JSON expression indexes in the `detected_faces.db`
+  sidecar. On the reproducible synthetic benchmark
+  (`scripts/benchmark_service_scaling.py`: 10,000 faces, 2,500 images,
+  200 people, 3,000 sidecar rows; median of 3 repeats, local CPU host) median
+  latency changed as follows: `list_faces(limit=50)` 829.54 -> 11.01 ms
+  (75x, peak traced memory 43.12 -> 0.23 MiB), `get_person` 2,622.18 ->
+  7.64 ms (343x), `faces_of_person` 8,143.09 -> 7.61 ms (1,070x),
+  `list_persons` 1,280.09 -> 3.16 ms (405x), `candidates_for_person`
+  5,818.21 -> 256.38 ms (22.7x, approximate prototype ranking),
+  `GET /persons/{id}` 1,076.84 -> 10.86 ms (99x), `GET /persons/{id}/faces`
+  2,858.00 -> 16.79 ms (170x), `GET /persons` 1,248.28 -> 8.97 ms (139x),
+  `GET /faces?limit=50` 874.16 -> 18.75 ms (47x), sidecar person lookup
+  12.07 -> 0.25 ms (48x). Sorted face pages (803.40 -> 734.21 ms) and
+  name search (1,159.68 -> 818.01 ms) still scan metadata in bounded chunks
+  and remain linear in collection size. One rerun under heavy host load was
+  slower and is kept in the benchmark artifact. Results and limits:
+  [docs/PERFORMANCE.md](docs/PERFORMANCE.md),
+  [docs/benchmarks/service_scaling.json](docs/benchmarks/service_scaling.json).
+- **No data migration required:** sidecar indexes use
+  `CREATE INDEX IF NOT EXISTS` with a fallback when JSON1 is unavailable;
+  ChromaDB schema, pipeline versions, face IDs, names and manual corrections
+  are unchanged. Hidden people use a `hidden` face metadata flag. See
+  [docs/MIGRATION.md](docs/MIGRATION.md).
+
 ### Changed
 
+- **Scalable data access paths in the store and service:** person faces,
+  media lookups, person listings and face pages no longer load every face
+  row when a targeted lookup or chunked page is possible. The cached person
+  directory is invalidated by face metadata, batch metadata and person
+  updates. Hidden people are left out of default person, face and media
+  listings (`include_hidden=true` includes them); `get_all_persons()` keeps
+  its `face_ids` shape for app pages.
 - **Review groups lists only real groups:** the page now counts and shows
   only collections of two or more faces as groups, with a separate **Single
   faces** section for faces without a match. Single faces use **Assign
@@ -35,6 +95,31 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Incremental sync drops faces at page boundaries:** `GET /faces/changes`
+  now uses a keyset cursor over `(changed_at, face_id)` and the opaque
+  `cursor` is passed back as `after`; batch updates or person renames that
+  stamp many faces with one timestamp no longer skip the rest of a tie group
+  when `limit` splits it. Invalid `since` or `after` values return 422, and
+  the store keeps only the page-sized smallest rows in a heap while streaming
+  metadata in chunks. Existing `total`/`has_more` fields stay; `offset` is
+  replaced by `after` (unreleased endpoint).
+- **`GET /faces?descending=true` without `sort_by` was ignored:** the direct
+  Chroma fast path now only runs for ascending pages, so descending pages use
+  the streaming heap and return the reverse order consistently.
+- **`candidates_for_person` returned faces assigned to other people:**
+  prototype candidate hits now skip faces with any assigned `person_id` or
+  `hidden` flag, so only unassigned visible faces are suggested.
+- **Legacy list-string `person_id` rows were invisible to targeted lookups:**
+  rows like `person_id="['person-x']"` appeared in the person directory but
+  `get_person_by_id`/`get_faces_by_person_id` and `GET /persons/{id}` returned
+  404/empty because Chroma's exact `where` filter cannot match them. Both
+  lookups now fall back to a chunked normalized scan when the person exists
+  in the directory.
+- **Person profile fields could not be read back:** `PersonRecord` and its
+  JSON now include `first_name`, `middle_names`, `last_name`, `birth_date`,
+  `birth_place` and `notes`, so `PATCH /persons/{id}` changes are returned by
+  `GET /persons/{id}` and `GET /persons`. The cached person directory is
+  guarded by a lock so a concurrent write cannot leave stale data cached.
 - **Live camera no longer stays on “Connecting live recognition”:** a stuck
   WebSocket handshake now times out and reconnects. Docker now binds the live
   stream to its dedicated port and publishes it on host loopback, and the
@@ -62,6 +147,21 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each embedding pipeline version separately and never compares vectors from
   different versions. Rows without a stored pipeline version still report the
   reindex error instead of claiming every face is assigned.
+
+### Tests
+
+- Add `tests/test_store_scaling.py` (real temporary ChromaDB store and SQLite
+  sidecar: sorted face pages against a full sort, filters, direct paging,
+  descending order, person directory cache invalidation, hide/restore, media
+  grouping, keyset sync with tied timestamps, legacy list-string person ids,
+  sidecar SQL lookups and indexes, prototype candidates) and
+  `tests/test_service_api_v1.py` (real store via HTTP TestClient: `/v1` and
+  legacy parity, ETag/304, person update/read-back, merge/undo/split,
+  hide/restore, face filters, unassign, keyset change feed, candidates, media
+  batch/file/person queries, thumbnails, capabilities, processing status and
+  errors, reprocess hook, bearer guard). `tests/test_openapi_contract.py` now
+  checks the API version `1.3.0`, the new routes and `/v1` aliases for every
+  REST route. Full suite: 451 tests passed.
 
 ## [1.9.2] – 2026-12-24
 

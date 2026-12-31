@@ -139,7 +139,7 @@ partially covered, and which remain open.
 | 7.12 | P2 automatic batch-size tuning | Open | Not implemented. |
 | 7.13 | P2 avoid repeated decoding/embedding | Partial | Quality backfill avoids re-embedding and rescan reuses existing rows; repeated decode caching is not systematic. |
 | 7.14 | P2 interruptible/resumable background jobs | Implemented | Refinement, optimizer and detection rescan jobs support progress, cancellation and persisted resume/checkpoints; tests cover key paths. |
-| 7.15 | P2 performance regression tests in CI | Partial | Reproducible benchmark scripts exist; no CI timing thresholds. |
+| 7.15 | P2 performance regression tests in CI | Partial | Reproducible benchmark scripts exist, including `scripts/benchmark_service_scaling.py` (10,000 faces / 2,500 images / 3,000 sidecar rows, service + HTTP latency and peak memory); no CI timing thresholds. |
 
 ## 8. Database and index integrity
 
@@ -161,8 +161,8 @@ partially covered, and which remain open.
 
 | # | Item | Status | Evidence and remaining gap |
 | --- | --- | --- | --- |
-| 9.1 | P1 integration tests for existing REST API | Partial | Service, HTTP and Immich contract tests cover many endpoints; no live server or exhaustive endpoint matrix. |
-| 9.2 | P1 API versioning and backward compatibility | Partial | Public API is documented as stable from 1.0 and DTO shapes are tested; no versioned `/v1` path or formal compatibility policy. |
+| 9.1 | P1 integration tests for existing REST API | Partial | Service, HTTP and Immich contract tests cover many endpoints; `tests/test_service_api_v1.py` adds real-store tests for person management, media batch, sync, thumbnails, `/v1` parity and ETag; no live server or exhaustive endpoint matrix. |
+| 9.2 | P1 API versioning and backward compatibility | Implemented | Every REST route is served under `/v1` with legacy root aliases from the same router, `api_version` is reported by `/health` and `/capabilities`, contract tests assert `/v1` parity, and [API.md](API.md) states the compatibility policy. Immich endpoints keep their own contract. A v2 prefix does not exist yet. |
 | 9.3 | P1 prove actual Immich compatibility end to end | Open | Immich `/predict` format has contract tests only; no live Immich server test. |
 | 9.4 | P1 document that Immich ML does not use this clustering | Implemented | Stated in `README.md`, `SERVICE.md` and `RELIABILITY.md`: Immich keeps its own database and grouping. |
 | 9.5 | P1 Nextcloud integration tests incl. jobs/deletions | Open | PHP example and API docs exist; no live Nextcloud end-to-end test. |
@@ -170,8 +170,8 @@ partially covered, and which remain open.
 | 9.7 | P1 concurrent API access and writes | Partial | Error handling and atomic updates are tested in places; no concurrency/load test. |
 | 9.8 | P1 idempotent indexing operations | Partial | Deterministic face IDs and duplicate handling exist; idempotency is not verified for every endpoint/job. |
 | 9.9 | P2 async batch jobs with progress | Implemented | Detection rescan, optimization and quality refinement run as background jobs with progress/status; upload/index request flow itself is synchronous. |
-| 9.10 | P2 unified error codes and structured errors | Partial | Service/HTTP/Immich paths use structured errors; app pages still have broad exception handlers (`RELIABILITY.md`). |
-| 9.11 | P2 webhooks for finished jobs | Open | Not implemented. |
+| 9.10 | P2 unified error codes and structured errors | Partial | Service/HTTP/Immich paths use structured errors; new v1 endpoints return `{"code", "message"}` details; app pages still have broad exception handlers (`RELIABILITY.md`). |
+| 9.11 | P2 webhooks for finished jobs | Open | Not implemented; completion is polled via `/v1/processing/status` and `/v1/faces/changes`. |
 | 9.12 | P2 resource limits, timeouts, rate limiting | Partial | Token rate limiter, upload size limit, detection time budget and bounded jobs exist; no general per-tenant quota model. |
 | 9.13 | P2 OpenAPI contract tests | Implemented | `tests/test_openapi_contract.py` checks the generated `/openapi.json` (all REST and Immich paths/methods, grouping/search query and multipart fields, JSON request bodies, `/docs` availability). It is not a full schema snapshot diff. |
 | 9.14 | P2 SDKs and integration examples | Partial | Python, HTTP and Nextcloud PHP examples exist; no generated/maintained SDKs. |

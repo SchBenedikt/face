@@ -44,6 +44,25 @@ EXPECTED_ROUTES = {
     ("/faces/{face_id}", "get"),
     ("/faces/{face_id}/name", "put"),
     ("/faces/{face_id}", "delete"),
+    ("/capabilities", "get"),
+    ("/processing/status", "get"),
+    ("/processing/errors", "get"),
+    ("/persons/{person_id}", "patch"),
+    ("/persons/{person_id}/split", "post"),
+    ("/persons/{person_id}/hide", "post"),
+    ("/persons/{person_id}/restore", "post"),
+    ("/persons/{person_id}/media", "get"),
+    ("/persons/{person_id}/stats", "get"),
+    ("/persons/{person_id}/thumbnail", "get"),
+    ("/persons/merge", "post"),
+    ("/persons/merge/undo", "post"),
+    ("/faces/changes", "get"),
+    ("/faces/{face_id}/thumbnail", "get"),
+    ("/faces/{face_id}/name", "delete"),
+    ("/faces/{face_id}/reprocess", "post"),
+    ("/media", "get"),
+    ("/media/faces", "get"),
+    ("/media/batch", "post"),
     ("/", "get"),
     ("/ping", "get"),
     ("/predict", "post"),
@@ -93,8 +112,15 @@ def test_openapi_document_and_documented_routes():
     schema = _openapi()
     assert schema["openapi"].startswith("3.")
     assert schema["info"]["title"] == "Face Search Service"
-    assert schema["info"]["version"] == "1.2.0"
-    assert schema["info"]["description"].startswith("Local face indexing/search service.")
+    assert schema["info"]["version"] == "1.3.0"
+    assert schema["info"]["description"].startswith("Local face indexing/search service")
+    # Every REST endpoint is also exposed under the versioned /v1 prefix.
+    for path, method in sorted(EXPECTED_ROUTES):
+        if path in {"/", "/ping", "/predict"}:
+            continue
+        versioned = f"/v1{path}"
+        assert versioned in schema["paths"], f"missing versioned path {versioned}"
+        assert method in schema["paths"][versioned], f"missing {method.upper()} {versioned}"
     for path, method in sorted(EXPECTED_ROUTES):
         assert path in schema["paths"], f"missing OpenAPI path {path}"
         assert method in schema["paths"][path], f"missing {method.upper()} {path}"
@@ -163,6 +189,11 @@ def test_openapi_immich_and_assignment_contract():
     assert {"entries", "image", "text"} <= _request_body_properties(
         schema, predict, "multipart/form-data"
     )
+
+    changes = _operation(schema, "/faces/changes", "get")
+    assert {"since", "limit", "after"} <= _query_parameters(changes)
+    media = _operation(schema, "/media", "get")
+    assert {"person_ids", "match", "limit", "offset"} <= _query_parameters(media)
 
     assign = _operation(schema, "/faces/assign", "post")
     assert "requestBody" in assign
