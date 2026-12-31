@@ -25,6 +25,14 @@ question: *“On which of my photos does this person appear?”* You review ever
 result yourself. It does not search the public web, and a similarity score is a
 ranking signal, not proof of identity.
 
+## Companion project: Visual
+
+[**Visual**](https://github.com/SchBenedikt/visual) is the independent,
+local-first visual understanding project for objects, scenes, materials,
+attributes, and text in photographs and sampled videos. Use Face for face
+search and Visual for general image understanding. Both projects run on their
+own; applications using both can associate results through stable media IDs.
+
 ## Development line: 0.2.0
 
 This release line retains the complete 1.9.2 code and improves its operational
