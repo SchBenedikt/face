@@ -15,7 +15,10 @@ def test_bootstrap_help_and_version_run_from_any_shell():
         cwd=ROOT, capture_output=True, text=True, timeout=60,
     )
     assert version.returncode == 0, version.stderr
-    assert "1." in version.stdout
+    import tomllib
+
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert version.stdout.strip() == f"Face Search {declared}"
 
     doctor_help = subprocess.run(
         [PYTHON, "scripts/bootstrap.py", "doctor", "--help"],

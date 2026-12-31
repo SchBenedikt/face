@@ -12,6 +12,7 @@ require ``Authorization: Bearer <token>`` on all endpoints except /health.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import os
 import sys
 from collections.abc import Sequence
@@ -47,17 +48,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.data_dir:
         from pathlib import Path
 
-        config = FaceServiceConfig(data_dir=Path(args.data_dir), similarity_threshold=config.similarity_threshold)
-    if args.host not in {"127.0.0.1", "localhost", "::1"} and not os.environ.get("FACE_SERVICE_TOKEN"):
+        config = replace(config, data_dir=Path(args.data_dir))
+    token = (os.environ.get("FACE_SERVICE_TOKEN") or "").strip()
+    if args.host not in {"127.0.0.1", "localhost", "::1"} and not token:
+        if os.environ.get("FACE_SERVICE_ALLOW_UNAUTHENTICATED") != "1":
+            print(
+                "ERROR: a non-loopback bind requires FACE_SERVICE_TOKEN. For a trusted, "
+                "isolated Immich network only, explicitly set FACE_SERVICE_ALLOW_UNAUTHENTICATED=1.",
+                file=sys.stderr,
+            )
+            return 2
         print(
-            "WARNING: binding to a non-local address without FACE_SERVICE_TOKEN. "
-            "Face/embedding data is biometric data — only run the service in a "
-            "protected network (see SECURITY.md).",
+            "WARNING: explicit unauthenticated non-loopback bind. Keep this single-library service "
+            "on a trusted isolated network; biometric data is exposed to its peers.",
             file=sys.stderr,
         )
     app = create_app(FaceService(config))
     print(f"Face Search Service at http://{args.host}:{args.port} (OpenAPI: /docs, stop with Ctrl+C)")
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False, workers=1)
     return 0
 
 

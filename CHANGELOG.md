@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0] - Unreleased (version numbering reset)
+
+- Continue 1.9.2 without reverting features, model or embedding/database schemas.
+- Intentionally reset application/package version; existing installations must
+  explicitly select the new line. Historical tags and releases remain intact.
+- Fix service CLI option preservation for explicit data directories, require
+  authentication for non-loopback binds unless explicitly opted in for an
+  isolated trusted network, and correct DEEPFACE_HOME weight verification.
+
+
 All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

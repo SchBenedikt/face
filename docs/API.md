@@ -112,7 +112,7 @@ Example (`/capabilities`):
   },
   "profiles": {"fast": {"profile": "fast", "min_confidence": 0.65}},
   "service": {
-    "version": "1.9.2",
+    "version": "0.2.0",
     "api_versions": ["v1"],
     "features": ["person_management", "face_management", "media_integration",
                  "incremental_sync", "thumbnails", "conditional_requests",

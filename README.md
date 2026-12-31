@@ -25,6 +25,15 @@ question: *“On which of my photos does this person appear?”* You review ever
 result yourself. It does not search the public web, and a similarity score is a
 ranking signal, not proof of identity.
 
+## Development line: 0.2.0
+
+This release line retains the complete 1.9.2 code and improves its operational
+infrastructure. The lower version number is an intentional numbering reset,
+not a rollback. API version **1.4.0**, database and embedding pipeline are
+unchanged. Package managers will not automatically select 0.2.0 over 1.9.x;
+see [the version transition](docs/releases/0.2.0.md). Existing releases remain
+available.
+
 ## Why Face Search?
 
 - **Local and private by default.** The app binds to `127.0.0.1`, needs no

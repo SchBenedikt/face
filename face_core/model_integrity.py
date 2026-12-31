@@ -38,8 +38,8 @@ def weights_directory() -> Path:
     if override:
         return Path(override).expanduser()
     deepface_home = os.environ.get("DEEPFACE_HOME")
-    base = Path(deepface_home).expanduser() if deepface_home else Path.home() / ".deepface"
-    return base / "weights"
+    base = Path(deepface_home).expanduser() if deepface_home else Path.home()
+    return base / ".deepface" / "weights"
 
 
 def manifest_path() -> Path:
@@ -61,7 +61,7 @@ def compute_weights_manifest(weights_dir: Optional[Path] = None) -> Dict[str, An
     files: Dict[str, Dict[str, Any]] = {}
     if directory.is_dir():
         for path in sorted(directory.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in WEIGHT_SUFFIXES:
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() not in WEIGHT_SUFFIXES:
                 continue
             try:
                 relative = str(path.relative_to(directory))
@@ -137,8 +137,22 @@ def verify_weights_manifest(
             "current_files": 0,
         }
     recorded = saved.get("files") if isinstance(saved, dict) else {}
-    if not isinstance(recorded, dict):
-        recorded = {}
+    if (
+        not isinstance(saved, dict)
+        or saved.get("version") != MANIFEST_VERSION
+        or not isinstance(recorded, dict)
+        or any(not isinstance(name, str) or not isinstance(entry, dict)
+               or not isinstance(entry.get("sha256"), str) or len(entry["sha256"]) != 64
+               or not isinstance(entry.get("size"), int) or entry["size"] < 0
+               for name, entry in recorded.items())
+    ):
+        return {
+            "status": "unreadable_manifest",
+            "manifest_path": str(target),
+            "directory": str(weights_dir or weights_directory()),
+            "changed": [], "missing": [], "new": [],
+            "recorded_files": 0, "current_files": 0,
+        }
     current = compute_weights_manifest(weights_dir)
     current_files = current["files"]
     changed = sorted(

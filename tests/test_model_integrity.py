@@ -34,3 +34,15 @@ def test_local_weight_manifest_records_and_detects_changes(tmp_path):
     assert changed["changed"] == ["model.onnx"]
     assert changed["new"] == ["extra.onnx"]
     assert changed["missing"] == []
+
+
+def test_deepface_home_and_invalid_manifest(monkeypatch, tmp_path):
+    from face_core.model_integrity import weights_directory
+
+    monkeypatch.delenv("FACE_MODEL_WEIGHTS_DIR", raising=False)
+    monkeypatch.setenv("DEEPFACE_HOME", str(tmp_path))
+    assert weights_directory() == tmp_path / ".deepface" / "weights"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"version":1,"files":{"model.onnx":"not-a-record"}}')
+    result = verify_weights_manifest(weights_dir=tmp_path, source=manifest)
+    assert result["status"] == "unreadable_manifest"
