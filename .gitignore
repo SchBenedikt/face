@@ -112,3 +112,5 @@ htmlcov/
 
 .test-home/
 .audit-cache/
+
+.face-dependency-audit.json

@@ -33,7 +33,21 @@ from .models import (
     PersonRecord,
     SearchHit,
 )
-from .service import FaceService
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .service import FaceService
+
+
+def __getattr__(name):
+    # Keep package metadata/CLI import free of core configuration side effects.
+    # The CLI resolves --data-dir before loading any module that captures paths.
+    if name == "FaceService":
+        from .service import FaceService
+
+        globals()["FaceService"] = FaceService
+        return FaceService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __version__ = "0.2.0"
 

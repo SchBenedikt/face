@@ -41,14 +41,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     from .config import FaceServiceConfig
-    from .http_api import create_app
-    from .service import FaceService
 
     config = FaceServiceConfig.from_env()
     if args.data_dir:
         from pathlib import Path
 
         config = replace(config, data_dir=Path(args.data_dir))
+        os.environ["FACE_DATA_DIR"] = str(config.resolve_data_dir())
     token = (os.environ.get("FACE_SERVICE_TOKEN") or "").strip()
     if args.host not in {"127.0.0.1", "localhost", "::1"} and not token:
         if os.environ.get("FACE_SERVICE_ALLOW_UNAUTHENTICATED") != "1":
@@ -63,6 +62,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "on a trusted isolated network; biometric data is exposed to its peers.",
             file=sys.stderr,
         )
+    from .http_api import create_app
+    from .service import FaceService
+
     app = create_app(FaceService(config))
     print(f"Face Search Service at http://{args.host}:{args.port} (OpenAPI: /docs, stop with Ctrl+C)")
     uvicorn.run(app, host=args.host, port=args.port, access_log=False, workers=1)

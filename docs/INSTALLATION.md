@@ -55,10 +55,13 @@ Then open **http://127.0.0.1:8501** in your browser.
   an existing `/app/data` volume (created when older images ran as root) before
   it starts the app as `appuser` (UID 10001). No data is deleted. If the volume
   is mounted read-only or sits on a filesystem that ignores `chown`, the
-  entrypoint prints a warning and `python scripts/bootstrap.py doctor` reports
-  a failed **Database permissions** check with the affected files.
+  entrypoint fails closed if safe ownership cannot be ensured. It repairs
+  ownership once per volume, with `FACE_REPAIR_OWNERSHIP=always` available for
+  explicit repair. Existing model weights persist in `/app/data/model-cache`;
+  a lock prevents simultaneous processes using the volume.
 - The HTTP **service** instead of the UI:
-  `docker compose --profile api up face-service` (port 127.0.0.1:8000, same
+  `FACE_SERVICE_TOKEN=<strong-secret> docker compose --profile api up face-service`
+  (port 127.0.0.1:8000, same
   data volume) – see [SERVICE.md](SERVICE.md) including the warning not to
   run UI and service simultaneously against the same index.
 - The app and Live camera stream host-port mappings are bound to

@@ -31,9 +31,12 @@ treat installation, backups and exports as sensitive accordingly.
   `FACE_AUTH_REQUIRED=1` and an exact `FACE_ALLOWED_EMAILS` allowlist
   (fail-closed when empty) **and** TLS/a reverse proxy in front. Details:
   [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
-- **HTTP service:** likewise loopback by default; optionally require
-  `FACE_SERVICE_TOKEN` (Bearer) – a mitigation, not a production auth
-  system. See [docs/SERVICE.md](docs/SERVICE.md).
+- **HTTP service:** loopback by default; non-loopback binds require a nonempty
+  `FACE_SERVICE_TOKEN` (Bearer), unless explicitly opting into a trusted
+  isolated network with `FACE_SERVICE_ALLOW_UNAUTHENTICATED=1`. Authentication
+  precedes body parsing; public health with a token configured is redacted.
+  Bounded upload sizes/concurrency and private cache controls limit exposure.
+  There is no multi-tenant authorization. See [docs/SERVICE.md](docs/SERVICE.md).
 - **Secrets:** `.env` and `.streamlit/secrets.toml` are excluded via
   `.gitignore`/`.dockerignore` and belong only on the server. The
   repository artifact guard blocks accidentally tracked environment files,
@@ -56,3 +59,10 @@ treat installation, backups and exports as sensitive accordingly.
 - Scores are ranking signals, not identity proofs – no use for high-stakes
   decisions.
 - The app searches only the locally indexed collection, not the web.
+
+## Dependency security
+
+The 0.2.0 dependency audit has nine unfixed, narrowly reviewed advisories;
+see the [verification report](docs/reports/FACE_0.2.0_INFRASTRUCTURE_REPORT.md)
+for exact versions, identifiers, exposure limits and expiry. A passing
+exception-aware audit is not proof of vulnerability-free operation.

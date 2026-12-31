@@ -1,0 +1,84 @@
+{
+  "generated_at": "2026-12-31T16:17:49",
+  "config": {
+    "faces": 2000,
+    "images": 500,
+    "persons": 100,
+    "sidecar_faces": 2000,
+    "sidecar_persons": 100,
+    "repeats": 3
+  },
+  "seed": {
+    "faces": 2000,
+    "images": 500,
+    "persons": 100,
+    "faces_per_person": 16
+  },
+  "results": {
+    "service.list_faces(limit=50)": {
+      "median_ms": 1.145,
+      "min_ms": 1.124,
+      "peak_mib": 0.25
+    },
+    "service.list_faces(limit=50, sort_by=image_path)": {
+      "median_ms": 1.069,
+      "min_ms": 1.004,
+      "peak_mib": 0.25
+    },
+    "service.get_person": {
+      "median_ms": 1.258,
+      "min_ms": 1.201,
+      "peak_mib": 0.06
+    },
+    "service.faces_of_person": {
+      "median_ms": 1.348,
+      "min_ms": 1.333,
+      "peak_mib": 0.07
+    },
+    "service.search_by_name": {
+      "median_ms": 1.003,
+      "min_ms": 0.889,
+      "peak_mib": 0.08
+    },
+    "service.list_persons": {
+      "median_ms": 1.321,
+      "min_ms": 1.301,
+      "peak_mib": 0.06
+    },
+    "service.candidates_for_person(limit=10)": {
+      "median_ms": 35.048,
+      "min_ms": 35.014,
+      "peak_mib": 0.5
+    },
+    "sidecar.get_faces_by_person_id": {
+      "median_ms": 0.284,
+      "min_ms": 0.283,
+      "peak_mib": 0.04
+    },
+    "sidecar.search_faces_by_name": {
+      "median_ms": 7.038,
+      "min_ms": 6.941,
+      "peak_mib": 4.36
+    },
+    "http.GET /persons/{person_id}": {
+      "median_ms": 3.355,
+      "min_ms": 3.329,
+      "peak_mib": 0.15
+    },
+    "http.GET /persons/{person_id}/faces": {
+      "median_ms": 4.876,
+      "min_ms": 4.644,
+      "peak_mib": 0.16
+    },
+    "http.GET /persons": {
+      "median_ms": 3.47,
+      "min_ms": 3.397,
+      "peak_mib": 0.13
+    },
+    "http.GET /faces?limit=50": {
+      "median_ms": 3.331,
+      "min_ms": 3.323,
+      "peak_mib": 0.32
+    }
+  }
+}

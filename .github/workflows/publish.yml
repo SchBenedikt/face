@@ -43,6 +43,11 @@ jobs:
           python -m pip install -r requirements-dev.txt
           python .github/scripts/check_repository_artifacts.py
           python -m pytest -q tests
+      - name: Audit dependencies (documented, expiring exact exceptions only)
+        run: |
+          report="$RUNNER_TEMP/face-dependency-audit.json"
+          python -m pip_audit --format json --output "$report" || test -s "$report"
+          python scripts/check_dependency_audit.py "$report"
 
   docker:
     name: Publish Docker image (GHCR)

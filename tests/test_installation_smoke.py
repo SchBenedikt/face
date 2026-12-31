@@ -73,3 +73,15 @@ def test_core_modules_import_cleanly():
         cwd=ROOT, capture_output=True, text=True, timeout=120,
     )
     assert completed.returncode == 0, completed.stderr[-2000:]
+
+
+
+def test_importing_service_metadata_does_not_initialize_data_paths(tmp_path):
+    import os
+
+    env = dict(os.environ, FACE_DATA_DIR=str(tmp_path / "should-not-exist"))
+    code = "import sys, face_service; assert 'face_core.config' not in sys.modules"
+    result = subprocess.run([PYTHON, "-c", code], cwd=ROOT, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "should-not-exist").exists()

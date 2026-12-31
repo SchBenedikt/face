@@ -8,6 +8,12 @@
 - Fix service CLI option preservation for explicit data directories, require
   authentication for non-loopback binds unless explicitly opted in for an
   isolated trusted network, and correct DEEPFACE_HOME weight verification.
+- Authenticate before multipart parsing, bound request sizes and concurrency,
+  redact public health and prohibit authenticated response caching.
+- Persist model cache, guard shared volume ownership and enforce one process
+  per container volume; preserve higher stable Docker latest tags.
+- Add expiring exact-version audit policy, package checks and measured service
+  verification; see the infrastructure report for unfixed advisory details.
 
 
 All notable changes are documented here.

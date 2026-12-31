@@ -18,7 +18,11 @@ the `.env`** – it is excluded via `.gitignore`.
 | `FACE_AUTO_ASSIGN_THRESHOLD` | `0.68` | Conservative threshold of the legacy API; the UI always requires review. |
 | `FACE_AUTH_REQUIRED` | off | `1` enables the login requirement for shared deployments (see below). |
 | `FACE_ALLOWED_EMAILS` | empty | Comma-separated exact email allowlist for login mode (wildcards are ignored; empty = everyone denied). |
-| `FACE_SERVICE_TOKEN` | empty | (HTTP service only) if set, all endpoints except `/health` require `Authorization: Bearer <token>` – see [SERVICE.md](SERVICE.md). |
+| `FACE_SERVICE_TOKEN` | empty | Required on non-loopback binds unless explicitly opted out; protected endpoints require bearer auth; public health is redacted when configured. |
+| `FACE_SERVICE_ALLOW_UNAUTHENTICATED` | off | Set to `1` only for isolated trusted networks such as an Immich worker. |
+| `FACE_SERVICE_MAX_BATCH_BYTES` | `104857600` | Aggregate multipart image payload ceiling, with bounded framing. |
+| `FACE_SERVICE_MAX_JSON_BYTES` | `16777216` | JSON request body limit, including chunked requests. |
+| `DEEPFACE_HOME` | user home | DeepFace uses `<DEEPFACE_HOME>/.deepface/weights`; container stores this under the persistent data directory's model-cache. |
 | `FACE_LIVE_CAMERA_HOST` | `127.0.0.1` | Bind address for the local live-camera WebSocket. Docker sets this to `0.0.0.0` inside the container and publishes the port on host loopback only. |
 | `FACE_LIVE_CAMERA_PORT` | `0` (automatic) | Live-camera WebSocket port. Docker uses `8765`; forward that port to `127.0.0.1:8765` when starting the container manually. For HTTPS domains, route `/live/` to this internal port; see [Installation](INSTALLATION.md#https-domain--reverse-proxy). |
 | `FACE_SCRFD_MODEL_PATH` | empty | Optional local SCRFD ONNX model file; weights are not bundled. Without it SCRFD is unavailable and skipped (no silent MTCNN/OpenCV substitution). |
@@ -53,7 +57,7 @@ valid faces, deterministic IVF-Flat at/above 50,000; tune `ivf_nlist` /
 `ivf_nprobe` only for experiments). These are API parameters, not `FACE_*`
 environment variables; see [SERVICE.md](SERVICE.md), [CLUSTERING.md](CLUSTERING.md)
 and [benchmarks/README.md](benchmarks/README.md). No re-index is needed for
-1.9.2 because embeddings, model and pipeline version are unchanged. Review
+1.9.2 or the 0.2.0 numbering reset because embeddings, model and pipeline version are unchanged. Review
 grouping keeps working with an index from an older pipeline version by
 comparing only that stored version's vectors until a reindex is done.
 
