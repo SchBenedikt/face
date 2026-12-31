@@ -3,6 +3,11 @@
 This directory contains reproducible benchmark artifacts with charts and a diagram.
 Open [`dashboard.html`](dashboard.html) in a browser for the standalone visual report, or read the tables and SVG figures below.
 
+- **Phase I/II service and metadata scaling:** [`service_scaling.json`](service_scaling.json),
+  [`metadata_index.json`](metadata_index.json) (synthetic SQLite metadata index at
+  10k / 100k / 250k rows, with legacy full-scan baselines and EXPLAIN plans;
+  reproduce with `scripts/benchmark_service_scaling.py` and
+  `scripts/benchmark_metadata_index.py`).
 - **1.8.0 machine-readable data:** [`nextcloud_grouping_180.json`](nextcloud_grouping_180.json),
   [`scaling_results.json`](scaling_results.json),
   [`ivf_sweep_100k.json`](ivf_sweep_100k.json),

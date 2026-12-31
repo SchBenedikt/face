@@ -61,20 +61,22 @@ accordingly (see SECURITY.md).
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import os
 import threading
 from typing import Any
 
 try:  # Optional extra ("smart-face-recognition[service]"); resolved at module level so
     # FastAPI can evaluate the endpoint annotations defined in create_app().
-    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+    from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
     from fastapi.exceptions import RequestValidationError
-    from fastapi.responses import JSONResponse
+    from fastapi.responses import JSONResponse, Response
     from starlette.exceptions import HTTPException as StarletteHTTPException
 except ImportError:  # pragma: no cover - exercised only without the extra
-    Depends = FastAPI = File = Form = Header = HTTPException = UploadFile = None  # type: ignore[assignment]
+    APIRouter = Depends = FastAPI = File = Form = Header = HTTPException = Request = UploadFile = None  # type: ignore[assignment]
     RequestValidationError = StarletteHTTPException = None  # type: ignore[assignment]
-    JSONResponse = None  # type: ignore[assignment]
+    JSONResponse = Response = None  # type: ignore[assignment]
 
 from .config import FaceServiceConfig
 from .errors import (
@@ -89,7 +91,10 @@ from .errors import (
 from .immich_api import register_immich_routes
 from .service import FaceService
 
-__all__ = ["create_app"]
+__all__ = ["API_VERSION", "create_app"]
+
+#: Version of the public HTTP API (OpenAPI ``info.version``).
+API_VERSION = "1.4.0"
 
 
 def create_app(
@@ -111,12 +116,26 @@ def create_app(
     app = FastAPI(
         title="Face Search Service",
         description=(
-            "Local face indexing/search service. Scores are cosine similarities "
-            "(ranking signals), not identity probabilities."
+            "Local face indexing/search service for Face and integrating Nextcloud "
+            "applications. Scores are cosine similarities (ranking signals), not "
+            "identity probabilities. Every REST endpoint is available at the root "
+            "path (backward compatible) and under the versioned `/v1` prefix. "
+            "Embeddings are never returned by the regular endpoints."
         ),
-        version="1.2.0",
+        version=API_VERSION,
+        openapi_tags=[
+            {"name": "system", "description": "Health, capabilities and processing status."},
+            {"name": "indexing", "description": "Index media files and query detection policies."},
+            {"name": "search", "description": "Search by image, embedding or name."},
+            {"name": "persons", "description": "Person directory, metadata and merge/split."},
+            {"name": "faces", "description": "Face records, thumbnails and name corrections."},
+            {"name": "media", "description": "People and recognition status per media file."},
+            {"name": "feedback", "description": "Learned same/different identity constraints."},
+            {"name": "immich", "description": "Immich-compatible machine-learning endpoints."},
+        ],
     )
     app.state.face_service = faces
+    router = APIRouter()
 
     def require_token(authorization: str | None = Header(default=None)) -> None:
         if not token:
@@ -224,7 +243,11 @@ def create_app(
     @app.middleware("http")
     async def limit_concurrent_requests(request: Any, call_next: Any) -> Any:
         path = str(getattr(request.url, "path", "/"))
-        if path in {"/health", "/ping"} or path.startswith("/docs") or path.startswith("/openapi"):
+        if (
+            path in {"/health", "/ping", "/v1/health", "/v1/ping"}
+            or path.startswith("/docs")
+            or path.startswith("/openapi")
+        ):
             return await call_next(request)
         acquired = await asyncio.to_thread(request_slots.acquire, True, 1.0)
         if not acquired:
@@ -243,19 +266,146 @@ def create_app(
         finally:
             request_slots.release()
 
-    @app.get("/health")
-    def health() -> dict[str, Any]:
-        return faces.health().to_dict()
+    def _json_etag(request: Any, state: str) -> str:
+        """Weak ETag from the store state token and the request target.
 
-    @app.get("/stats", dependencies=[Depends(require_token)])
+        The versioned ``/v1`` prefix is ignored so legacy and versioned URLs
+        share one validator. The state token is read before the handler runs,
+        so a matching ``If-None-Match`` returns 304 without any store work.
+        """
+        path = str(getattr(request.url, "path", ""))
+        if path == "/v1":
+            path = "/"
+        elif path.startswith("/v1/"):
+            path = path[3:]
+        query = str(getattr(request.url, "query", ""))
+        material = f"{path}?{query}|{state}".encode("utf-8")
+        return f'W/"{hashlib.sha1(material).hexdigest()}"'
+
+    @app.middleware("http")
+    async def json_etag_middleware(request: Any, call_next: Any) -> Any:
+        """Conditional requests for JSON GET responses.
+
+        Store-backed listings use a state token before the handler runs, so
+        an unchanged query returns 304 without any store work. Dynamic
+        endpoints (processing status, health, cache statistics, diagnostics)
+        can change without a store write; their validator is a hash of the
+        generated body, so a 304 is only returned for exactly the same body.
+        """
+        if request.method not in {"GET", "HEAD"}:
+            return await call_next(request)
+        path = str(getattr(request.url, "path", ""))
+        norm_path = "/" if path == "/v1" else (path[3:] if path.startswith("/v1/") else path)
+        if norm_path.startswith("/openapi"):
+            return await call_next(request)
+        token_fn = getattr(faces, "state_token", None)
+        state = str(token_fn()) if callable(token_fn) else "static"
+        pre_etag = _json_etag(request, state)
+        if_none_match = str(request.headers.get("if-none-match", "") or "")
+        candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
+        pre_allowed = (
+            any(
+                norm_path == prefix or norm_path.startswith(prefix + "/")
+                for prefix in ("/faces", "/persons", "/media", "/search")
+            )
+            and not norm_path.endswith("/thumbnail")
+        )
+        if pre_allowed and pre_etag in candidates:
+            # The middleware runs before route dependencies, so enforce the
+            # service token before returning a pre-handler 304. Without this
+            # an unauthenticated caller with an old validator would get 304
+            # instead of 401.
+            if token and norm_path not in {"/health", "/ping", "/v1/health", "/v1/ping"}:
+                authorization = str(request.headers.get("authorization", "") or "")
+                if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                    return await call_next(request)
+            return Response(
+                status_code=304,
+                headers={"ETag": pre_etag, "Cache-Control": "no-cache"},
+            )
+        response = await call_next(request)
+        if response.status_code != 200:
+            return response
+        content_type = str(response.headers.get("content-type", ""))
+        if not content_type.startswith("application/json"):
+            return response
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk
+        if pre_allowed:
+            state_after = str(token_fn()) if callable(token_fn) else "static"
+            etag = _json_etag(request, state_after)
+        else:
+            etag = f'W/"{hashlib.sha1(body).hexdigest()}"'
+        headers = {
+            key: value
+            for key, value in response.headers.items()
+            if key.lower() not in {"content-length", "etag"}
+        }
+        headers["ETag"] = etag
+        headers["Cache-Control"] = "no-cache"
+        if "*" in candidates or etag in candidates:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(content=body, status_code=200, headers=headers)
+
+    @router.get(
+        "/health",
+        tags=["system"],
+        summary="Readiness and index/model status",
+        description="Never requires a token. Reports face/image counts and whether the stored index matches the active pipeline.",
+    )
+    def health() -> dict[str, Any]:
+        payload = faces.health().to_dict()
+        payload["api_version"] = API_VERSION
+        return payload
+
+    @router.get(
+        "/capabilities",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Detection, recognition and service capabilities",
+    )
+    def capabilities() -> dict[str, Any]:
+        return faces.capabilities()
+
+    @router.get(
+        "/processing/status",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Processing progress, queue state and pipeline compatibility",
+    )
+    def processing_status() -> dict[str, Any]:
+        try:
+            return faces.processing_status()
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/processing/errors",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Recorded per-face processing errors",
+    )
+    def processing_errors(limit: int = 50) -> dict[str, Any]:
+        if limit < 1 or limit > 1000:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be between 1 and 1000"),
+            )
+        try:
+            return faces.processing_errors(limit=limit)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get("/stats", dependencies=[Depends(require_token)])
     def stats() -> dict[str, Any]:
         return faces.stats()
 
-    @app.get("/detection/capabilities", dependencies=[Depends(require_token)])
+    @router.get("/detection/capabilities", dependencies=[Depends(require_token)])
     def detection_capabilities() -> dict[str, Any]:
         return faces.detection_capabilities()
 
-    @app.post("/detection/configure", dependencies=[Depends(require_token)])
+    @router.post("/detection/configure", dependencies=[Depends(require_token)])
     def configure_detection(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise HTTPException(status_code=422, detail="expected a JSON object")
@@ -272,7 +422,7 @@ def create_app(
             guard_http_error(exc)
         return {"policy": policy}
 
-    @app.post("/detect", dependencies=[Depends(require_token)])
+    @router.post("/detect", dependencies=[Depends(require_token)])
     async def detect(
         file: UploadFile = File(...),  # noqa: B008 - FastAPI upload idiom
         include_embeddings: bool = Form(default=False),
@@ -325,23 +475,23 @@ def create_app(
         except ValueError as exc:
             guard_http_error(exc)
 
-    @app.post("/detection/refine", dependencies=[Depends(require_token)])
+    @router.post("/detection/refine", dependencies=[Depends(require_token)])
     def detection_refine(payload: dict[str, Any]) -> dict[str, Any]:
         return _start_rescan(payload)
 
-    @app.get("/detection/refine/status", dependencies=[Depends(require_token)])
+    @router.get("/detection/refine/status", dependencies=[Depends(require_token)])
     def detection_refine_status() -> dict[str, Any]:
         return faces.detection_rescan_status()
 
-    @app.post("/detection/refine/cancel", dependencies=[Depends(require_token)])
+    @router.post("/detection/refine/cancel", dependencies=[Depends(require_token)])
     def detection_refine_cancel() -> dict[str, Any]:
         return {"cancelled": faces.cancel_detection_rescan()}
 
-    @app.post("/images/reprocess", dependencies=[Depends(require_token)])
+    @router.post("/images/reprocess", dependencies=[Depends(require_token)])
     def images_reprocess(payload: dict[str, Any]) -> dict[str, Any]:
         return _start_rescan(payload, require_paths=True)
 
-    @app.post("/index/images", dependencies=[Depends(require_token)])
+    @router.post("/index/images", dependencies=[Depends(require_token)])
     def index_images(payload: dict[str, Any]) -> dict[str, Any]:
         paths = payload.get("paths") if isinstance(payload, dict) else None
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
@@ -352,7 +502,7 @@ def create_app(
             guard_http_error(exc)
         return {"results": [result.to_dict() for result in results]}
 
-    @app.post("/index/image", dependencies=[Depends(require_token)])
+    @router.post("/index/image", dependencies=[Depends(require_token)])
     async def index_image(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008 - FastAPI upload idiom
         try:
             data = await read_upload(file)
@@ -361,7 +511,7 @@ def create_app(
             guard_http_error(exc)
         return result.to_dict()
 
-    @app.post("/search/image", dependencies=[Depends(require_token)])
+    @router.post("/search/image", dependencies=[Depends(require_token)])
     async def search_image(
         file: UploadFile = File(...),  # noqa: B008 - FastAPI upload idiom
         face_index: int = Form(default=0),
@@ -382,7 +532,7 @@ def create_app(
             guard_http_error(exc)
         return page.to_dict()
 
-    @app.post("/search/embedding", dependencies=[Depends(require_token)])
+    @router.post("/search/embedding", dependencies=[Depends(require_token)])
     def search_embedding(payload: dict[str, Any]) -> dict[str, Any]:
         embedding = payload.get("embedding") if isinstance(payload, dict) else None
         if not isinstance(embedding, list) or not embedding or not all(
@@ -404,7 +554,7 @@ def create_app(
             guard_http_error(exc)
         return page.to_dict()
 
-    @app.post("/search/images", dependencies=[Depends(require_token)])
+    @router.post("/search/images", dependencies=[Depends(require_token)])
     async def search_images(
         files: list[UploadFile] = File(...),  # noqa: B008 - FastAPI upload idiom
         face_index: int = Form(default=0),
@@ -430,36 +580,305 @@ def create_app(
             guard_http_error(exc)
         return page.to_dict()
 
-    @app.get("/search/name", dependencies=[Depends(require_token)])
+    @router.get("/search/name", dependencies=[Depends(require_token)])
     def search_by_name(q: str = "") -> dict[str, Any]:
         if not q.strip():
             raise HTTPException(status_code=422, detail="query parameter q must not be empty")
         return {"faces": [face.to_dict() for face in faces.search_by_name(q)]}
 
-    @app.get("/persons", dependencies=[Depends(require_token)])
-    def list_persons() -> dict[str, Any]:
-        return {"persons": [person.to_dict() for person in faces.list_persons()]}
+    @router.get(
+        "/persons",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="List or search named people (paginated)",
+    )
+    def list_persons(
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort: str = "name",
+        include_hidden: bool = False,
+        after: str | None = None,
+    ) -> dict[str, Any]:
+        if limit is not None and (limit < 1 or limit > 1000):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be between 1 and 1000"),
+            )
+        if offset < 0:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "offset must be >= 0"),
+            )
+        try:
+            page = faces.list_persons_page(
+                query=q,
+                limit=limit,
+                offset=offset,
+                sort=sort,
+                include_hidden=include_hidden,
+                after=after,
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        return {
+            "persons": [person.to_dict() for person in page["persons"]],
+            "page": {
+                "total": page["total"],
+                "offset": page["offset"],
+                "limit": page["limit"],
+                "has_more": page["has_more"],
+                "next_cursor": page.get("next_cursor"),
+            },
+        }
 
-    @app.get("/persons/{person_id}", dependencies=[Depends(require_token)])
+    @router.get(
+        "/persons/{person_id}",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Retrieve one person",
+    )
     def get_person(person_id: str) -> dict[str, Any]:
         person = faces.get_person(person_id)
         if person is None:
             raise HTTPException(status_code=404, detail=f"unknown person_id: {person_id}")
         return person.to_dict()
 
-    @app.get("/persons/{person_id}/faces", dependencies=[Depends(require_token)])
-    def person_faces(person_id: str) -> dict[str, Any]:
+    person_metadata_fields = {
+        "full_name", "first_name", "middle_names", "last_name",
+        "birth_date", "birth_place", "notes",
+    }
+
+    @router.patch(
+        "/persons/{person_id}",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Rename a person or update profile fields",
+        description=(
+            "Accepted fields: full_name (split into first/middle/last), first_name, "
+            "middle_names, last_name, birth_date, birth_place, notes and actor. "
+            "Changes are written to every face and recorded in assignment history."
+        ),
+    )
+    def update_person(person_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "expected a JSON object"),
+            )
+        unknown = sorted(set(payload) - person_metadata_fields - {"actor"})
+        if unknown:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail(
+                    "invalid_request", f"unknown field(s): {', '.join(unknown)}"
+                ),
+            )
+        updates = {
+            key: value for key, value in payload.items() if key in person_metadata_fields
+        }
+        if not updates:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "no supported metadata fields supplied"),
+            )
+        for key, value in updates.items():
+            if value is not None and not isinstance(value, (str, int, float)):
+                raise HTTPException(
+                    status_code=422,
+                    detail=error_detail("invalid_request", f"{key} must be a string"),
+                )
         try:
-            records = faces.faces_of_person(person_id)
+            person = faces.update_person(
+                person_id, updates, actor=str(payload.get("actor") or "local-user")
+            )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
-        person = faces.get_person(person_id)
+        return person.to_dict()
+
+    @router.get(
+        "/persons/{person_id}/faces",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Faces assigned to a person",
+    )
+    def person_faces(person_id: str) -> dict[str, Any]:
+        try:
+            person, records = faces.person_with_faces(person_id)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
         return {
             "person": person.to_dict() if person else None,
             "faces": [face.to_dict() for face in records],
         }
 
-    @app.get("/persons/{person_id}/candidates", dependencies=[Depends(require_token)])
+    @router.get(
+        "/persons/{person_id}/media",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Media files showing a person",
+    )
+    def person_media(person_id: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        if faces.get_person(person_id) is None:
+            raise HTTPException(status_code=404, detail=f"unknown person_id: {person_id}")
+        try:
+            return faces.media_for_persons(
+                [person_id], match="any", limit=limit, offset=offset
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/persons/{person_id}/stats",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Counters and dates for one person",
+    )
+    def person_stats(person_id: str) -> dict[str, Any]:
+        try:
+            return faces.person_stats(person_id)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    def _thumbnail_response(request: Request, data: bytes) -> Response:
+        etag = f'W/"{hashlib.sha1(data).hexdigest()}"'
+        if_none_match = str(request.headers.get("if-none-match", "") or "")
+        candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=300"}
+        if etag in candidates or "*" in candidates:
+            return Response(status_code=304, headers=headers)
+        return Response(content=data, media_type="image/jpeg", headers=headers)
+
+    @router.get(
+        "/persons/{person_id}/thumbnail",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="JPEG thumbnail of the person's best reference face",
+        responses={
+            200: {"content": {"image/jpeg": {}}},
+            404: {"description": "Unknown person or image unavailable"},
+        },
+    )
+    def person_thumbnail(person_id: str, request: Request, size: int = 160) -> Any:
+        if faces.get_person(person_id) is None:
+            raise HTTPException(status_code=404, detail=f"unknown person_id: {person_id}")
+        try:
+            data = faces.person_thumbnail(person_id, size=size)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        if not data:
+            raise HTTPException(
+                status_code=404,
+                detail=error_detail("thumbnail_unavailable", "no readable image for this person"),
+            )
+        return _thumbnail_response(request, data)
+
+    @router.post(
+        "/persons/{person_id}/split",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Separate incorrectly assigned faces from a person",
+    )
+    def split_person(person_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        face_ids = body.get("face_ids")
+        if not isinstance(face_ids, list) or not all(
+            isinstance(item, str) and item.strip() for item in face_ids
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "face_ids must be a list of face ids"),
+            )
+        try:
+            return faces.split_person_faces(
+                person_id, face_ids, actor=str(body.get("actor") or "local-user")
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.post(
+        "/persons/{person_id}/hide",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Hide a person in default listings",
+    )
+    def hide_person(person_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        try:
+            person = faces.hide_person(
+                person_id, actor=str(body.get("actor") or "local-user")
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        return person.to_dict()
+
+    @router.post(
+        "/persons/{person_id}/restore",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Restore a hidden person",
+    )
+    def restore_person(person_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        try:
+            person = faces.restore_person(
+                person_id, actor=str(body.get("actor") or "local-user")
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        return person.to_dict()
+
+    @router.post(
+        "/persons/merge",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Merge one named person into another",
+    )
+    def merge_persons(payload: dict[str, Any]) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        source = str(body.get("source_person_id") or "").strip()
+        target = str(body.get("target_person_id") or "").strip()
+        if not source or not target:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail(
+                    "invalid_request", "source_person_id and target_person_id are required"
+                ),
+            )
+        try:
+            return faces.merge_persons(
+                source, target, actor=str(body.get("actor") or "local-user")
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.post(
+        "/persons/merge/undo",
+        dependencies=[Depends(require_token)],
+        tags=["persons"],
+        summary="Undo a person merge",
+    )
+    def undo_merge_persons(payload: dict[str, Any]) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        source = str(body.get("source_person_id") or "").strip()
+        target = str(body.get("target_person_id") or "").strip()
+        merged_at = str(body.get("merged_at") or "").strip()
+        if not source or not target or not merged_at:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail(
+                    "invalid_request",
+                    "source_person_id, target_person_id and merged_at are required",
+                ),
+            )
+        try:
+            return faces.undo_person_merge(
+                source, target, merged_at, actor=str(body.get("actor") or "local-user")
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get("/persons/{person_id}/candidates", dependencies=[Depends(require_token)])
     def person_candidates(
         person_id: str, limit: int | None = None, min_similarity: float | None = None
     ) -> dict[str, Any]:
@@ -471,7 +890,7 @@ def create_app(
             guard_http_error(exc)
         return {"hits": [hit.to_dict() for hit in hits]}
 
-    @app.get("/faces/groups", dependencies=[Depends(require_token)])
+    @router.get("/faces/groups", dependencies=[Depends(require_token)])
     def face_groups(
         threshold: float | None = None,
         margin: float | None = None,
@@ -501,7 +920,7 @@ def create_app(
             guard_http_error(exc)
         return {"clusters": [cluster.to_dict() for cluster in clusters]}
 
-    @app.post("/faces/assign", dependencies=[Depends(require_token)])
+    @router.post("/faces/assign", dependencies=[Depends(require_token)])
     def faces_assign(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         from face_core.incremental_identity import IncrementalPolicy
 
@@ -600,14 +1019,14 @@ def create_app(
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
-    @app.get("/faces/feedback", dependencies=[Depends(require_token)])
+    @router.get("/faces/feedback", dependencies=[Depends(require_token)])
     def get_identity_feedback() -> dict[str, Any]:
         try:
             return faces.identity_feedback()
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
-    @app.post("/faces/feedback", dependencies=[Depends(require_token)])
+    @router.post("/faces/feedback", dependencies=[Depends(require_token)])
     def post_identity_feedback(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         body = payload if isinstance(payload, dict) else {}
 
@@ -643,14 +1062,14 @@ def create_app(
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
-    @app.delete("/faces/feedback", dependencies=[Depends(require_token)])
+    @router.delete("/faces/feedback", dependencies=[Depends(require_token)])
     def delete_identity_feedback() -> dict[str, Any]:
         try:
             return {"cleared": faces.clear_identity_feedback()}
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
-    @app.post("/cluster/embeddings", dependencies=[Depends(require_token)])
+    @router.post("/cluster/embeddings", dependencies=[Depends(require_token)])
     def cluster_embeddings(payload: dict[str, Any]) -> dict[str, Any]:
         embeddings = payload.get("embeddings") if isinstance(payload, dict) else None
         if not isinstance(embeddings, list) or not all(
@@ -673,31 +1092,261 @@ def create_app(
             guard_http_error(exc)
         return {"clusters": [cluster.to_dict() for cluster in clusters]}
 
-    @app.get("/faces", dependencies=[Depends(require_token)])
+    @router.get(
+        "/faces",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="List faces (filtered and paginated)",
+    )
     def list_faces(
         limit: int = 50,
         offset: int = 0,
         sort_by: str | None = None,
         descending: bool = False,
+        person_id: str | None = None,
+        image_path: str | None = None,
+        unnamed: bool | None = None,
+        include_hidden: bool = False,
+        after: str | None = None,
     ) -> dict[str, Any]:
-        if limit < 1 or offset < 0:
-            raise HTTPException(status_code=422, detail="limit must be >= 1 and offset >= 0")
-        try:
-            records = faces.list_faces(
-                limit=limit, offset=offset, sort_by=sort_by, descending=descending
+        if limit < 1 or limit > 1000 or offset < 0:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail(
+                    "invalid_request", "limit must be between 1 and 1000 and offset >= 0"
+                ),
             )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"faces": [face.to_dict() for face in records]}
+        try:
+            page = faces.list_faces_page(
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                descending=descending,
+                person_id=person_id,
+                image_path=image_path,
+                unnamed=unnamed,
+                include_hidden=include_hidden,
+                after=after,
+            )
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        return {
+            "faces": [face.to_dict() for face in page["faces"]],
+            "page": {
+                "total": page["total"],
+                "offset": page["offset"],
+                "limit": page["limit"],
+                "has_more": page["has_more"],
+                "next_cursor": page.get("next_cursor"),
+            },
+        }
 
-    @app.get("/faces/{face_id}", dependencies=[Depends(require_token)])
+    @router.get(
+        "/faces/changes",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Incremental sync: faces added or updated since a timestamp",
+        description=(
+            "Returns faces whose added_at or updated_at is newer than `since` "
+            "(ISO 8601), ordered by change time and face id. Pass the opaque "
+            "`cursor` from the previous response as `after` to fetch the next "
+            "page without losing faces that share a timestamp. `total` counts "
+            "matching faces from the current cursor onward. Deletions are "
+            "reported separately by the /faces/deleted feed (tombstones)."
+        ),
+    )
+    def faces_changes(
+        since: str = "", limit: int = 500, after: str | None = None
+    ) -> dict[str, Any]:
+        if not since.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "since (ISO timestamp) is required"),
+            )
+        try:
+            return faces.faces_changed_since(since, limit=limit, after=after)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/faces/deleted",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Incremental sync: deleted face tombstones since a timestamp",
+        description=(
+            "Returns deletion tombstones (face id, deletion time) newer than `since`"
+            "(ISO 8601), ordered by deletion time and face id. Pass the opaque `cursor`"
+            "from the previous response as `after` to fetch the next page without"
+            "losing tombstones that share a timestamp. Tombstones expire after"
+            "FACE_TOMBSTONE_RETENTION_DAYS (default 30)."
+        ),
+    )
+    def faces_deleted(
+        since: str = "", limit: int = 500, after: str | None = None
+    ) -> dict[str, Any]:
+        if not since.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "since (ISO timestamp) is required"),
+            )
+        if limit < 1 or limit > 1000:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be between 1 and 1000"),
+            )
+        try:
+            return faces.deleted_faces_since(since, limit=limit, after=after)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/index/integrity",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Check the derived SQLite metadata index against vector + sidecar stores",
+        description=(
+            "Reports schema version, source/index counts, missing, orphaned and"
+            "stale entries. Set deep=true to compare every face id and indexed"
+            "column value (slow on large libraries; count comparisons are always"
+            "exact)."
+        ),
+    )
+    def index_integrity(deep: bool = False) -> dict[str, Any]:
+        try:
+            return faces.metadata_integrity(deep=bool(deep))
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.post(
+        "/index/rebuild",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Rebuild the derived SQLite metadata index from vector + sidecar stores",
+        description=(
+            "Recreates face_metadata.db from ChromaDB and the detected-face sidecar."
+            "Safe to run at any time; the source stores are not modified."
+        ),
+    )
+    def index_rebuild() -> dict[str, Any]:
+        try:
+            return faces.rebuild_metadata_index()
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/media/faces",
+        dependencies=[Depends(require_token)],
+        tags=["media"],
+        summary="Faces and people of one media file",
+    )
+    def media_faces(path: str = "") -> dict[str, Any]:
+        if not path.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "path query parameter is required"),
+            )
+        try:
+            return faces.media_faces(path)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.post(
+        "/media/batch",
+        dependencies=[Depends(require_token)],
+        tags=["media"],
+        summary="Recognition status and people for many media files",
+        description=(
+            "Accepts up to 500 paths. Returns per path: indexed flag, face counts, "
+            "status (indexed / unembedded_only / not_indexed) and named people. "
+            "Set include_faces=true to include face records (bounding boxes)."
+        ),
+    )
+    def media_batch(payload: dict[str, Any]) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        paths = body.get("paths")
+        if not isinstance(paths, list) or not paths or not all(
+            isinstance(path, str) and path.strip() for path in paths
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "paths must be a non-empty list of strings"),
+            )
+        try:
+            return faces.media_batch(paths, include_faces=bool(body.get("include_faces", False)))
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/media",
+        dependencies=[Depends(require_token)],
+        tags=["media"],
+        summary="Media files showing one or more people",
+    )
+    def media_for_persons(
+        person_ids: str = "",
+        match: str = "any",
+        limit: int = 50,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        ids = [part.strip() for part in person_ids.split(",") if part.strip()]
+        if not ids:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail(
+                    "invalid_request", "person_ids must be a comma-separated list of person ids"
+                ),
+            )
+        if match not in {"any", "all"}:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "match must be 'any' or 'all'"),
+            )
+        try:
+            return faces.media_for_persons(ids, match=match, limit=limit, offset=offset)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/faces/{face_id}",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Face metadata (no embedding)",
+    )
     def get_face(face_id: str) -> dict[str, Any]:
         face = faces.get_face(face_id)
         if face is None:
             raise HTTPException(status_code=404, detail=f"unknown face_id: {face_id}")
         return face.to_dict()
 
-    @app.put("/faces/{face_id}/name", dependencies=[Depends(require_token)])
+    @router.get(
+        "/faces/{face_id}/thumbnail",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="JPEG thumbnail of the face crop",
+        responses={
+            200: {"content": {"image/jpeg": {}}},
+            404: {"description": "Unknown face or image unavailable"},
+        },
+    )
+    def face_thumbnail(face_id: str, request: Request, size: int = 160) -> Any:
+        try:
+            data = faces.face_thumbnail(face_id, size=size)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        if not data:
+            raise HTTPException(
+                status_code=404,
+                detail=error_detail("thumbnail_unavailable", "no readable image for this face"),
+            )
+        return _thumbnail_response(request, data)
+
+    @router.put(
+        "/faces/{face_id}/name",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Assign a person name to a face",
+        description='Body: {"name": "Ada Lovelace", "actor": "optional"}.',
+    )
     def assign_name(face_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         name = str(payload.get("name", "")).strip() if isinstance(payload, dict) else ""
         if not name:
@@ -709,7 +1358,40 @@ def create_app(
             guard_http_error(exc)
         return {"face_id": face_id, "person_id": person_id, "name": name}
 
-    @app.delete("/faces/{face_id}", dependencies=[Depends(require_token)])
+    @router.delete(
+        "/faces/{face_id}/name",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Remove the person name from a face (correct a wrong assignment)",
+    )
+    def unassign_name(face_id: str, actor: str = "local-user") -> dict[str, Any]:
+        if faces.get_face(face_id) is None:
+            raise HTTPException(status_code=404, detail=f"unknown face_id: {face_id}")
+        try:
+            removed = faces.remove_name(face_id, actor=actor)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+        return {"face_id": face_id, "person_id": None, "unassigned": bool(removed)}
+
+    @router.post(
+        "/faces/{face_id}/reprocess",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Request recognition (reprocessing) of the face's media file",
+    )
+    def reprocess_face(face_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = payload if isinstance(payload, dict) else {}
+        try:
+            return faces.reprocess_face(face_id, apply=bool(body.get("apply", True)))
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.delete(
+        "/faces/{face_id}",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Delete one indexed face",
+    )
     def delete_face(face_id: str) -> Any:
         if faces.get_face(face_id) is None:
             raise HTTPException(status_code=404, detail=f"unknown face_id: {face_id}")
@@ -724,6 +1406,9 @@ def create_app(
             )
         return JSONResponse({"face_id": face_id, "deleted": True})
 
+    # REST endpoints: canonical versioned prefix plus legacy root paths.
+    app.include_router(router, tags=[])
+    app.include_router(router, prefix="/v1")
     # Immich-compatible machine-learning endpoints (/ping, /predict).
     register_immich_routes(app, faces, dependencies=[Depends(require_token)])
 

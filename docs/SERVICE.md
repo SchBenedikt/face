@@ -66,10 +66,22 @@ Complete runnable example:
 | `configure_detection(profile=..., detector_backend=..., ...)` | Per-service detection policy override (does not rewrite settings.json) |
 | `detection_capabilities()` | Supported profiles, detectors, models, vector spaces and states |
 | `start_detection_rescan(paths=None, preview=True, apply=False, limit=None, resume=False)` | Start missed-face recovery job; `detection_rescan_status()`, `cancel_detection_rescan()`, `wait_detection_rescan()`, `reprocess_images(paths, preview=..., apply=...)` |
-| `get_face(face_id)` / `list_faces(limit, offset, sort_by=None, descending=False)` | Read metadata (no embeddings!), optionally sorted (`added_at`/`image_path`/`person_name`/`face_id`) |
-| `list_persons()` / `get_person(person_id)` / `faces_of_person(person_id)` | Person directory and their faces |
+| `get_face(face_id)` / `list_faces(limit, offset, sort_by=None, descending=False)` | Read metadata (no embeddings!), optionally sorted (`added_at`/`image_path`/`person_name`/`face_id`); filters `person_id`, `image_path`, `unnamed`, `include_hidden`; `list_faces_page(..., after=None)` returns the `page` metadata and `next_cursor` too |
+| `list_persons(query=None, limit=None, offset=0, sort="name", include_hidden=False)` / `list_persons_page(..., after=None)` | Person directory with search, sorting and cursor/offset pagination (`next_cursor`); records include name parts, birth date/place and notes |
+| `get_person(person_id)` / `person_with_faces(person_id)` / `faces_of_person(person_id)` | One person, person plus faces, or only their faces |
+| `update_person(person_id, updates, actor=...)` | Rename or update name parts, birth date/place and notes on all assigned faces (with assignment history) |
+| `merge_persons(source, target)` / `undo_person_merge(source, target, merged_at)` / `split_person_faces(person_id, face_ids)` | Reversible person merge, merge undo and face separation |
+| `hide_person(person_id)` / `restore_person(person_id)` / `person_stats(person_id)` | Hide or restore a person in default listings; per-person counters and dates |
+| `face_thumbnail(face_id, size=160)` / `person_thumbnail(person_id, size=160)` | JPEG bytes of the face crop or best reference face (size 16 to 1024), served through the persistent bounded thumbnail cache |
+| `media_faces(path)` / `media_batch(paths, include_faces=False)` / `media_for_persons(person_ids, match="any", limit=50, offset=0)` | Recognition status, people and faces per media file; batch lookup (up to 500 paths); media per person(s) |
+| `faces_changed_since(since, limit=500, after=None)` | Incremental sync feed of faces added or updated after an ISO timestamp; keyset `cursor`/`after` paging survives tied timestamps |
+| `deleted_faces_since(since, limit=500, after=None)` | Incremental sync feed of deletion tombstones (`deleted_at`, `face_id`) with keyset `cursor`/`after` |
+| `metadata_integrity(deep=False)` / `rebuild_metadata_index()` | Check the derived SQLite metadata index against vector + sidecar stores, or recreate it from them |
+| `thumbnail_cache_stats()` | Disk usage, size limit and hit/miss counters of the thumbnail cache |
+| `reprocess_face(face_id, apply=True)` | Request recognition/reprocessing for the face's media file |
+| `processing_status()` / `processing_errors(limit=50)` / `capabilities()` | Readiness, rescan progress, face counts, recorded processing errors, thumbnail cache stats and capability discovery |
 | `search_by_name(query)` | Faces by (partial) assigned person name |
-| `candidates_for_person(person_id, ...)` | Still-unassigned faces similar to this person (review candidates) |
+| `candidates_for_person(person_id, ...)` | Still-unassigned, non-hidden faces similar to this person (review candidates); uses up to five person prototypes per search instead of one search per assigned face |
 | `suggest_face_groups(threshold=None, min_size=1, limit=None, core_min_size=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign. A face without a similar unnamed face is a cluster of size one; pass `min_size=2` to return only repeated faces. `core_min_size` controls the DBSCAN-style density refinement (default 3; 1 disables it) |
 | `FaceService.cluster_embeddings(embeddings, threshold=0.35)` | Stateless clustering of arbitrary embedding vectors (greedy centroid, pure Python) |
 | `assign_name(face_id, full_name, actor=...)` / `remove_name(...)` / `delete_face(face_id)` | Maintenance |
@@ -135,19 +147,38 @@ only).
 | `POST /search/images` | multipart multiple `files` (+ fields as above) | merged `{"hits": […]}` |
 | `POST /search/embedding` | JSON `{"embedding": [0.1, …], "limit": 5}` | `{"hits": […]}` |
 | `GET /search/name?q=ada` | query `q` | `{"faces": […]}` |
-| `GET /persons` / `GET /persons/{person_id}` | – | person directory (404 unknown) |
+| `GET /persons?q=&limit=&offset=&sort=&include_hidden=` | query | `{"persons": [PersonRecord, …], "page": {total, offset, limit, has_more}}` |
+| `GET /persons/{person_id}` | – | person record (404 unknown) |
+| `PATCH /persons/{person_id}` | JSON `{"full_name": "…", "birth_date": "…", "notes": "…", "actor": "…"}` | rename or update profile fields (422 unknown/empty/invalid, 404 unknown) |
 | `GET /persons/{person_id}/faces` | – | `{"person": …, "faces": […]}` |
+| `GET /persons/{person_id}/media?limit=&offset=` | query | media files showing the person |
+| `GET /persons/{person_id}/stats` | – | face/image counts, first/last seen, average quality, recognition states |
+| `GET /persons/{person_id}/thumbnail?size=` | query | JPEG of the best reference face (size 16-1024; 404 unavailable) |
 | `GET /persons/{person_id}/candidates?limit=&min_similarity=` | query | `{"hits": […]}` unassigned similar faces |
+| `POST /persons/{person_id}/split` | JSON `{"face_ids": […], "actor": "…"}` | remove faces from a person |
+| `POST /persons/{person_id}/hide` / `POST /persons/{person_id}/restore` | JSON `{"actor": "…"}` (optional) | hide/restore in default listings |
+| `POST /persons/merge` | JSON `{"source_person_id": "…", "target_person_id": "…"}` | merge people; returns `merged_at` for undo |
+| `POST /persons/merge/undo` | JSON `{source_person_id, target_person_id, merged_at}` | restore source person and move faces back |
 | `GET /faces/groups?threshold=&margin=&min_size=&limit=&core_min_size=&weak_threshold=&k_neighbors=&neighbor_backend=&ivf_nlist=&ivf_nprobe=` | query | `{"clusters": [FaceCluster, …]}` (largest first); defaults: `min_size=1`, `core_min_size=3`, `neighbor_backend=auto` (IVF at >=50,000 faces), bounded singleton refinement on. Invalid combinations return 422. |
 | `POST /faces/assign` | JSON `{}` or `{"apply": false, "face_ids": […], "limit": N, "candidate_results": 80, "actor": "…", "policy": {…}}` | dry run by default; returns incremental decision/history/tier reports, identical shape for apply=true after writes |
 | `GET /faces/feedback` | – | learned `same`/`different` face pairs, counts and recent events (never embeddings or images) |
 | `POST /faces/feedback` | JSON `{"verdict": "same"|"different", "face_ids": ["…"], "other_face_ids": ["…"], "actor": "…"}` | teaches must-link/cannot-link constraints; `different` with `other_face_ids` blocks every pair between both groups; 404 for unknown face IDs, 422 for invalid input |
 | `DELETE /faces/feedback` | – | `{"cleared": true|false}` – forget all learned feedback |
 | `POST /cluster/embeddings` | JSON `{"embeddings": [[…]], "threshold": 0.35, "engine": "hybrid", "margin": 0.05, "core_min_size": 3, "min_size": 1}` | `{"clusters": [{cluster_id, indices, size}]}`; default deterministic hybrid engine, `engine="greedy"` keeps legacy centroid clustering |
-| `GET /faces?limit=&offset=&sort_by=&descending=` | query | `{"faces": [FaceRecord, …]}` |
+| `GET /faces?limit=&offset=&sort_by=&descending=&person_id=&image_path=&unnamed=&include_hidden=` | query | `{"faces": [FaceRecord, …], "page": {total, offset, limit, has_more}}` |
+| `GET /faces/changes?since=&limit=&after=` | query | faces added or updated since an ISO timestamp; keyset `cursor`/`after` paging (incremental sync) |
 | `GET /faces/{face_id}` | – | `FaceRecord` (404 unknown) |
+| `GET /faces/{face_id}/thumbnail?size=` | query | JPEG face crop (size 16-1024; 404 unavailable) |
 | `PUT /faces/{face_id}/name` | JSON `{"name": "…", "actor": "…"}` | `{face_id, person_id, name}` |
+| `DELETE /faces/{face_id}/name?actor=` | query | `{face_id, person_id: null, unassigned}` |
+| `POST /faces/{face_id}/reprocess` | JSON `{"apply": true}` (optional) | start reprocessing/rescan for the face's media file |
 | `DELETE /faces/{face_id}` | – | `{face_id, deleted}` |
+| `GET /media/faces?path=` | query | faces, people and counts for one file (422 without path) |
+| `POST /media/batch` | JSON `{"paths": […], "include_faces": false}` | per path: status (`indexed`/`unembedded_only`/`not_indexed`), counts, people; max 500 paths |
+| `GET /media?person_ids=a,b&match=any\|all&limit=&offset=` | query | media files showing one or more people |
+| `GET /capabilities` | – | detection/recognition capabilities plus service version, `api_versions` and feature flags |
+| `GET /processing/status` | – | health, pipeline compatibility, face counts, rescan job status |
+| `GET /processing/errors?limit=` | query | faces with recorded processing errors |
 | `GET /` / `GET /ping` | – | Immich ML identity (`{"message": "Immich ML"}`) / plain `pong` |
 | `POST /predict` | Immich multipart form: `entries` JSON + `image` file | Immich facial-recognition response (see below) |
 
@@ -171,6 +202,18 @@ curl -X POST http://127.0.0.1:8000/cluster/embeddings \
   -d '{"embeddings": [[0.9, 0.1], [0.88, 0.12], [0.1, 0.9]], "threshold": 0.35}'
 curl http://127.0.0.1:8000/persons
 ```
+
+### Versioned API, conditional requests and sync
+
+All REST endpoints above are available under the canonical `/v1` prefix
+(`/v1/persons`, `/v1/faces`, ...) and remain available at the legacy root
+paths. `GET /health` reports `api_version` (currently `1.3.0`). Successful
+`GET` JSON responses carry a weak `ETag`; send `If-None-Match` to receive
+`304 Not Modified`. `GET /v1/faces/changes?since=<ISO timestamp>` returns
+faces changed after a timestamp; pass the returned opaque `cursor` as
+`after` for the next page (keyset over change time and face id). See
+[API.md](API.md) for request/response examples, status codes and Nextcloud
+integration notes.
 
 ### Immich machine-learning compatibility
 
@@ -281,4 +324,8 @@ require user confirmation for name assignments.
 
 All options share the same index folder (`FACE_DATA_DIR`) as long as only
 **one** process writes to it at a time. Public API tests:
-`tests/test_face_service.py` (fake engine/store, HTTP TestClient).
+`tests/test_face_service.py` (fake engine/store, HTTP TestClient),
+`tests/test_service_api_v1.py` and `tests/test_store_scaling.py` (real local
+ChromaDB store with synthetic faces, HTTP TestClient, `/v1` parity and ETag
+checks), `tests/test_openapi_contract.py` (OpenAPI paths/methods and `/v1`
+aliases).

@@ -36,7 +36,11 @@ local ChromaDB collection and indexed image paths.
   optional attribute estimates, shared UI components.
 - **`app_pages/face_library.py`**, **`app_pages/people.py`**,
   **`app_pages/duplicates.py`** – local library, reviewed identity groups,
-  duplicate cleanup.
+  duplicate cleanup. The people overview reads the cached, face-id-free person
+  directory from the store instead of scanning all faces and copying every face
+  id into session state; face ids are fetched only when removing a name.
+  Thumbnails are served from the persistent disk cache, and face/group lists
+  stay paginated.
 - **`app_pages/processing.py`**, **`app_pages/web_import.py`** – local image
   intake, batch indexing, authorized web imports.
 - **`app_pages/settings.py`**, **`app_pages/database_statistics.py`** –
@@ -73,6 +77,31 @@ local ChromaDB collection and indexed image paths.
   - Multi-prototype person suggestions and quality-aware prototypes.
   - Learned feedback applied to grouping and person suggestions.
   - Merge/split review proposals computed from near-threshold groups.
+  - Scalable data access: targeted Chroma `where` lookups for a person or
+    media file instead of full metadata scans, chunked metadata streaming for
+    persons and name search, a cached person directory (face IDs excluded,
+    invalidated on every metadata write), bounded top-K heap sorting for face
+    pages (direct Chroma offset paging when unfiltered and unsorted), and
+    prototype-based candidate search (at most five vector queries per person).
+  - `face_core/detected_faces.py` keeps metadata-only detections in SQLite
+    and creates idempotent JSON expression indexes (`idx_detected_faces_person`,
+    `idx_detected_faces_image_person`) on open, so person and file lookups use
+    SQL instead of Python scans on existing databases without a data migration.
+- **`face_core/metadata_index.py`** - derived SQLite metadata index
+  (`face_metadata.db`) next to the vector store. It stores indexed scalar face
+  columns, deletion tombstones, a deduplicated per-person folded name table and
+  an optional FTS5 trigram search table. Sorted/filtered face pages, cursor
+  pagination, Unicode name search, change feeds and index diagnostics use it;
+  write-through hooks from the store and sidecar keep it synchronized, and
+  count/quick-check reconciliation rebuilds it from ChromaDB plus the sidecar
+  after crashes, schema upgrades or manual deletion. When disabled or broken
+  the store falls back to its bounded scans. See [DATABASE.md](DATABASE.md).
+- **`face_core/thumbnail_cache.py`** and **`face_core/ui_cache.py`** - a
+  persistent, size-bounded JPEG thumbnail cache (`data/thumbnails`) keyed by
+  source path, file size, mtime, crop box and size, with per-key locks so
+  concurrent requests generate one thumbnail. Streamlit keeps its in-session
+  `st.cache_data` layer on top and stores generated JPEGs in the disk cache;
+  HTTP thumbnails reuse the same cache and add ETag/304 validation.
 - **`face_core/image_quality_manager.py`** – image quality checks used by cleanup
   workflows.
 - **`scripts/fast_process.py`** – batch processing as a command-line tool.
@@ -84,9 +113,13 @@ local ChromaDB collection and indexed image paths.
 - **`face_service/`** – embeddable library + optional HTTP service for other
   applications: `FaceService` (`service.py`) wraps engine + store behind
   stable DTOs (`models.py`, without embeddings), `http_api.py` offers the
-  same operations via REST (FastAPI extra `service`), `immich_api.py` adds the
-  Immich-compatible `/predict` and `/ping` endpoints, `__main__.py` starts
-  the service. Details: [SERVICE.md](SERVICE.md).
+  same operations via REST (FastAPI extra `service`) under the canonical
+  `/v1` prefix and the legacy root paths, with OpenAPI tags, weak ETag
+  conditional requests for `GET` JSON responses, person/face management,
+  media batch lookup, incremental sync and administration endpoints;
+  `immich_api.py` adds the Immich-compatible `/predict` and `/ping`
+  endpoints, `__main__.py` starts the service. Details:
+  [SERVICE.md](SERVICE.md) and [API.md](API.md).
 
 ## Models and search
 
@@ -162,6 +195,8 @@ data/
   cluster_optimization_report.json  last optimization report
   cluster_optimization_checkpoint.json  reversible automatic optimization actions
   detected_faces.db  metadata-only detections without valid embeddings
+  face_metadata.db  derived SQLite metadata index (rebuildable, safe to delete)
+  thumbnails/  derived persistent thumbnail cache (bounded, safe to delete)
   detection_rescan_job.json  last missed-face rescan status
   detection_rescan_checkpoint.json  resumable rescan progress
   model_weights_sha256.json  optional local model-weight checksum baseline

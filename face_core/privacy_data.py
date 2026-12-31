@@ -80,6 +80,26 @@ def delete_local_biometric_data(
         index_cleared = index_cleared and int(store.collection.count()) == 0
         if not index_cleared:
             errors.append("The face index could not be fully cleared.")
+        try:
+            sidecar = getattr(store, "detected_face_store", None)
+            if sidecar is not None and int(sidecar.count()) != 0:
+                index_cleared = False
+                errors.append("The detected-face sidecar could not be fully cleared.")
+            metadata_index = getattr(store, "_metadata_index", None)
+            if metadata_index is not None:
+                counts = metadata_index.source_counts()
+                if any(int(value or 0) for value in counts.values()):
+                    index_cleared = False
+                    errors.append("The derived metadata index could not be fully cleared.")
+                elif getattr(store, "_metadata_index_last_error", None):
+                    index_cleared = False
+                    errors.append(
+                        "The derived metadata index clear reported an error: "
+                        + str(store._metadata_index_last_error)
+                    )
+        except Exception as exc:  # noqa: BLE001 - report incomplete deletion
+            index_cleared = False
+            errors.append(f"Could not verify derived metadata deletion: {exc}")
 
         def record_file_error(path: Path, action: str) -> None:
             try:
@@ -170,11 +190,17 @@ def delete_local_biometric_data(
     finally:
         # Clear in-memory copies even when one filesystem removal fails.
         try:
+            from face_core.thumbnail_cache import clear_all_caches
+
+            clear_all_caches()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Could not clear thumbnail cache: {exc}")
+        try:
             from face_core.ui_cache import clear_thumbnail_cache
 
             clear_thumbnail_cache()
         except Exception as exc:  # noqa: BLE001
-            errors.append(f"Could not clear thumbnail cache: {exc}")
+            errors.append(f"Could not clear UI thumbnail cache: {exc}")
         if store is not None:
             try:
                 store.invalidate_stats_cache()

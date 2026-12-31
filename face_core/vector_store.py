@@ -8,6 +8,7 @@ os.environ['CHROMA_CLIENT_DISABLE_TELEMETRY'] = 'True'
 os.environ['CHROMA_DISABLE_TELEMETRY'] = '1'
 
 import chromadb
+import heapq
 import numpy as np
 from pathlib import Path
 from typing import Iterable, List, Dict, Any, Optional, Tuple
@@ -19,6 +20,15 @@ import threading
 from datetime import datetime
 import uuid
 
+from face_core.metadata_index import (
+    METADATA_INDEX_FILENAME,
+    FaceMetadataIndex,
+    SORT_COLUMNS,
+    build_row,
+    decode_cursor,
+    encode_cursor,
+    validate_iso_timestamp,
+)
 from face_core.config import (
     VECTOR_DB_PATH,
     COLLECTION_NAME,
@@ -257,6 +267,11 @@ def _chroma_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
     for key, value in (metadata or {}).items():
         if isinstance(value, (list, tuple, dict)):
             clean[key] = json.dumps(value, default=str)
+        elif isinstance(value, (float, np.floating)):
+            # ChromaDB stores metadata numbers as float32. Round once before
+            # writing both ChromaDB and the derived SQLite index so the two
+            # copies compare equal in deep integrity checks.
+            clean[key] = float(np.float32(value))
         else:
             clean[key] = value
     return clean
@@ -384,6 +399,18 @@ class FaceDeletionError(RuntimeError):
         self.errors = list(errors or [])
 
 
+class _ReverseOrder:
+    """Wrap a sort key so a min-heap keeps the largest retained keys."""
+
+    __slots__ = ("key",)
+
+    def __init__(self, key: Any) -> None:
+        self.key = key
+
+    def __lt__(self, other: "_ReverseOrder") -> bool:
+        return self.key > other.key
+
+
 class FaceVectorStore:
     """
     Vector database for storing and searching face embeddings
@@ -398,10 +425,23 @@ class FaceVectorStore:
         self._stats_cache = None
         self._last_face_count = None
         self._cache_timestamp = None
+        # Person directory cache (no face ids, keyed by collection size).
+        self._people_cache_lock = threading.RLock()
+        self._persons_cache: Optional[List[Dict[str, Any]]] = None
+        self._persons_cache_count: Optional[int] = None
         self._pipeline_status_cache = None
         self._embedding_pipeline_version = active_embedding_pipeline_version()
         self._embedding_pipeline_metadata = active_embedding_pipeline_metadata()
         self._detected_face_sidecar: Optional[DetectedFaceStore] = None
+        # Monotonic write revision used for cheap conditional-request tokens.
+        self._revision = 0
+        self._revision_lock = threading.Lock()
+        self._metadata_index: Optional[FaceMetadataIndex] = None
+        self._metadata_index_last_error: Optional[str] = None
+        self._metadata_index_enabled = (
+            os.environ.get("FACE_METADATA_INDEX", "on").strip().lower()
+            not in {"0", "off", "false", "no"}
+        )
         
         # Check for cache reset marker
         self._check_cache_reset_marker()
@@ -436,13 +476,157 @@ class FaceVectorStore:
             )
             logger.info(f"Created new collection: {collection_name}")
 
+        self._init_metadata_index()
+
+    # -- derived SQLite metadata index -----------------------------------------
+    def _scoped_store_filename(self, default_name: str) -> str:
+        """Keep the default filename, suffix other collections by name."""
+        if str(self.collection_name) == str(COLLECTION_NAME):
+            return default_name
+        safe = "".join(
+            ch if ch.isalnum() or ch in {"_", "-", "."} else "_"
+            for ch in str(self.collection_name)
+        ).strip(".")
+        safe = safe[:64] or "collection"
+        stem, dot, extension = default_name.rpartition(".")
+        if not dot:
+            return f"{default_name}_{safe}"
+        return f"{stem}_{safe}.{extension}"
+
+    def _metadata_index_path(self) -> Path:
+        base = Path(self.db_path).expanduser().resolve()
+        directory = base.parent if base.suffix else base
+        return directory / self._scoped_store_filename(METADATA_INDEX_FILENAME)
+
+    def metadata_index_available(self) -> bool:
+        """Whether this store currently uses the derived metadata index."""
+        return self._metadata_index is not None
+
+    def _init_metadata_index(self) -> None:
+        """Open the derived metadata index and reconcile it with the stores."""
+        if not self._metadata_index_enabled:
+            return
+        try:
+            index = FaceMetadataIndex(self._metadata_index_path())
+            self._metadata_index = index
+            sidecar = self.detected_face_store
+            sidecar.set_change_callback(self._on_sidecar_change)
+            index.ensure_synced(
+                vector_count=int(self.collection.count()),
+                sidecar_count=int(sidecar.count()),
+                rebuild=lambda: index.rebuild(
+                    self._iter_metadata_chunks(), sidecar.get_all_faces_metadata()
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - scans stay available as fallback
+            logger.warning("Metadata index unavailable; using store scans: %s", exc)
+            self._metadata_index = None
+            self._metadata_index_last_error = str(exc)
+
+    def _on_sidecar_change(self, action: str, payload: Dict[str, Any]) -> None:
+        """Keep the derived metadata index in sync with sidecar writes."""
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            if action == "upsert":
+                rows = payload.get("rows") or []
+                index.upsert_many((str(fid), meta, "sidecar") for fid, meta in rows)
+            elif action == "update":
+                index.upsert_one(str(payload.get("face_id") or ""), payload.get("metadata") or {}, "sidecar")
+            elif action in {"delete", "clear"}:
+                face_ids = [
+                    str(face_id) for face_id in (payload.get("face_ids") or [])
+                    if str(face_id)
+                ]
+                if face_ids:
+                    # A sidecar row can be removed while the same face ID still
+                    # lives in ChromaDB (re-indexing deletes old sidecar rows
+                    # after writing the new vectors). Never drop or tombstone
+                    # an ID that the vector store still owns.
+                    try:
+                        present = set(self._vector_ids_present(face_ids))
+                    except Exception as exc:  # noqa: BLE001 - skip unsafe delete
+                        logger.warning(
+                            "Metadata index sidecar sync skipped delete; "
+                            "could not check vector store: %s", exc,
+                        )
+                        return
+                    remaining = [
+                        face_id for face_id in face_ids if face_id not in present
+                    ]
+                    if present:
+                        # Refresh retained rows from the authoritative vector
+                        # metadata so a stale sidecar copy cannot linger.
+                        try:
+                            fetched = self.collection.get(
+                                ids=list(present), include=["metadatas"]
+                            )
+                            vector_rows = [
+                                (str(face_id), dict(metadata or {}), "vector")
+                                for face_id, metadata in zip(
+                                    fetched.get("ids") or [],
+                                    fetched.get("metadatas") or [],
+                                )
+                            ]
+                            if vector_rows:
+                                index.upsert_many(vector_rows)
+                        except Exception as exc:  # noqa: BLE001 - leave fresh row
+                            logger.warning(
+                                "Metadata index sidecar sync could not refresh "
+                                "vector rows: %s", exc,
+                            )
+                    if remaining:
+                        index.delete_faces(
+                            remaining, tombstone=(action == "delete")
+                        )
+        except Exception as exc:  # noqa: BLE001 - observer failures are logged
+            logger.warning("Metadata index sidecar sync failed (%s): %s", action, exc)
+            return
+        self.invalidate_stats_cache()
+
+    def _index_upsert_many(self, rows: Iterable[Tuple[str, Dict[str, Any], str]]) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.upsert_many(rows)
+        except Exception as exc:  # noqa: BLE001 - source store stays authoritative
+            logger.warning("Metadata index upsert failed: %s", exc)
+
+    def _index_delete(self, face_ids: Iterable[str], *, tombstone: bool = True) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.delete_faces(face_ids, tombstone=tombstone)
+        except Exception as exc:  # noqa: BLE001 - source store stays authoritative
+            logger.warning("Metadata index delete failed: %s", exc)
+
+    def _metadata_index_clear(self, *, clear_tombstones: bool = True) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.clear_all(clear_tombstones=clear_tombstones)
+            self._metadata_index_last_error = None
+        except Exception as exc:  # noqa: BLE001 - recorded for privacy checks
+            self._metadata_index_last_error = str(exc)
+            logger.warning("Metadata index clear failed: %s", exc)
+
+    def get_revision(self) -> int:
+        """Return a counter that changes on every store mutation."""
+        return int(self._revision)
+
     @property
     def detected_face_store(self) -> DetectedFaceStore:
         """Lazy sidecar store for detected faces without valid embeddings."""
         if self._detected_face_sidecar is None:
             base = Path(self.db_path).expanduser().resolve()
             sidecar_dir = base.parent if base.suffix else base
-            self._detected_face_sidecar = DetectedFaceStore(sidecar_dir / SIDECAR_FILENAME)
+            self._detected_face_sidecar = DetectedFaceStore(
+                sidecar_dir / self._scoped_store_filename(SIDECAR_FILENAME)
+            )
         return self._detected_face_sidecar
 
     def store_detected_faces(self, image_path: str, faces: List[Dict[str, Any]]) -> int:
@@ -642,12 +826,14 @@ class FaceVectorStore:
             }
             
             # Add or replace the row; re-adding a face must not fail.
+            stored_metadata = _chroma_metadata(full_metadata)
             self.collection.upsert(
                 embeddings=[embedding_list],
-                metadatas=[_chroma_metadata(full_metadata)],
+                metadatas=[stored_metadata],
                 ids=[face_id]
             )
             self._mark_pipeline_write()
+            self._index_upsert_many([(face_id, stored_metadata, "vector")])
             self.invalidate_stats_cache()
             
             return True
@@ -723,6 +909,10 @@ class FaceVectorStore:
             self._mark_pipeline_write()
 
             self._delete_stale_faces_for_images(image_paths, set(face_ids))
+            self._index_upsert_many(
+                (str(face_id), metadata, "vector")
+                for face_id, metadata in zip(face_ids, full_metadatas)
+            )
             self.invalidate_stats_cache()
             
             logger.info(f"Wrote {len(face_ids)} face embeddings to vector store")
@@ -775,6 +965,7 @@ class FaceVectorStore:
             self.collection.delete(ids=stale[start:start + 500])
         if stale:
             self._pipeline_status_cache = None
+            self._index_delete(stale, tombstone=True)
         return len(stale)
 
     def prune_missing_faces(self, root_directory: Optional[str | Path] = None) -> int:
@@ -1180,10 +1371,7 @@ class FaceVectorStore:
                     'metadata': results['metadatas'][0]
                 }
 
-            self._detected_face_sidecar = self._detected_face_sidecar or DetectedFaceStore(
-                (Path(self.db_path).expanduser().resolve().parent if Path(self.db_path).suffix else Path(self.db_path).expanduser().resolve()) / SIDECAR_FILENAME
-            )
-            sidecar_face = self._detected_face_sidecar.get_face(face_id)
+            sidecar_face = self.detected_face_store.get_face(face_id)
             return sidecar_face
             
         except Exception as e:
@@ -1208,7 +1396,10 @@ class FaceVectorStore:
                 return False
 
             if existing_face.get('embedding') is None:
-                return self.detected_face_store.update_face_metadata(face_id, metadata)
+                updated = self.detected_face_store.update_face_metadata(face_id, metadata)
+                if updated:
+                    self.invalidate_stats_cache()
+                return updated
             
             # Update metadata
             updated_metadata = {
@@ -1218,10 +1409,15 @@ class FaceVectorStore:
             }
             
             # Update in collection
+            stored_metadata = _chroma_metadata(updated_metadata)
             self.collection.update(
                 ids=[face_id],
-                metadatas=[_chroma_metadata(updated_metadata)]
+                metadatas=[stored_metadata]
             )
+            self._index_upsert_many([(face_id, stored_metadata, "vector")])
+            # Names and other metadata changed: drop cached statistics and the
+            # person directory so list endpoints never serve stale values.
+            self.invalidate_stats_cache()
             
             return True
             
@@ -1251,21 +1447,27 @@ class FaceVectorStore:
                 metadatas = rows.get("metadatas") or []
                 merged_ids: List[str] = []
                 merged_metadatas: List[Dict[str, Any]] = []
+                pending_index: List[Tuple[str, Dict[str, Any], str]] = []
                 for row_id, metadata in zip(row_ids, metadatas):
                     change = updates.get(str(row_id))
                     if not change:
                         continue
-                    merged_ids.append(str(row_id))
-                    merged_metadatas.append(_chroma_metadata({
+                    stored = _chroma_metadata({
                         **(metadata or {}),
                         **change,
                         "updated_at": now,
-                    }))
+                    })
+                    merged_ids.append(str(row_id))
+                    merged_metadatas.append(stored)
+                    pending_index.append((str(row_id), stored, "vector"))
                 if merged_ids:
                     self.collection.update(
                         ids=merged_ids, metadatas=merged_metadatas
                     )
+                    self._index_upsert_many(pending_index)
                     updated += len(merged_ids)
+            if updated:
+                self.invalidate_stats_cache()
             return updated
         except Exception as exc:  # noqa: BLE001 - batch update must report failure
             logger.error(f"Error updating face metadata batch: {exc}")
@@ -1282,11 +1484,17 @@ class FaceVectorStore:
         except Exception as exc:  # noqa: BLE001 - deletion already enforced
             logger.warning("Could not prune feedback for deleted faces: %s", exc)
         try:
+            from face_core.thumbnail_cache import clear_all_caches
+
+            clear_all_caches()
+        except Exception as exc:  # noqa: BLE001 - cache clearing is best effort
+            logger.debug("Could not clear thumbnail cache: %s", exc)
+        try:
             from face_core.ui_cache import clear_thumbnail_cache
 
             clear_thumbnail_cache()
         except Exception as exc:  # noqa: BLE001 - UI may not be installed
-            logger.debug("Could not clear thumbnail cache: %s", exc)
+            logger.debug("Could not clear UI thumbnail cache: %s", exc)
 
     def _vector_ids_present(self, ids: Iterable[str]) -> List[str]:
         wanted = [str(face_id) for face_id in ids if str(face_id)]
@@ -1363,6 +1571,7 @@ class FaceVectorStore:
                 errors=errors,
             )
         if existed:
+            self._index_delete([face_id], tombstone=True)
             logger.info(f"Deleted face {face_id}")
         return existed
     
@@ -1436,14 +1645,21 @@ class FaceVectorStore:
                 errors=errors,
             )
         if removed_ids:
+            self._index_delete(removed_ids, tombstone=True)
             logger.info(f"Deleted {len(removed_ids)} face(s) for image {image_path}")
         return len(removed_ids)
 
     def invalidate_stats_cache(self) -> None:
         """Drop the in-memory and on-disk statistics cache."""
+        with self._revision_lock:
+            self._revision = int(getattr(self, "_revision", 0)) + 1
         self._stats_cache = None
         self._last_face_count = None
         self._cache_timestamp = None
+        with self._people_cache_lock:
+            self._persons_cache = None
+            self._persons_cache_count = None
+            self._persons_cache_index_revision = None
         try:
             self._stats_cache_file().unlink(missing_ok=True)
         except OSError as exc:
@@ -1696,6 +1912,8 @@ class FaceVectorStore:
                 self.detected_face_store.clear()
             except Exception as sidecar_exc:  # noqa: BLE001
                 logger.warning("Could not clear detected-face sidecar: %s", sidecar_exc)
+            self._metadata_index_last_error = None
+            self._metadata_index_clear(clear_tombstones=True)
             self.invalidate_stats_cache()
             
             logger.info(f"Cleared collection {self.collection_name}")
@@ -2503,196 +2721,1143 @@ class FaceVectorStore:
         return result
     
     def get_faces_by_person_id(self, person_id: str) -> List[Dict[str, Any]]:
-        """
-        Get all faces assigned to a specific person
-        
-        Args:
-            person_id: Person identifier
-            
-        Returns:
-            List of face dictionaries
+        """Return all faces assigned to a person (metadata only).
+
+        Uses a targeted metadata lookup instead of reading every face in the
+        collection. Legacy rows that store a person id in list-string form are
+        found through a chunked fallback when the person exists in the
+        directory. Metadata-only detections from the SQLite sidecar are
+        appended through an indexed query.
         """
         try:
-            logger.info(f"Getting faces for person {person_id}")
-            
-            # Use ChromaDB's where clause to filter by person_id directly
-            # This is much more efficient than manual iteration
             target_person_id = str(person_id).strip()
-            
+            if not target_person_id:
+                return []
             results = self.collection.get(
                 where={"person_id": target_person_id},
-                include=['metadatas']
+                include=["metadatas"],
             )
-            
-            faces = []
-            if results and results.get('metadatas'):
-                for i, metadata in enumerate(results['metadatas']):
-                    try:
-                        # Safely get embedding - check if embeddings exist and has correct index
-                        embedding = None
-                        embeddings_data = results.get('embeddings')
-                        if embeddings_data is not None and isinstance(embeddings_data, (list, np.ndarray)) and i < len(embeddings_data):
-                            embedding = embeddings_data[i]
-                        
-                        face_data = {
-                            'face_id': results['ids'][i],
-                            'metadata': metadata,
-                            'embedding': embedding
-                        }
-                        faces.append(face_data)
-                    except Exception as e:
-                        logger.warning(f"Skipping face at index {i}: {e}")
+            faces: List[Dict[str, Any]] = []
+            ids = results.get("ids") or []
+            for index, metadata in enumerate(results.get("metadatas") or []):
+                meta = dict(metadata or {})
+                if self._clean_person_id(meta.get("person_id")) != target_person_id:
+                    continue
+                face_id = str(meta.get("face_id") or (ids[index] if index < len(ids) else ""))
+                if not face_id:
+                    continue
+                faces.append({"face_id": face_id, "metadata": meta, "embedding": None})
+            if not faces and self._person_in_directory(target_person_id):
+                known = set()
+                for face_id, metadata in self._iter_metadata_chunks():
+                    if self._clean_person_id(metadata.get("person_id")) != target_person_id:
                         continue
-                        
+                    if face_id in known:
+                        continue
+                    known.add(face_id)
+                    faces.append({"face_id": face_id, "metadata": metadata, "embedding": None})
             known_ids = {str(face.get("face_id")) for face in faces}
             for row in self.detected_face_store.get_faces_by_person_id(target_person_id):
                 if str(row.get("face_id")) not in known_ids:
                     faces.append(row)
-            logger.info(f"Found {len(faces)} faces for person {person_id}")
             return faces
-            
         except Exception as e:
             logger.error(f"Error getting faces for person {person_id}: {e}")
             return []
-    
-    def get_all_persons(self) -> List[Dict[str, Any]]:
-        """
-        Get all unique persons in the database with enhanced debugging
-        
-        Returns:
-            List of person dictionaries with names and face counts
+
+    # -- chunked scanning and person helpers -----------------------------------
+    @staticmethod
+    def _clean_person_id(raw: Any) -> str:
+        """Normalise a stored ``person_id`` (handles legacy array strings)."""
+        if raw is None:
+            return ""
+        person_id = str(raw).strip()
+        if person_id.startswith("[") and person_id.endswith("]"):
+            inner = person_id[1:-1].strip()
+            if inner:
+                person_id = (
+                    inner.split(",")[0].strip().strip("'\"")
+                    if "," in inner
+                    else inner.strip("'\"")
+                )
+        if not person_id or person_id in {"None", "null", "nan"}:
+            return ""
+        return person_id
+
+    @classmethod
+    def _person_entry(
+        cls,
+        person_id: str,
+        metadata: Dict[str, Any],
+        *,
+        include_face_ids: bool = True,
+    ) -> Dict[str, Any]:
+        first_name = metadata.get("first_name", "") or ""
+        middle_names = metadata.get("middle_names", "") or ""
+        last_name = metadata.get("last_name", "") or ""
+        parts = [
+            str(part).strip()
+            for part in (first_name, middle_names, last_name)
+            if str(part).strip()
+        ]
+        full_name = " ".join(parts) if parts else str(metadata.get("full_name") or "").strip()
+        entry: Dict[str, Any] = {
+            "person_id": person_id,
+            "first_name": first_name,
+            "middle_names": middle_names,
+            "last_name": last_name,
+            "full_name": full_name or "Unknown person",
+            "birth_date": metadata.get("birth_date", "") or "",
+            "birth_place": metadata.get("birth_place", "") or "",
+            "notes": metadata.get("notes", "") or "",
+            "face_count": 0,
+        }
+        if include_face_ids:
+            entry["face_ids"] = []
+        return entry
+
+    def _iter_metadata_chunks(
+        self,
+        chunk_size: int = 2000,
+        *,
+        include: Optional[List[str]] = None,
+    ):
+        """Yield ``(face_id, metadata)`` pairs in bounded chunks.
+
+        Reading the whole collection in one ``collection.get`` call allocates
+        every metadata row at once. Streaming fixed-size chunks keeps memory
+        bounded by the chunk size instead of the library size.
         """
         try:
-            logger.info("Getting all persons from database")
-            
-            # Get all faces with person_id metadata
-            results = self.collection.get(
-                include=['metadatas']
-            )
-            
-            persons = {}
-            person_ids_found = []  # Debug list
-            
-            if results and results.get('ids') and results.get('metadatas'):
-                total_faces = len(results['metadatas'])
-                logger.info(f"Processing {total_faces} faces for person extraction")
-                
-                for i, metadata in enumerate(results['metadatas']):
-                    try:
-                        # Debug: Show sample metadata for first few faces
-                        if i < 3:
-                            logger.debug(f"Face {i} metadata keys: {list(metadata.keys())}")
-                            if 'person_id' in metadata:
-                                logger.debug(f"Face {i} person_id raw: {metadata['person_id']} (type: {type(metadata['person_id'])})")
-                        
-                        # Check if this face has a person assigned
-                        if 'person_id' not in metadata:
-                            continue
-                            
-                        raw_person_id = metadata['person_id']
-                        
-                        # Skip None values
-                        if raw_person_id is None:
-                            continue
-                        
-                        # Convert to string and clean
-                        person_id = str(raw_person_id).strip()
-                        
-                        # Handle array-like strings (from ChromaDB serialization issues)
-                        if person_id.startswith('[') and person_id.endswith(']'):
-                            inner_content = person_id[1:-1].strip()
-                            if inner_content:
-                                # Remove quotes and take first value if comma separated
-                                if ',' in inner_content:
-                                    person_id = inner_content.split(',')[0].strip().strip("'\"")
-                                else:
-                                    person_id = inner_content.strip("'\"")
-                        
-                        # Skip invalid values
-                        if not person_id or person_id in ["None", "null", "", "nan"]:
-                            continue
-                        
-                        # Track found person IDs for debugging
-                        if person_id not in person_ids_found:
-                            person_ids_found.append(person_id)
-                            logger.debug(f"Found person ID: {person_id}")
-                        
-                        # Add or update person
-                        if person_id not in persons:
-                            # Build full name from components
-                            first_name = metadata.get('first_name', '')
-                            middle_names = metadata.get('middle_names', '')
-                            last_name = metadata.get('last_name', '')
-                            
-                            # Create full name
-                            name_parts = [p.strip() for p in [first_name, middle_names, last_name] if p.strip()]
-                            full_name = ' '.join(name_parts) if name_parts else 'Unknown person'
-                            
-                            persons[person_id] = {
-                                'person_id': person_id,
-                                'first_name': first_name,
-                                'middle_names': middle_names,
-                                'last_name': last_name,
-                                'full_name': full_name,
-                                'birth_date': metadata.get('birth_date', ''),
-                                'birth_place': metadata.get('birth_place', ''),
-                                'notes': metadata.get('notes', ''),
-                                'face_count': 0,
-                                'face_ids': []
-                            }
-                        
-                        persons[person_id]['face_count'] += 1
-                        persons[person_id]['face_ids'].append(results['ids'][i])
-                    
-                    except Exception as e:
-                        logger.debug(f"Skipping person at index {i}: {e}")
-                        continue
-                
-                # Debug output
-                logger.info(f"Person IDs found: {person_ids_found}")
+            total = int(self.collection.count())
+        except Exception:  # noqa: BLE001 - an unreadable index yields no rows
+            return
+        if total <= 0:
+            return
+        chunk_size = max(1, int(chunk_size))
+        offset = 0
+        fields = ["metadatas"] if include is None else include
+        while offset < total:
+            want = min(chunk_size, total - offset)
+            try:
+                chunk = self.collection.get(
+                    limit=want, offset=offset, include=fields
+                )
+            except Exception as exc:  # noqa: BLE001 - partial scan is reported
+                logger.warning("Metadata scan stopped at offset %d: %s", offset, exc)
+                return
+            ids = chunk.get("ids") or []
+            metadatas = chunk.get("metadatas") or []
+            if not ids and not metadatas:
+                return
+            for index, raw_metadata in enumerate(metadatas):
+                metadata = dict(raw_metadata or {})
+                face_id = str(ids[index]) if index < len(ids) and ids[index] else ""
+                if not face_id:
+                    face_id = str(metadata.get("face_id") or "")
+                if not face_id:
+                    continue
+                yield face_id, metadata
+            if len(ids) < want:
+                return
+            offset += max(1, len(ids))
 
-            # Include manually named metadata-only detections in person lists.
-            for row in self.detected_face_store.get_all_faces_metadata():
-                metadata = row.get("metadata") or {}
-                person_id = str(metadata.get("person_id") or "").strip()
+    def get_person_directory(self, *, include_hidden: bool = False) -> List[Dict[str, Any]]:
+        """Return person summaries (no face ids), cached until a write.
+
+        The directory is one small record per named person, so caching it
+        avoids re-reading every face metadata on each page or API call. The
+        cache is guarded by a lock and dropped whenever this store writes
+        faces or identity data.
+        """
+        with self._people_cache_lock:
+            try:
+                count = int(self.collection.count()) + int(self.detected_face_store.count())
+            except Exception:  # noqa: BLE001 - cache key unknown, rebuild below
+                count = -1
+            cached = self._persons_cache
+            index_revision = -1
+            if self._metadata_index is not None:
+                try:
+                    index_revision = self._metadata_index.write_revision()
+                except Exception:  # noqa: BLE001 - cache key falls back below
+                    index_revision = -1
+            if (
+                cached is not None
+                and count >= 0
+                and self._persons_cache_count == count
+                and getattr(self, "_persons_cache_index_revision", -1) == index_revision
+            ):
+                persons = cached
+            else:
+                persons_map: Dict[str, Dict[str, Any]] = {}
+                hidden_counts: Dict[str, int] = {}
+                for _face_id, metadata in self._iter_metadata_chunks():
+                    person_id = self._clean_person_id(metadata.get("person_id"))
+                    if not person_id:
+                        continue
+                    entry = persons_map.get(person_id)
+                    if entry is None:
+                        entry = self._person_entry(person_id, metadata, include_face_ids=False)
+                        persons_map[person_id] = entry
+                    entry["face_count"] += 1
+                    if metadata.get("hidden"):
+                        hidden_counts[person_id] = hidden_counts.get(person_id, 0) + 1
+                for row in self.detected_face_store.get_all_faces_metadata():
+                    metadata = row.get("metadata") or {}
+                    person_id = self._clean_person_id(metadata.get("person_id"))
+                    if not person_id:
+                        continue
+                    entry = persons_map.get(person_id)
+                    if entry is None:
+                        entry = self._person_entry(person_id, metadata, include_face_ids=False)
+                        persons_map[person_id] = entry
+                    entry["face_count"] += 1
+                    if metadata.get("hidden"):
+                        hidden_counts[person_id] = hidden_counts.get(person_id, 0) + 1
+                persons = []
+                for person_id, entry in persons_map.items():
+                    entry["hidden"] = bool(
+                        entry["face_count"] > 0
+                        and hidden_counts.get(person_id, 0) == entry["face_count"]
+                    )
+                    persons.append(entry)
+                self._persons_cache = persons
+                self._persons_cache_count = count
+                self._persons_cache_index_revision = index_revision
+            if include_hidden:
+                return [dict(person) for person in persons]
+            return [dict(person) for person in persons if not person.get("hidden")]
+
+    def _person_in_directory(self, person_id: str) -> bool:
+        """Whether a person id is listed in the (cached) person directory."""
+        try:
+            return any(
+                person.get("person_id") == person_id
+                for person in self.get_person_directory(include_hidden=True)
+            )
+        except Exception:  # noqa: BLE001 - no fallback when the directory fails
+            return False
+
+    def get_person_by_id(self, person_id: str) -> Optional[Dict[str, Any]]:
+        """Return one named person with their face ids, or ``None``."""
+        target = self._clean_person_id(person_id)
+        if not target:
+            return None
+        entry: Optional[Dict[str, Any]] = None
+        hidden_faces = 0
+
+        def add_face(face_id: str, metadata: Dict[str, Any]) -> None:
+            nonlocal entry, hidden_faces
+            if entry is None:
+                entry = self._person_entry(target, metadata)
+            if face_id:
+                entry["face_count"] += 1
+                entry["face_ids"].append(face_id)
+            if metadata.get("hidden"):
+                hidden_faces += 1
+
+        try:
+            results = self.collection.get(
+                where={"person_id": target}, include=["metadatas"]
+            )
+            source_rows = list(
+                zip(
+                    results.get("ids") or [],
+                    results.get("metadatas") or [],
+                )
+            )
+        except Exception:  # noqa: BLE001 - fall back to a chunked scan
+            source_rows = [
+                (face_id, metadata)
+                for face_id, metadata in self._iter_metadata_chunks()
+                if self._clean_person_id(metadata.get("person_id")) == target
+            ]
+        for index, row in enumerate(source_rows):
+            metadata = dict(row[1] or {})
+            if self._clean_person_id(metadata.get("person_id")) != target:
+                continue
+            candidate_id = str(row[0] or "") if not isinstance(row[0], str) else row[0]
+            face_id = str(metadata.get("face_id") or candidate_id or "")
+            add_face(face_id, metadata)
+        if entry is None and self._person_in_directory(target):
+            # Legacy rows can hold person ids in list-string form, which the
+            # exact Chroma ``where`` filter cannot match.
+            for face_id, metadata in self._iter_metadata_chunks():
+                if self._clean_person_id(metadata.get("person_id")) != target:
+                    continue
+                add_face(face_id, metadata)
+        for row in self.detected_face_store.get_faces_by_person_id(target):
+            add_face(str(row.get("face_id") or ""), dict(row.get("metadata") or {}))
+        if entry is None:
+            return None
+        entry["hidden"] = bool(entry["face_count"] > 0 and hidden_faces == entry["face_count"])
+        return entry
+
+    def get_all_persons(self) -> List[Dict[str, Any]]:
+        """Get all unique named persons with their face ids (chunked scan)."""
+        try:
+            persons: Dict[str, Dict[str, Any]] = {}
+            for face_id, metadata in self._iter_metadata_chunks():
+                person_id = self._clean_person_id(metadata.get("person_id"))
                 if not person_id:
                     continue
-                if person_id not in persons:
-                    first_name = metadata.get("first_name", "")
-                    middle_names = metadata.get("middle_names", "")
-                    last_name = metadata.get("last_name", "")
-                    name_parts = [p.strip() for p in [first_name, middle_names, last_name] if p and str(p).strip()]
-                    full_name = " ".join(name_parts) if name_parts else (metadata.get("full_name") or "Unknown person")
-                    persons[person_id] = {
-                        "person_id": person_id,
-                        "first_name": first_name,
-                        "middle_names": middle_names,
-                        "last_name": last_name,
-                        "full_name": full_name,
-                        "birth_date": metadata.get("birth_date", ""),
-                        "birth_place": metadata.get("birth_place", ""),
-                        "notes": metadata.get("notes", ""),
-                        "face_count": 0,
-                        "face_ids": [],
-                    }
-                persons[person_id]["face_count"] += 1
-                persons[person_id]["face_ids"].append(str(row.get("face_id") or ""))
-
-            persons_list = list(persons.values())
-            logger.info(f"Found {len(persons_list)} unique persons")
-            
-            # Additional debug for first person
-            if persons_list:
-                first_person = persons_list[0]
-                logger.debug(f"First person: {first_person['full_name']} with {first_person['face_count']} faces")
-            
-            return persons_list
-            
+                entry = persons.get(person_id)
+                if entry is None:
+                    entry = self._person_entry(person_id, metadata)
+                    persons[person_id] = entry
+                entry["face_count"] += 1
+                entry["face_ids"].append(face_id)
+            for row in self.detected_face_store.get_all_faces_metadata():
+                metadata = row.get("metadata") or {}
+                person_id = self._clean_person_id(metadata.get("person_id"))
+                if not person_id:
+                    continue
+                entry = persons.get(person_id)
+                if entry is None:
+                    entry = self._person_entry(person_id, metadata)
+                    persons[person_id] = entry
+                entry["face_count"] += 1
+                entry["face_ids"].append(str(row.get("face_id") or ""))
+            logger.debug("Found %d unique persons", len(persons))
+            return list(persons.values())
         except Exception as e:
             logger.error(f"Error getting all persons: {e}")
-            import traceback
-            logger.error(f"Full traceback: {traceback.format_exc()}")
             return []
+
+    def _iter_face_rows(self, *, include_hidden: bool = False, person_id: Optional[str] = None):
+        """Yield ``(face_id, metadata)`` rows from the vector and sidecar stores."""
+        if person_id is not None:
+            for row in self.get_faces_by_person_id(person_id):
+                metadata = row.get("metadata") or {}
+                if metadata.get("hidden") and not include_hidden:
+                    continue
+                yield str(row.get("face_id") or ""), metadata
+            return
+        for face_id, metadata in self._iter_metadata_chunks():
+            if metadata.get("hidden") and not include_hidden:
+                continue
+            yield face_id, metadata
+        for row in self.detected_face_store.get_all_faces_metadata():
+            metadata = row.get("metadata") or {}
+            if metadata.get("hidden") and not include_hidden:
+                continue
+            yield str(row.get("face_id") or ""), metadata
+
+    @staticmethod
+    def _face_sort_key(face_id: str, metadata: Dict[str, Any], sort_by: Optional[str]) -> Tuple[str, str]:
+        if sort_by == "added_at":
+            return (str(metadata.get("added_at") or ""), face_id)
+        if sort_by == "image_path":
+            return (str(metadata.get("image_path") or ""), face_id)
+        if sort_by == "person_name":
+            return (str(metadata.get("full_name") or metadata.get("person_name") or ""), face_id)
+        return (face_id, face_id)
+
+    def _page_from_rows(
+        self,
+        rows: List[Dict[str, Any]],
+        *,
+        limit: int,
+        offset: int,
+        sort_by: Optional[str],
+        descending: bool,
+    ) -> Dict[str, Any]:
+        if sort_by is not None:
+            rows = sorted(
+                rows,
+                key=lambda row: self._face_sort_key(
+                    str(row.get("face_id") or ""), row.get("metadata") or {}, sort_by
+                ),
+                reverse=bool(descending),
+            )
+        elif descending:
+            rows = list(reversed(rows))
+        total = len(rows)
+        page = rows[offset: offset + limit]
+        return {
+            "faces": page,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "sort_by": sort_by,
+            "descending": bool(descending),
+        }
+
+    def get_faces_sorted_page(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        sort_by: Optional[str] = None,
+        descending: bool = False,
+        person_id: Optional[str] = None,
+        image_path: Optional[str] = None,
+        unnamed: Optional[bool] = None,
+        include_hidden: bool = False,
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Return one ordered page of faces without loading the collection.
+
+        * Unfiltered pages without a sort key use Chroma's own offset/limit
+          pagination (constant cost, independent of library size).
+        * Media file and person filters use targeted metadata lookups.
+        * Sorted or unnamed-only pages stream metadata in chunks and keep only
+          a bounded heap of ``offset + limit`` rows, so memory stays O(page)
+          instead of O(library).
+        """
+        limit = int(limit)
+        offset = int(offset)
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        if sort_by not in SORT_COLUMNS:
+            raise ValueError(f"unsupported sort_by: {sort_by!r}")
+
+        if self._metadata_index is not None:
+            try:
+                return self._metadata_index.page_faces(
+                    limit=limit,
+                    offset=offset,
+                    sort_by=sort_by,
+                    descending=bool(descending),
+                    person_id=person_id,
+                    image_path=image_path,
+                    unnamed=unnamed,
+                    include_hidden=bool(include_hidden),
+                    after=after,
+                )
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to bounded scans
+                logger.warning("Metadata index page failed; using scan: %s", exc)
+
+        # Cursor fallback without the index: scan, sort, then apply the keyset.
+        if after is not None and str(after).strip():
+            values = decode_cursor(str(after))
+            if len(values) != 2:
+                raise ValueError("invalid cursor")
+            boundary = (values[0], values[1])
+            effective_sort = sort_by if sort_by is not None else "face_id"
+            matched = []
+            for face_id, metadata in self._iter_face_rows(
+                include_hidden=include_hidden,
+                person_id=str(person_id) if person_id is not None else None,
+            ):
+                if image_path is not None and str(metadata.get("image_path") or "") != str(image_path):
+                    continue
+                person_key = self._clean_person_id(metadata.get("person_id"))
+                if unnamed is True and person_key:
+                    continue
+                if unnamed is False and not person_key:
+                    continue
+                matched.append({"face_id": face_id, "metadata": metadata})
+            matched.sort(
+                key=lambda row: self._face_sort_key(row["face_id"], row["metadata"], effective_sort),
+                reverse=bool(descending),
+            )
+            total = len(matched)
+            kept = []
+            for row in matched:
+                key = self._face_sort_key(row["face_id"], row["metadata"], effective_sort)
+                if descending and not key < boundary:
+                    continue
+                if not descending and not key > boundary:
+                    continue
+                kept.append(row)
+            page = kept[offset: offset + limit]
+            has_more = offset + len(page) < len(kept)
+            next_cursor = None
+            if has_more and page:
+                last = page[-1]
+                last_key = self._face_sort_key(last["face_id"], last["metadata"], effective_sort)
+                next_cursor = encode_cursor([last_key[0], last_key[1]])
+            return {
+                "faces": page,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "has_more": has_more,
+                "sort_by": sort_by,
+                "descending": bool(descending),
+                "next_cursor": next_cursor,
+            }
+
+        # Fast path 1: media file filter -> indexed metadata lookup.
+        if image_path is not None:
+            filtered = []
+            for row in self.get_faces_for_image(str(image_path)):
+                metadata = row.get("metadata") or {}
+                if not include_hidden and metadata.get("hidden"):
+                    continue
+                entry_person = self._clean_person_id(metadata.get("person_id"))
+                if person_id is not None and entry_person != str(person_id):
+                    continue
+                if unnamed is True and entry_person:
+                    continue
+                if unnamed is False and not entry_person:
+                    continue
+                filtered.append(row)
+            return self._page_from_rows(
+                filtered, limit=limit, offset=offset, sort_by=sort_by, descending=descending
+            )
+
+        # Fast path 2: person filter -> targeted lookup, then sort in memory.
+        if person_id is not None and unnamed is not True:
+            rows = [
+                {"face_id": face_id, "metadata": metadata}
+                for face_id, metadata in self._iter_face_rows(
+                    include_hidden=include_hidden, person_id=str(person_id)
+                )
+                if unnamed is None or bool(self._clean_person_id(metadata.get("person_id")))
+            ]
+            return self._page_from_rows(
+                rows, limit=limit, offset=offset, sort_by=sort_by, descending=descending
+            )
+
+        # Fast path 3: unfiltered, unsorted page -> Chroma offset/limit.
+        # Hidden-person faces are skipped by the default listing, so when a
+        # hidden person exists the streaming path computes correct offset
+        # pagination and totals instead of shifting rows.
+        hidden_faces_excluded = 0
+        if not include_hidden:
+            try:
+                hidden_faces_excluded = sum(
+                    int(person.get("face_count") or 0)
+                    for person in self.get_person_directory(include_hidden=True)
+                    if person.get("hidden")
+                )
+            except Exception:  # noqa: BLE001 - use the safe streaming path
+                hidden_faces_excluded = 1
+        if (
+            sort_by is None
+            and not descending
+            and person_id is None
+            and unnamed is None
+            and image_path is None
+            and (include_hidden or hidden_faces_excluded == 0)
+        ):
+            chroma_count = int(self.collection.count())
+            sidecar_count = int(self.detected_face_store.count())
+            total = chroma_count + sidecar_count
+            page: List[Dict[str, Any]] = []
+            if offset < chroma_count and limit > 0:
+                chunk = self.collection.get(
+                    limit=min(limit, chroma_count - offset),
+                    offset=offset,
+                    include=["metadatas"],
+                )
+                ids = chunk.get("ids") or []
+                for index, raw_metadata in enumerate(chunk.get("metadatas") or []):
+                    metadata = dict(raw_metadata or {})
+                    if not include_hidden and metadata.get("hidden"):
+                        continue
+                    face_id = (
+                        str(ids[index]) if index < len(ids) and ids[index]
+                        else str(metadata.get("face_id") or "")
+                    )
+                    if face_id:
+                        page.append({"face_id": face_id, "metadata": metadata})
+            remaining = limit - len(page)
+            if remaining > 0 and offset + len(page) >= chroma_count:
+                sidecar_rows = [
+                    row for row in self.detected_face_store.get_all_faces_metadata()
+                    if include_hidden or not (row.get("metadata") or {}).get("hidden")
+                ]
+                sidecar_offset = max(0, offset - chroma_count)
+                page.extend(sidecar_rows[sidecar_offset: sidecar_offset + remaining])
+            return {
+                "faces": page,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "has_more": offset + len(page) < total,
+                "sort_by": None,
+                "descending": bool(descending),
+            }
+
+        # Streaming scan with a bounded top-K heap (O(page) memory).
+        keep = offset + limit
+        heap: List[Any] = []
+        total = 0
+        for face_id, metadata in self._iter_face_rows(
+            include_hidden=include_hidden,
+            person_id=str(person_id) if person_id is not None else None,
+        ):
+            if unnamed is True and self._clean_person_id(metadata.get("person_id")):
+                continue
+            if unnamed is False and not self._clean_person_id(metadata.get("person_id")):
+                continue
+            total += 1
+            key = (
+                self._face_sort_key(face_id, metadata, sort_by)
+                if sort_by is not None
+                else (f"{total:012d}", face_id)
+            )
+            row = {"face_id": face_id, "metadata": metadata}
+            if descending:
+                # Min-heap: the smallest retained key is replaced by larger keys.
+                entry = (key, total, row)
+                if len(heap) < keep:
+                    heapq.heappush(heap, entry)
+                elif key > heap[0][0]:
+                    heapq.heapreplace(heap, entry)
+            else:
+                # Inverted wrapper turns the min-heap into a max-heap, so the
+                # largest retained key is replaced by smaller keys.
+                entry = (_ReverseOrder(key), total, row)
+                if len(heap) < keep:
+                    heapq.heappush(heap, entry)
+                elif key < heap[0][0].key:
+                    heapq.heapreplace(heap, entry)
+        items = [(entry[1], entry[2]) for entry in heap]
+        if sort_by is None:
+            items.sort(key=lambda item: item[0], reverse=bool(descending))
+        else:
+            items.sort(
+                key=lambda item: self._face_sort_key(
+                    str(item[1].get("face_id") or ""), item[1].get("metadata") or {}, sort_by
+                ),
+                reverse=bool(descending),
+            )
+        page = [item[1] for item in items[offset: offset + limit]]
+        return {
+            "faces": page,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "sort_by": sort_by,
+            "descending": bool(descending),
+        }
+
+    def get_faces_for_image(self, image_path: str) -> List[Dict[str, Any]]:
+        """Return indexed faces of one media file."""
+        path = str(image_path or "")
+        if not path:
+            return []
+        return self.get_faces_for_images([path]).get(path, [])
+
+    def get_faces_for_images(self, image_paths: Iterable[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """Group indexed faces by media path using batched metadata lookups."""
+        paths = sorted({str(p) for p in image_paths if p})
+        grouped: Dict[str, List[Dict[str, Any]]] = {path: [] for path in paths}
+        if not paths:
+            return grouped
+        seen: Dict[str, set] = {path: set() for path in paths}
+
+        def add_rows(ids: List[Any], metadatas: List[Any]) -> None:
+            for index, raw_metadata in enumerate(metadatas):
+                metadata = dict(raw_metadata or {})
+                path = str(metadata.get("image_path") or "")
+                if path not in grouped:
+                    continue
+                face_id = str(
+                    metadata.get("face_id") or (ids[index] if index < len(ids) else "")
+                )
+                if not face_id or face_id in seen[path]:
+                    continue
+                seen[path].add(face_id)
+                grouped[path].append({"face_id": face_id, "metadata": metadata})
+
+        for start in range(0, len(paths), 100):
+            chunk = paths[start:start + 100]
+            try:
+                results = self.collection.get(
+                    where={"image_path": {"$in": chunk}}, include=["metadatas"]
+                )
+                add_rows(results.get("ids") or [], results.get("metadatas") or [])
+            except Exception as exc:  # noqa: BLE001 - fall back to per-path lookup
+                logger.debug("Batch image lookup failed; using per-path lookups: %s", exc)
+                for path in chunk:
+                    try:
+                        single = self.collection.get(
+                            where={"image_path": path}, include=["metadatas"]
+                        )
+                    except Exception:
+                        continue
+                    add_rows(single.get("ids") or [], single.get("metadatas") or [])
+        for row in self.detected_face_store.get_faces_for_images(paths):
+            metadata = dict(row.get("metadata") or {})
+            path = str(metadata.get("image_path") or "")
+            if path not in grouped:
+                continue
+            face_id = str(row.get("face_id") or metadata.get("face_id") or "")
+            if not face_id or face_id in seen[path]:
+                continue
+            seen[path].add(face_id)
+            grouped[path].append({"face_id": face_id, "metadata": metadata})
+        return grouped
+
+    def get_media_for_persons(
+        self,
+        person_ids: Iterable[str],
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        match: str = "any",
+    ) -> Dict[str, Any]:
+        """Return media files associated with one or more people.
+
+        ``match="any"`` returns files showing at least one of the people;
+        ``match="all"`` only files showing every requested person. One
+        metadata query (``person_id $in [...]``) replaces scanning the full
+        collection.
+        """
+        ids = sorted({
+            self._clean_person_id(pid)
+            for pid in person_ids
+            if self._clean_person_id(pid)
+        })
+        limit = int(limit)
+        offset = int(offset)
+        if match not in {"any", "all"}:
+            raise ValueError("match must be 'any' or 'all'")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0")
+        if not ids:
+            raise ValueError("person_ids must contain at least one person id")
+        groups: Dict[str, Dict[str, Any]] = {}
+
+        def add_row(face_id: str, metadata: Dict[str, Any]) -> None:
+            person_id = self._clean_person_id(metadata.get("person_id"))
+            if person_id not in ids or metadata.get("hidden"):
+                return
+            path = str(metadata.get("image_path") or "")
+            if not path:
+                return
+            group = groups.get(path)
+            if group is None:
+                group = {
+                    "image_path": path,
+                    "face_count": 0,
+                    "person_ids": [],
+                    "person_names": [],
+                    "added_at": None,
+                }
+                groups[path] = group
+            group["face_count"] += 1
+            if person_id not in group["person_ids"]:
+                group["person_ids"].append(person_id)
+            name = str(metadata.get("full_name") or "").strip()
+            if name and name not in group["person_names"]:
+                group["person_names"].append(name)
+            added = metadata.get("added_at")
+            if added and (group["added_at"] is None or str(added) > str(group["added_at"])):
+                group["added_at"] = str(added)
+
+        try:
+            results = self.collection.get(
+                where={"person_id": {"$in": ids}}, include=["metadatas"]
+            )
+            chroma_rows: Optional[List[Tuple[Any, Any]]] = list(
+                zip(results.get("ids") or [], results.get("metadatas") or [])
+            )
+        except Exception:  # noqa: BLE001 - large libraries fall back to scan
+            chroma_rows = None
+        if chroma_rows is not None:
+            for row in chroma_rows:
+                metadata = dict(row[1] or {})
+                add_row(str(metadata.get("face_id") or row[0] or ""), metadata)
+        else:
+            for face_id, metadata in self._iter_metadata_chunks():
+                add_row(face_id, metadata)
+        for pid in ids:
+            for row in self.detected_face_store.get_faces_by_person_id(pid):
+                add_row(str(row.get("face_id") or ""), dict(row.get("metadata") or {}))
+        if match == "all":
+            wanted = set(ids)
+            groups = {
+                path: group for path, group in groups.items()
+                if wanted.issubset(set(group["person_ids"]))
+            }
+        ordered = sorted(groups.values(), key=lambda group: str(group["image_path"]))
+        total = len(ordered)
+        page = ordered[offset: offset + limit]
+        for group in page:
+            group["person_ids"].sort()
+            group["person_names"].sort()
+        return {
+            "media": page,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + len(page) < total,
+            "match": match,
+            "person_ids": ids,
+        }
+
+    def _update_person_faces(
+        self,
+        person_id: str,
+        changes: Dict[str, Any],
+        *,
+        action: str,
+        actor: str,
+    ) -> Dict[str, Any]:
+        """Apply metadata changes to every face of one person."""
+        pid = self._clean_person_id(person_id)
+        if not pid:
+            return {"success": False, "error": "person_id is required.", "updated_faces": 0}
+        faces = self.get_faces_by_person_id(pid)
+        if not faces:
+            return {"success": False, "error": "Person was not found.", "updated_faces": 0}
+        sidecar_ids = {
+            str(row.get("face_id") or "")
+            for row in self.detected_face_store.get_faces_by_person_id(pid)
+        }
+        now = datetime.now().isoformat()
+        chroma_updates: Dict[str, Dict[str, Any]] = {}
+        updated = 0
+        tracked = (
+            "first_name", "middle_names", "last_name", "full_name",
+            "birth_date", "birth_place", "notes", "hidden",
+        )
+        for face in faces:
+            face_id = str(face.get("face_id") or "")
+            metadata = face.get("metadata") or {}
+            if not face_id:
+                continue
+            try:
+                history = json.loads(metadata.get("assignment_history", "[]"))
+            except (TypeError, ValueError):
+                history = []
+            if not isinstance(history, list):
+                history = []
+            history.append({
+                "action": action,
+                "actor": str(actor or "local-user")[:254],
+                "at": now,
+                "from_fields": {key: metadata.get(key, "") for key in tracked},
+                "to_fields": {key: changes.get(key, metadata.get(key, "")) for key in tracked},
+            })
+            face_changes = dict(changes)
+            face_changes["assignment_history"] = json.dumps(history, ensure_ascii=False)
+            face_changes["updated_at"] = now
+            if face_id in sidecar_ids:
+                if self.detected_face_store.update_face_metadata(face_id, face_changes):
+                    updated += 1
+            else:
+                chroma_updates[face_id] = face_changes
+        if chroma_updates:
+            updated += int(self.update_faces_metadata_batch(chroma_updates))
+        self.invalidate_stats_cache()
+        return {"success": updated > 0, "updated_faces": updated, "person_id": pid}
+
+    def update_person_metadata(
+        self, person_id: str, updates: Dict[str, Any], *, actor: str = "local-user"
+    ) -> Dict[str, Any]:
+        """Rename a person or update their profile fields on every face."""
+        pid = self._clean_person_id(person_id)
+        if not pid:
+            return {"success": False, "error": "person_id is required.", "updated_faces": 0}
+        if not isinstance(updates, dict):
+            return {"success": False, "error": "updates must be an object.", "updated_faces": 0}
+        allowed = (
+            "first_name", "middle_names", "last_name", "full_name",
+            "birth_date", "birth_place", "notes",
+        )
+        clean = {
+            key: str(updates[key]).strip()
+            for key in allowed
+            if key in updates and updates[key] is not None
+        }
+        if not clean:
+            return {"success": False, "error": "No supported metadata fields supplied.", "updated_faces": 0}
+        existing = self.get_person_by_id(pid)
+        if existing is None:
+            return {"success": False, "error": "Person was not found.", "updated_faces": 0}
+        parts_supplied = any(key in clean for key in ("first_name", "middle_names", "last_name"))
+        if "full_name" in clean and not parts_supplied:
+            parts = clean["full_name"].split()
+            if not parts:
+                return {"success": False, "error": "full_name must not be empty.", "updated_faces": 0}
+            clean["first_name"] = parts[0]
+            clean["middle_names"] = " ".join(parts[1:-1]) if len(parts) > 2 else ""
+            clean["last_name"] = parts[-1] if len(parts) > 1 else ""
+        if parts_supplied or "full_name" in clean:
+            first = clean.get("first_name", str(existing.get("first_name") or ""))
+            middle = clean.get("middle_names", str(existing.get("middle_names") or ""))
+            last = clean.get("last_name", str(existing.get("last_name") or ""))
+            full = " ".join(
+                part.strip() for part in (first, middle, last) if str(part).strip()
+            ).strip()
+            if not full:
+                return {"success": False, "error": "The person name must not be empty.", "updated_faces": 0}
+            clean["full_name"] = full
+        return self._update_person_faces(pid, clean, action="updated_person", actor=actor)
+
+    def set_person_hidden(
+        self, person_id: str, hidden: bool, *, actor: str = "local-user"
+    ) -> Dict[str, Any]:
+        """Hide or restore a person in default listings (nothing is deleted)."""
+        result = self._update_person_faces(
+            person_id,
+            {"hidden": bool(hidden)},
+            action="person_hidden" if hidden else "person_restored",
+            actor=actor,
+        )
+        if result.get("success"):
+            result["hidden"] = bool(hidden)
+        return result
+
+    @staticmethod
+    def _validate_iso_timestamp(value: str, name: str = "since") -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError(f"{name} must be an ISO 8601 timestamp")
+        try:
+            datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError(f"{name} must be an ISO 8601 timestamp") from exc
+        return text
+
+    def get_faces_changed_since(
+        self,
+        since: str,
+        *,
+        limit: int = 500,
+        after: Optional[str] = None,
+        include_hidden: bool = True,
+    ) -> Dict[str, Any]:
+        """Incremental sync page of faces added or updated after a timestamp.
+
+        Pages use a keyset cursor over ``(changed_at, face_id)`` so faces that
+        share one timestamp (for example from a batch update) are never lost
+        at a page boundary. Pass the returned ``cursor`` as ``after`` for the
+        next page. Memory stays bounded by the page size: only the smallest
+        ``limit`` matching rows are kept in a heap while metadata is streamed
+        in chunks.
+        """
+        since_text = self._validate_iso_timestamp(since, "since")
+        limit = int(limit)
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if self._metadata_index is not None:
+            try:
+                return self._metadata_index.changed_since(
+                    since_text,
+                    limit=limit,
+                    after=after,
+                    include_hidden=include_hidden,
+                )
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to chunked heap scan
+                logger.warning("Metadata index change feed failed; using scan: %s", exc)
+        after_ts = ""
+        after_id = ""
+        if after is not None and str(after).strip():
+            token = str(after).strip()
+            if "|" not in token:
+                raise ValueError("after must be a cursor returned by this endpoint")
+            after_ts, after_id = token.split("|", 1)
+            self._validate_iso_timestamp(after_ts, "after")
+        heap: List[Any] = []
+        total = 0
+        for face_id, metadata in self._iter_face_rows(include_hidden=include_hidden):
+            changed_at = str(metadata.get("updated_at") or metadata.get("added_at") or "")
+            if after_ts:
+                if (changed_at, face_id) <= (after_ts, after_id):
+                    continue
+            elif changed_at <= since_text:
+                continue
+            total += 1
+            key = (changed_at, face_id)
+            entry = (_ReverseOrder(key), changed_at, face_id, metadata)
+            if len(heap) < limit:
+                heapq.heappush(heap, entry)
+            elif key < heap[0][0].key:
+                heapq.heapreplace(heap, entry)
+        ordered = sorted(heap, key=lambda item: (item[1], item[2]))
+        faces = [
+            {"face_id": face_id, "metadata": metadata, "changed_at": changed_at}
+            for _rev, changed_at, face_id, metadata in ordered
+        ]
+        cursor = (
+            f"{ordered[-1][1]}|{ordered[-1][2]}"
+            if ordered
+            else (str(after).strip() if after else since_text)
+        )
+        return {
+            "faces": faces,
+            "total": total,
+            "limit": limit,
+            "has_more": total > len(faces),
+            "since": since_text,
+            "after": str(after).strip() if after else None,
+            "cursor": cursor,
+        }
+
+    def get_deleted_faces_since(
+        self,
+        since: str,
+        *,
+        limit: int = 500,
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Incremental sync page of deleted face tombstones (keyset cursor)."""
+        since_text = validate_iso_timestamp(since, "since")
+        limit = int(limit)
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if self._metadata_index is None:
+            return {
+                "deleted": [], "total": 0, "limit": limit, "has_more": False,
+                "since": since_text, "after": after, "cursor": after or since_text,
+            }
+        return self._metadata_index.deleted_since(since_text, limit=limit, after=after)
+
+    def metadata_integrity(self, *, deep: bool = False) -> Dict[str, Any]:
+        """Check the derived SQLite metadata index against the source stores."""
+        vector_count = int(self.collection.count())
+        sidecar = self.detected_face_store
+        sidecar_count = int(sidecar.count())
+        index = self._metadata_index
+        if index is None:
+            return {
+                "ok": False,
+                "enabled": False,
+                "reason": "metadata index is disabled or unavailable",
+                "source_counts": {"vector": vector_count, "sidecar": sidecar_count},
+            }
+        vector_ids = None
+        sidecar_ids = None
+        expected_rows: Dict[str, Dict[str, Any]] | None = None
+        if deep:
+            vector_ids = []
+            expected_rows = {}
+            for face_id, metadata in self._iter_metadata_chunks():
+                vector_ids.append(face_id)
+                expected_rows[str(face_id)] = build_row(str(face_id), metadata, "vector")
+            sidecar_rows = sidecar.get_all_faces_metadata()
+            sidecar_ids = [
+                str(row.get("face_id") or "")
+                for row in sidecar_rows
+            ]
+            for row in sidecar_rows:
+                face_id = str(row.get("face_id") or "")
+                if face_id:
+                    expected_rows[face_id] = build_row(
+                        face_id, row.get("metadata") or {}, "sidecar"
+                    )
+        report = index.integrity(
+            vector_count=vector_count,
+            sidecar_count=sidecar_count,
+            vector_ids=vector_ids,
+            sidecar_ids=sidecar_ids,
+            expected_rows=expected_rows,
+        )
+        report["enabled"] = True
+        report["path"] = str(index.db_path)
+        return report
+
+    def rebuild_metadata_index(self) -> Dict[str, Any]:
+        """Recreate the derived metadata index from ChromaDB and the sidecar."""
+        index = self._metadata_index
+        if index is None:
+            raise RuntimeError("metadata index is disabled or unavailable")
+        counts = index.rebuild(
+            self._iter_metadata_chunks(), self.detected_face_store.get_all_faces_metadata()
+        )
+        self.invalidate_stats_cache()
+        return {
+            "success": True,
+            "indexed": counts,
+            "integrity": self.metadata_integrity(deep=False),
+        }
+
+    def candidate_hits_for_person(
+        self,
+        person_id: str,
+        *,
+        limit: int = 10,
+        min_similarity: Optional[float] = None,
+        max_prototypes: int = DEFAULT_MAX_PROTOTYPES,
+    ) -> List[Dict[str, Any]]:
+        """Unassigned faces similar to a person's prototype profile.
+
+        Instead of one vector search per assigned face (O(assigned faces)
+        searches), the person is reduced to at most ``max_prototypes``
+        quality-weighted reference embeddings and each prototype performs one
+        vector search. The best score per candidate face is kept.
+        """
+        pid = self._clean_person_id(person_id)
+        if not pid:
+            return []
+        count = max(1, int(limit))
+        threshold = SIMILARITY_THRESHOLD if min_similarity is None else float(min_similarity)
+        try:
+            rows = self.collection.get(
+                where={"person_id": pid}, include=["embeddings", "metadatas"]
+            )
+        except Exception as exc:  # noqa: BLE001 - caller falls back to per-face search
+            logger.debug("Prototype candidate lookup failed: %s", exc)
+            return []
+        ids = [str(value) for value in rows.get("ids") or []]
+        embeddings = rows.get("embeddings")
+        if embeddings is None:
+            embeddings = []
+        metadatas = rows.get("metadatas") or []
+        assigned_ids = set(ids)
+        assigned_ids.update(
+            str(row.get("face_id") or "")
+            for row in self.detected_face_store.get_faces_by_person_id(pid)
+        )
+        face_ids: List[str] = []
+        vectors: List[np.ndarray] = []
+        qualities: List[float] = []
+        raw_qualities: List[Any] = []
+        trust_weights: List[float] = []
+        for index, raw_embedding in enumerate(embeddings):
+            vector = normalise_embedding(raw_embedding)
+            if vector.size == 0 or not np.any(vector):
+                continue
+            metadata = (metadatas[index] if index < len(metadatas) else None) or {}
+            face_ids.append(ids[index] if index < len(ids) else str(metadata.get("face_id") or ""))
+            vectors.append(vector)
+            qualities.append(quality_weight(metadata.get("quality_score")))
+            raw_qualities.append(
+                0.0 if metadata.get("embedding_trust") == "low" else metadata.get("quality_score")
+            )
+            trust_weights.append(assignment_trust_weight(metadata))
+        if not vectors:
+            return []
+        eligible = profile_selection_indices(raw_qualities)
+        model = build_prototype_model(
+            [face_ids[i] for i in eligible],
+            [vectors[i] for i in eligible],
+            [qualities[i] for i in eligible],
+            trust_weights=[trust_weights[i] for i in eligible],
+            max_prototypes=max(1, int(max_prototypes)),
+        )
+        prototypes = model.get("prototypes") or []
+        best: Dict[str, Dict[str, Any]] = {}
+        per_query = max(count * 3, count, 20)
+        for prototype in prototypes:
+            page = self.search_similar_faces_page(
+                prototype,
+                n_results=per_query,
+                min_similarity=threshold,
+                offset=0,
+                max_candidates=max(per_query * 4, 200),
+            )
+            for row in page.get("faces") or []:
+                face_id = str(row.get("face_id") or "")
+                if not face_id or face_id in assigned_ids:
+                    continue
+                row_metadata = row.get("metadata") or {}
+                if self._clean_person_id(row_metadata.get("person_id")) or row_metadata.get("hidden"):
+                    continue
+                current = best.get(face_id)
+                if current is None or float(row.get("similarity", 0.0)) > float(
+                    current.get("similarity", 0.0)
+                ):
+                    best[face_id] = row
+        ranked = sorted(
+            best.values(), key=lambda row: float(row.get("similarity", 0.0)), reverse=True
+        )
+        return ranked[:count]
 
     def _person_prototypes(
         self,
@@ -4142,87 +5307,38 @@ class FaceVectorStore:
         return 0
     
     def search_faces_by_name(self, search_term: str) -> List[Dict[str, Any]]:
-        """
-        Search faces by person name
-        
-        Args:
-            search_term: Name to search for (first name, last name, or full name)
-            
-        Returns:
-            List of matching faces
-        """
+        """Search faces by person name (chunked scan, metadata only)."""
         try:
-            search_term = search_term.lower().strip()
-            logger.info(f"Searching faces by name: '{search_term}'")
-            
-            # Get all faces with person names - completely safe approach
-            results = self.collection.get(
-                include=['metadatas']
-            )
-            
-            matching_faces = []
-            if results and results.get('ids') and results.get('metadatas'):
-                logger.info(f"Searching through {len(results['metadatas'])} faces")
-                
-                for i, metadata in enumerate(results['metadatas']):
-                    try:
-                        # Extract person_id with extreme safety measures
-                        stored_person_id = None
-                        
-                        if 'person_id' in metadata and metadata['person_id'] is not None:
-                            raw_person_id = metadata['person_id']
-                            
-                            # Multiple safe extraction attempts
-                            try:
-                                # Check if it's already a simple string/number
-                                if isinstance(raw_person_id, (str, int, float)):
-                                    stored_person_id = str(raw_person_id).strip()
-                                # Handle list/array types
-                                elif hasattr(raw_person_id, '__len__') and hasattr(raw_person_id, '__getitem__'):
-                                    if len(raw_person_id) > 0:
-                                        stored_person_id = str(raw_person_id[0]).strip()
-                                    else:
-                                        stored_person_id = None
-                                # Handle numpy arrays specifically
-                                elif hasattr(raw_person_id, 'item'):
-                                    stored_person_id = str(raw_person_id.item()).strip()
-                                # Last resort conversion
-                                else:
-                                    stored_person_id = str(raw_person_id).strip()
-                                    
-                            except Exception as conversion_error:
-                                logger.warning(f"Person ID conversion failed for index {i}: {conversion_error}")
-                                stored_person_id = None
-                        
-                        # Only check faces with valid person data
-                        if stored_person_id and stored_person_id not in ["None", "null", ""]:
-                            first_name = (metadata.get('first_name') or '').lower()
-                            last_name = (metadata.get('last_name') or '').lower()
-                            full_name = (metadata.get('full_name') or '').lower()
-                            
-                            if (search_term in first_name or 
-                                search_term in last_name or 
-                                search_term in full_name):
-                                
-                                matching_faces.append({
-                                    'face_id': results['ids'][i],
-                                    'metadata': metadata,
-                                    'embedding': results['embeddings'][i] if results.get('embeddings') and i < len(results['embeddings']) else None
-                                })
-                    
-                    except Exception as search_error:
-                        logger.warning(f"Error processing search at index {i}: {search_error}")
-                        continue
-            
+            from face_core.metadata_index import fold_name
+
+            term = fold_name(search_term)
+            if not term:
+                return []
+            if self._metadata_index is not None:
+                try:
+                    return self._metadata_index.search_faces_by_name(term)
+                except Exception as exc:  # noqa: BLE001 - fall back to chunked scan
+                    logger.warning("Metadata index name search failed; using scan: %s", exc)
+            matching_faces: List[Dict[str, Any]] = []
+            for face_id, metadata in self._iter_metadata_chunks():
+                person_id = self._clean_person_id(metadata.get("person_id"))
+                if not person_id:
+                    continue
+                first_name = fold_name(metadata.get("first_name"))
+                last_name = fold_name(metadata.get("last_name"))
+                full_name = fold_name(metadata.get("full_name"))
+                if term in first_name or term in last_name or term in full_name:
+                    matching_faces.append({
+                        "face_id": face_id,
+                        "metadata": metadata,
+                        "embedding": None,
+                    })
             known_ids = {str(face.get("face_id")) for face in matching_faces}
-            for row in self.detected_face_store.search_faces_by_name(search_term):
+            for row in self.detected_face_store.search_faces_by_name(term):
                 if str(row.get("face_id")) not in known_ids:
                     matching_faces.append(row)
-            logger.info(f"Found {len(matching_faces)} faces matching '{search_term}'")
+            logger.debug("Found %d faces matching '%s'", len(matching_faces), term)
             return matching_faces
-            
         except Exception as e:
             logger.error(f"Error searching faces by name '{search_term}': {e}")
-            import traceback
-            logger.error(f"Full traceback: {traceback.format_exc()}")
             return []

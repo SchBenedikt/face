@@ -905,7 +905,10 @@ def render_settings_page(import_errors, show_embedding_pipeline_status, create_p
                     st.session_state.get("vector_store"),
                     delete_source_images=delete_sources,
                     managed_image_directories=(IMAGES_DIR, SCRAPED_DIR),
-                    derived_directories=(DATA_DIR / "embeddings",),
+                    derived_directories=(
+                        DATA_DIR / "embeddings",
+                        DATA_DIR / "thumbnails",
+                    ),
                     backup_directories=(
                         DATA_DIR / "duplicate_backups",
                         DATA_DIR / "pipeline_backups",
