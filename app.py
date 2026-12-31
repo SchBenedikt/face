@@ -328,9 +328,16 @@ if 'persons_cache_dirty' not in st.session_state:
     st.session_state.persons_cache_dirty = True
 
 def get_cached_all_persons():
-    """Get all persons with caching to avoid repeated expensive database queries"""
+    """Get cached person summaries (no face-id lists) for overview pages."""
     if st.session_state.persons_cache_dirty or not st.session_state.cached_all_persons:
-        st.session_state.cached_all_persons = st.session_state.vector_store.get_all_persons()
+        store = st.session_state.vector_store
+        directory_fn = getattr(store, "get_person_directory", None)
+        if callable(directory_fn):
+            # Cached at store level until the next write; avoids shipping
+            # thousands of face ids into the session on every rerun.
+            st.session_state.cached_all_persons = directory_fn(include_hidden=True)
+        else:
+            st.session_state.cached_all_persons = store.get_all_persons()
         st.session_state.persons_cache_dirty = False
     return st.session_state.cached_all_persons
 

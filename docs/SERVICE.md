@@ -66,17 +66,20 @@ Complete runnable example:
 | `configure_detection(profile=..., detector_backend=..., ...)` | Per-service detection policy override (does not rewrite settings.json) |
 | `detection_capabilities()` | Supported profiles, detectors, models, vector spaces and states |
 | `start_detection_rescan(paths=None, preview=True, apply=False, limit=None, resume=False)` | Start missed-face recovery job; `detection_rescan_status()`, `cancel_detection_rescan()`, `wait_detection_rescan()`, `reprocess_images(paths, preview=..., apply=...)` |
-| `get_face(face_id)` / `list_faces(limit, offset, sort_by=None, descending=False)` | Read metadata (no embeddings!), optionally sorted (`added_at`/`image_path`/`person_name`/`face_id`); filters `person_id`, `image_path`, `unnamed`, `include_hidden`; `list_faces_page(...)` returns the `page` metadata too |
-| `list_persons(query=None, limit=None, offset=0, sort="name", include_hidden=False)` / `list_persons_page(...)` | Person directory with search, sorting and pagination; records include name parts, birth date/place and notes |
+| `get_face(face_id)` / `list_faces(limit, offset, sort_by=None, descending=False)` | Read metadata (no embeddings!), optionally sorted (`added_at`/`image_path`/`person_name`/`face_id`); filters `person_id`, `image_path`, `unnamed`, `include_hidden`; `list_faces_page(..., after=None)` returns the `page` metadata and `next_cursor` too |
+| `list_persons(query=None, limit=None, offset=0, sort="name", include_hidden=False)` / `list_persons_page(..., after=None)` | Person directory with search, sorting and cursor/offset pagination (`next_cursor`); records include name parts, birth date/place and notes |
 | `get_person(person_id)` / `person_with_faces(person_id)` / `faces_of_person(person_id)` | One person, person plus faces, or only their faces |
 | `update_person(person_id, updates, actor=...)` | Rename or update name parts, birth date/place and notes on all assigned faces (with assignment history) |
 | `merge_persons(source, target)` / `undo_person_merge(source, target, merged_at)` / `split_person_faces(person_id, face_ids)` | Reversible person merge, merge undo and face separation |
 | `hide_person(person_id)` / `restore_person(person_id)` / `person_stats(person_id)` | Hide or restore a person in default listings; per-person counters and dates |
-| `face_thumbnail(face_id, size=160)` / `person_thumbnail(person_id, size=160)` | JPEG bytes of the face crop or best reference face (size 16 to 1024) |
+| `face_thumbnail(face_id, size=160)` / `person_thumbnail(person_id, size=160)` | JPEG bytes of the face crop or best reference face (size 16 to 1024), served through the persistent bounded thumbnail cache |
 | `media_faces(path)` / `media_batch(paths, include_faces=False)` / `media_for_persons(person_ids, match="any", limit=50, offset=0)` | Recognition status, people and faces per media file; batch lookup (up to 500 paths); media per person(s) |
 | `faces_changed_since(since, limit=500, after=None)` | Incremental sync feed of faces added or updated after an ISO timestamp; keyset `cursor`/`after` paging survives tied timestamps |
+| `deleted_faces_since(since, limit=500, after=None)` | Incremental sync feed of deletion tombstones (`deleted_at`, `face_id`) with keyset `cursor`/`after` |
+| `metadata_integrity(deep=False)` / `rebuild_metadata_index()` | Check the derived SQLite metadata index against vector + sidecar stores, or recreate it from them |
+| `thumbnail_cache_stats()` | Disk usage, size limit and hit/miss counters of the thumbnail cache |
 | `reprocess_face(face_id, apply=True)` | Request recognition/reprocessing for the face's media file |
-| `processing_status()` / `processing_errors(limit=50)` / `capabilities()` | Readiness, rescan progress, face counts, recorded processing errors and capability discovery |
+| `processing_status()` / `processing_errors(limit=50)` / `capabilities()` | Readiness, rescan progress, face counts, recorded processing errors, thumbnail cache stats and capability discovery |
 | `search_by_name(query)` | Faces by (partial) assigned person name |
 | `candidates_for_person(person_id, ...)` | Still-unassigned, non-hidden faces similar to this person (review candidates); uses up to five person prototypes per search instead of one search per assigned face |
 | `suggest_face_groups(threshold=None, min_size=1, limit=None, core_min_size=None)` / `cluster_unnamed_faces(...)` | Group unnamed faces into clusters (`FaceCluster` with stable ID, sizes/similarities, person suggestion) — never auto-assign. A face without a similar unnamed face is a cluster of size one; pass `min_size=2` to return only repeated faces. `core_min_size` controls the DBSCAN-style density refinement (default 3; 1 disables it) |

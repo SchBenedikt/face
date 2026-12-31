@@ -81,6 +81,9 @@ def store(tmp_path):
         updated["added_at"] = added_at
         updated["updated_at"] = added_at
         instance.collection.update(ids=[face_id], metadatas=[updated])
+    # The fixture wrote ChromaDB directly; reconcile the derived metadata index.
+    if getattr(instance, "_metadata_index", None) is not None:
+        instance.rebuild_metadata_index()
     instance.invalidate_stats_cache()
     return instance
 

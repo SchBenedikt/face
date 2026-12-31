@@ -57,14 +57,27 @@ Errors use `detail` as a string or as `{"code", "message"}`:
 | 503 | Index or service unavailable |
 
 Most list endpoints use `limit` and `offset` and return a `page` object with
-`total`, `offset`, `limit` and `has_more`. `GET /v1/faces/changes` uses a
-keyset `cursor`/`after` token instead (see below). Limits are bounded (1 to
-1000 for faces and persons; media batches accept up to 500 paths).
+`total`, `offset`, `limit` and `has_more`. `GET /v1/faces` and
+`GET /v1/persons` also return `next_cursor`; pass it as `after` to continue
+with keyset pagination that stays fast and stable on deep pages. The
+`/faces/changes` and `/faces/deleted` feeds use their own `cursor`/`after`
+tokens (see below). Limits are bounded (1 to 1000 for faces and persons;
+media batches accept up to 500 paths).
 
 Successful JSON responses on `GET` requests carry a weak ETag
-(`W/"<sha1>"`) and `Cache-Control: no-cache`. Send `If-None-Match` with the
-last ETag to receive `304 Not Modified` without a body. Writes change the
-ETag automatically.
+(`W/"<sha1>"`) and `Cache-Control: no-cache`. The validator combines the
+request target with a store state token, so a matching `If-None-Match` is
+answered with `304 Not Modified` before the endpoint handler runs and no
+store query is executed. Writes bump the state token and change the ETag
+automatically. The `/v1` prefix is ignored in the validator: legacy and
+versioned URLs share one ETag.
+
+Thumbnail responses (`/faces/{id}/thumbnail`, `/persons/{id}/thumbnail`)
+carry a content-based ETag, answer `If-None-Match` with `304`, and send
+`Cache-Control: private, max-age=300` so shared caches do not store private
+face crops. Generated JPEGs are cached on disk under
+`data/thumbnails` (bounded by `FACE_THUMBNAIL_CACHE_MB`, default 128 MiB)
+keyed by source path, file size, modification time, crop box and size.
 
 ```bash
 curl -i http://127.0.0.1:8000/v1/persons
@@ -78,7 +91,9 @@ curl -H 'If-None-Match: W/"<hash>"' http://127.0.0.1:8000/v1/persons
 | `GET /v1/health` | Readiness, model, pipeline version and `api_version` |
 | `GET /v1/capabilities` | API versions, feature flags, models, recognition profiles |
 | `GET /v1/stats` | Collection counters |
-| `GET /v1/processing/status` | Health, face counts, pending sidecar faces, rescan job status |
+| `GET /v1/processing/status` | Health, face counts, pending sidecar faces, rescan job status, thumbnail cache statistics |
+| `GET /v1/index/integrity` | Derived SQLite metadata index report (`deep=true` compares every face id) |
+| `POST /v1/index/rebuild` | Rebuild the derived SQLite metadata index from vector + sidecar stores |
 | `GET /v1/processing/errors` | Faces with processing errors (`limit`, `offset`) |
 | `GET /v1/detection/capabilities` | Detection profiles, detectors and SCRFD status |
 | `POST /v1/detection/configure` | Override the detection policy for this service process |
@@ -100,7 +115,9 @@ Example (`/capabilities`):
     "version": "1.9.2",
     "api_versions": ["v1"],
     "features": ["person_management", "face_management", "media_integration",
-                 "incremental_sync", "thumbnails", "conditional_requests"]
+                 "incremental_sync", "thumbnails", "conditional_requests",
+                 "cursor_pagination", "deletion_tombstones", "metadata_index",
+                 "thumbnail_cache"]
   }
 }
 ```
@@ -126,7 +143,7 @@ Example (`/processing/errors`):
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /v1/persons` | List or search people: `q`, `limit`, `offset`, `sort` (`name`, `face_count`), `include_hidden` |
+| `GET /v1/persons` | List or search people: `q`, `limit`, `offset`, `sort` (`name`, `face_count`), `include_hidden`, `after` cursor |
 | `GET /v1/persons/{person_id}` | One person record |
 | `PATCH /v1/persons/{person_id}` | Rename or update profile fields |
 | `GET /v1/persons/{person_id}/faces` | Person record and all assigned faces |
@@ -158,9 +175,15 @@ Example (`/processing/errors`):
       "hidden": false
     }
   ],
-  "page": {"total": 1, "offset": 0, "limit": null, "has_more": false}
+  "page": {"total": 1, "offset": 0, "limit": null, "has_more": false,
+           "next_cursor": null}
 }
 ```
+
+For deep pagination request `limit=100` (or similar), then send the returned
+`page.next_cursor` as `after` with the same filters and sort. `total` keeps
+counting all matching people; `has_more` and `next_cursor` describe the page
+from the cursor onward.
 
 `PATCH /v1/persons/{person_id}` accepts any of `full_name`, `first_name`,
 `middle_names`, `last_name`, `birth_date`, `birth_place`, `notes` and
@@ -206,8 +229,9 @@ carry `hidden: true` metadata.
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /v1/faces` | Filtered page: `limit`, `offset`, `sort_by` (`added_at`, `image_path`, `person_name`, `face_id`), `descending`, `person_id`, `image_path`, `unnamed`, `include_hidden` |
+| `GET /v1/faces` | Filtered page: `limit`, `offset`, `sort_by` (`added_at`, `image_path`, `person_name`, `face_id`), `descending`, `person_id`, `image_path`, `unnamed`, `include_hidden`, `after` cursor |
 | `GET /v1/faces/changes` | Incremental sync: faces added or updated since `since` (ISO 8601), keyset `after` cursor, `limit` |
+| `GET /v1/faces/deleted` | Incremental sync: deletion tombstones since `since`, keyset `after` cursor, `limit` |
 | `GET /v1/faces/{face_id}` | One face record (no embedding) |
 | `GET /v1/faces/{face_id}/thumbnail` | JPEG crop (`size` 16 to 1024) |
 | `PUT /v1/faces/{face_id}/name` | Assign a name: `{"name": "Ada Lovelace", "actor": "..."}` |
@@ -223,9 +247,15 @@ carry `hidden: true` metadata.
 `box` (`top`, `right`, `bottom`, `left`), `added_at`, `quality_score`,
 `detection_confidence`, `quality_flags`, `detection_state`,
 `embedding_status`, `recognition_state`, `manual_confirmed` and `landmarks`,
-never the embedding vector. Sorted pages are streamed through a bounded
-top-K heap, so sorting does not load all face rows into memory. Hidden faces
-are excluded unless `include_hidden=true` is passed.
+never the embedding vector. Filtered, sorted and cursor pages are served by
+the derived SQLite metadata index through targeted indexes, so they do not
+scan all faces; when the index is disabled or unavailable the store falls
+back to its bounded top-K heap scan. `page.next_cursor` is an opaque
+base64url token holding the last sort key and face id; pass it as `after`
+with the same filters and sort order to continue without offset drift. The
+server does not bind the cursor to a query, so reusing a cursor with
+different filters is caller error. Hidden faces are excluded unless
+`include_hidden=true` is passed.
 
 Example:
 
@@ -324,11 +354,19 @@ Next page: pass the same `since` and the cursor as `after` (URL-encode the
 curl 'http://127.0.0.1:8000/v1/faces/changes?since=2026-01-01T12:00:00&limit=500&after=2026-12-31T10:00:00%7Cface_b_0'
 ```
 
-Deletions are not part of the change feed. Integrations reconcile removed
-files with `POST /v1/media/batch` (paths that return `not_indexed`) or a
-fresh `GET /v1/faces` page. The external application should store the
-returned `face_id`, `person_id`, `image_path` and bounding box as its own
-mapping and never read Face database files directly.
+Deletions use a separate tombstone feed. `GET /v1/faces/deleted?since=<ISO 8601>&limit=500`
+returns `{"deleted": [{"face_id": "...", "deleted_at": "..."}], "total": N,
+"limit": 500, "has_more": false, "since": "...", "after": null,
+"cursor": "<deleted_at>|<face_id>"}` ordered by deletion time and face id.
+Pass the returned `cursor` as `after` with the same `since` to page through
+tied timestamps. Tombstones expire after `FACE_TOMBSTONE_RETENTION_DAYS`
+(default 30; `0` keeps them indefinitely) and are removed when a face id is
+re-added. Deletions made before the retention window or before tombstones
+existed should be reconciled with `POST /v1/media/batch` (paths that return
+`not_indexed`) or a fresh `GET /v1/faces` page. The external application
+should store the returned `face_id`, `person_id`, `image_path`, bounding box
+and deletion tombstones as its own mapping and never read Face database files
+directly.
 
 ## Nextcloud integration notes
 
@@ -344,8 +382,12 @@ mapping and never read Face database files directly.
   `POST /v1/persons/{id}/hide`, `POST /v1/persons/{id}/restore` cover user
   corrections. Manual changes are recorded in assignment history.
 - **Recognition completion:** there are no webhooks yet; poll
-  `GET /v1/processing/status` and `GET /v1/faces/changes` with the keyset
-  cursor (see [ROADMAP.md](ROADMAP.md), item 9.11).
+  `GET /v1/processing/status`, `GET /v1/faces/changes` and
+  `GET /v1/faces/deleted` with the keyset cursors (see
+  [ROADMAP.md](ROADMAP.md), item 9.11).
+- **Index diagnostics:** `GET /v1/index/integrity` and `POST /v1/index/rebuild`
+  check or recreate the derived metadata index without touching embeddings,
+  names or manual corrections. See [DATABASE.md](DATABASE.md).
 - **Permissions:** the service does not enforce Nextcloud file ACLs. The
   integrating app must check permissions before quoting paths and before
   showing results, and must run the service on a trusted boundary.

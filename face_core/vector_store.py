@@ -20,6 +20,15 @@ import threading
 from datetime import datetime
 import uuid
 
+from face_core.metadata_index import (
+    METADATA_INDEX_FILENAME,
+    FaceMetadataIndex,
+    SORT_COLUMNS,
+    build_row,
+    decode_cursor,
+    encode_cursor,
+    validate_iso_timestamp,
+)
 from face_core.config import (
     VECTOR_DB_PATH,
     COLLECTION_NAME,
@@ -258,6 +267,11 @@ def _chroma_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
     for key, value in (metadata or {}).items():
         if isinstance(value, (list, tuple, dict)):
             clean[key] = json.dumps(value, default=str)
+        elif isinstance(value, (float, np.floating)):
+            # ChromaDB stores metadata numbers as float32. Round once before
+            # writing both ChromaDB and the derived SQLite index so the two
+            # copies compare equal in deep integrity checks.
+            clean[key] = float(np.float32(value))
         else:
             clean[key] = value
     return clean
@@ -419,6 +433,15 @@ class FaceVectorStore:
         self._embedding_pipeline_version = active_embedding_pipeline_version()
         self._embedding_pipeline_metadata = active_embedding_pipeline_metadata()
         self._detected_face_sidecar: Optional[DetectedFaceStore] = None
+        # Monotonic write revision used for cheap conditional-request tokens.
+        self._revision = 0
+        self._revision_lock = threading.Lock()
+        self._metadata_index: Optional[FaceMetadataIndex] = None
+        self._metadata_index_last_error: Optional[str] = None
+        self._metadata_index_enabled = (
+            os.environ.get("FACE_METADATA_INDEX", "on").strip().lower()
+            not in {"0", "off", "false", "no"}
+        )
         
         # Check for cache reset marker
         self._check_cache_reset_marker()
@@ -453,13 +476,157 @@ class FaceVectorStore:
             )
             logger.info(f"Created new collection: {collection_name}")
 
+        self._init_metadata_index()
+
+    # -- derived SQLite metadata index -----------------------------------------
+    def _scoped_store_filename(self, default_name: str) -> str:
+        """Keep the default filename, suffix other collections by name."""
+        if str(self.collection_name) == str(COLLECTION_NAME):
+            return default_name
+        safe = "".join(
+            ch if ch.isalnum() or ch in {"_", "-", "."} else "_"
+            for ch in str(self.collection_name)
+        ).strip(".")
+        safe = safe[:64] or "collection"
+        stem, dot, extension = default_name.rpartition(".")
+        if not dot:
+            return f"{default_name}_{safe}"
+        return f"{stem}_{safe}.{extension}"
+
+    def _metadata_index_path(self) -> Path:
+        base = Path(self.db_path).expanduser().resolve()
+        directory = base.parent if base.suffix else base
+        return directory / self._scoped_store_filename(METADATA_INDEX_FILENAME)
+
+    def metadata_index_available(self) -> bool:
+        """Whether this store currently uses the derived metadata index."""
+        return self._metadata_index is not None
+
+    def _init_metadata_index(self) -> None:
+        """Open the derived metadata index and reconcile it with the stores."""
+        if not self._metadata_index_enabled:
+            return
+        try:
+            index = FaceMetadataIndex(self._metadata_index_path())
+            self._metadata_index = index
+            sidecar = self.detected_face_store
+            sidecar.set_change_callback(self._on_sidecar_change)
+            index.ensure_synced(
+                vector_count=int(self.collection.count()),
+                sidecar_count=int(sidecar.count()),
+                rebuild=lambda: index.rebuild(
+                    self._iter_metadata_chunks(), sidecar.get_all_faces_metadata()
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - scans stay available as fallback
+            logger.warning("Metadata index unavailable; using store scans: %s", exc)
+            self._metadata_index = None
+            self._metadata_index_last_error = str(exc)
+
+    def _on_sidecar_change(self, action: str, payload: Dict[str, Any]) -> None:
+        """Keep the derived metadata index in sync with sidecar writes."""
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            if action == "upsert":
+                rows = payload.get("rows") or []
+                index.upsert_many((str(fid), meta, "sidecar") for fid, meta in rows)
+            elif action == "update":
+                index.upsert_one(str(payload.get("face_id") or ""), payload.get("metadata") or {}, "sidecar")
+            elif action in {"delete", "clear"}:
+                face_ids = [
+                    str(face_id) for face_id in (payload.get("face_ids") or [])
+                    if str(face_id)
+                ]
+                if face_ids:
+                    # A sidecar row can be removed while the same face ID still
+                    # lives in ChromaDB (re-indexing deletes old sidecar rows
+                    # after writing the new vectors). Never drop or tombstone
+                    # an ID that the vector store still owns.
+                    try:
+                        present = set(self._vector_ids_present(face_ids))
+                    except Exception as exc:  # noqa: BLE001 - skip unsafe delete
+                        logger.warning(
+                            "Metadata index sidecar sync skipped delete; "
+                            "could not check vector store: %s", exc,
+                        )
+                        return
+                    remaining = [
+                        face_id for face_id in face_ids if face_id not in present
+                    ]
+                    if present:
+                        # Refresh retained rows from the authoritative vector
+                        # metadata so a stale sidecar copy cannot linger.
+                        try:
+                            fetched = self.collection.get(
+                                ids=list(present), include=["metadatas"]
+                            )
+                            vector_rows = [
+                                (str(face_id), dict(metadata or {}), "vector")
+                                for face_id, metadata in zip(
+                                    fetched.get("ids") or [],
+                                    fetched.get("metadatas") or [],
+                                )
+                            ]
+                            if vector_rows:
+                                index.upsert_many(vector_rows)
+                        except Exception as exc:  # noqa: BLE001 - leave fresh row
+                            logger.warning(
+                                "Metadata index sidecar sync could not refresh "
+                                "vector rows: %s", exc,
+                            )
+                    if remaining:
+                        index.delete_faces(
+                            remaining, tombstone=(action == "delete")
+                        )
+        except Exception as exc:  # noqa: BLE001 - observer failures are logged
+            logger.warning("Metadata index sidecar sync failed (%s): %s", action, exc)
+            return
+        self.invalidate_stats_cache()
+
+    def _index_upsert_many(self, rows: Iterable[Tuple[str, Dict[str, Any], str]]) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.upsert_many(rows)
+        except Exception as exc:  # noqa: BLE001 - source store stays authoritative
+            logger.warning("Metadata index upsert failed: %s", exc)
+
+    def _index_delete(self, face_ids: Iterable[str], *, tombstone: bool = True) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.delete_faces(face_ids, tombstone=tombstone)
+        except Exception as exc:  # noqa: BLE001 - source store stays authoritative
+            logger.warning("Metadata index delete failed: %s", exc)
+
+    def _metadata_index_clear(self, *, clear_tombstones: bool = True) -> None:
+        index = self._metadata_index
+        if index is None:
+            return
+        try:
+            index.clear_all(clear_tombstones=clear_tombstones)
+            self._metadata_index_last_error = None
+        except Exception as exc:  # noqa: BLE001 - recorded for privacy checks
+            self._metadata_index_last_error = str(exc)
+            logger.warning("Metadata index clear failed: %s", exc)
+
+    def get_revision(self) -> int:
+        """Return a counter that changes on every store mutation."""
+        return int(self._revision)
+
     @property
     def detected_face_store(self) -> DetectedFaceStore:
         """Lazy sidecar store for detected faces without valid embeddings."""
         if self._detected_face_sidecar is None:
             base = Path(self.db_path).expanduser().resolve()
             sidecar_dir = base.parent if base.suffix else base
-            self._detected_face_sidecar = DetectedFaceStore(sidecar_dir / SIDECAR_FILENAME)
+            self._detected_face_sidecar = DetectedFaceStore(
+                sidecar_dir / self._scoped_store_filename(SIDECAR_FILENAME)
+            )
         return self._detected_face_sidecar
 
     def store_detected_faces(self, image_path: str, faces: List[Dict[str, Any]]) -> int:
@@ -659,12 +826,14 @@ class FaceVectorStore:
             }
             
             # Add or replace the row; re-adding a face must not fail.
+            stored_metadata = _chroma_metadata(full_metadata)
             self.collection.upsert(
                 embeddings=[embedding_list],
-                metadatas=[_chroma_metadata(full_metadata)],
+                metadatas=[stored_metadata],
                 ids=[face_id]
             )
             self._mark_pipeline_write()
+            self._index_upsert_many([(face_id, stored_metadata, "vector")])
             self.invalidate_stats_cache()
             
             return True
@@ -740,6 +909,10 @@ class FaceVectorStore:
             self._mark_pipeline_write()
 
             self._delete_stale_faces_for_images(image_paths, set(face_ids))
+            self._index_upsert_many(
+                (str(face_id), metadata, "vector")
+                for face_id, metadata in zip(face_ids, full_metadatas)
+            )
             self.invalidate_stats_cache()
             
             logger.info(f"Wrote {len(face_ids)} face embeddings to vector store")
@@ -792,6 +965,7 @@ class FaceVectorStore:
             self.collection.delete(ids=stale[start:start + 500])
         if stale:
             self._pipeline_status_cache = None
+            self._index_delete(stale, tombstone=True)
         return len(stale)
 
     def prune_missing_faces(self, root_directory: Optional[str | Path] = None) -> int:
@@ -1197,10 +1371,7 @@ class FaceVectorStore:
                     'metadata': results['metadatas'][0]
                 }
 
-            self._detected_face_sidecar = self._detected_face_sidecar or DetectedFaceStore(
-                (Path(self.db_path).expanduser().resolve().parent if Path(self.db_path).suffix else Path(self.db_path).expanduser().resolve()) / SIDECAR_FILENAME
-            )
-            sidecar_face = self._detected_face_sidecar.get_face(face_id)
+            sidecar_face = self.detected_face_store.get_face(face_id)
             return sidecar_face
             
         except Exception as e:
@@ -1238,10 +1409,12 @@ class FaceVectorStore:
             }
             
             # Update in collection
+            stored_metadata = _chroma_metadata(updated_metadata)
             self.collection.update(
                 ids=[face_id],
-                metadatas=[_chroma_metadata(updated_metadata)]
+                metadatas=[stored_metadata]
             )
+            self._index_upsert_many([(face_id, stored_metadata, "vector")])
             # Names and other metadata changed: drop cached statistics and the
             # person directory so list endpoints never serve stale values.
             self.invalidate_stats_cache()
@@ -1274,20 +1447,24 @@ class FaceVectorStore:
                 metadatas = rows.get("metadatas") or []
                 merged_ids: List[str] = []
                 merged_metadatas: List[Dict[str, Any]] = []
+                pending_index: List[Tuple[str, Dict[str, Any], str]] = []
                 for row_id, metadata in zip(row_ids, metadatas):
                     change = updates.get(str(row_id))
                     if not change:
                         continue
-                    merged_ids.append(str(row_id))
-                    merged_metadatas.append(_chroma_metadata({
+                    stored = _chroma_metadata({
                         **(metadata or {}),
                         **change,
                         "updated_at": now,
-                    }))
+                    })
+                    merged_ids.append(str(row_id))
+                    merged_metadatas.append(stored)
+                    pending_index.append((str(row_id), stored, "vector"))
                 if merged_ids:
                     self.collection.update(
                         ids=merged_ids, metadatas=merged_metadatas
                     )
+                    self._index_upsert_many(pending_index)
                     updated += len(merged_ids)
             if updated:
                 self.invalidate_stats_cache()
@@ -1307,11 +1484,17 @@ class FaceVectorStore:
         except Exception as exc:  # noqa: BLE001 - deletion already enforced
             logger.warning("Could not prune feedback for deleted faces: %s", exc)
         try:
+            from face_core.thumbnail_cache import clear_all_caches
+
+            clear_all_caches()
+        except Exception as exc:  # noqa: BLE001 - cache clearing is best effort
+            logger.debug("Could not clear thumbnail cache: %s", exc)
+        try:
             from face_core.ui_cache import clear_thumbnail_cache
 
             clear_thumbnail_cache()
         except Exception as exc:  # noqa: BLE001 - UI may not be installed
-            logger.debug("Could not clear thumbnail cache: %s", exc)
+            logger.debug("Could not clear UI thumbnail cache: %s", exc)
 
     def _vector_ids_present(self, ids: Iterable[str]) -> List[str]:
         wanted = [str(face_id) for face_id in ids if str(face_id)]
@@ -1388,6 +1571,7 @@ class FaceVectorStore:
                 errors=errors,
             )
         if existed:
+            self._index_delete([face_id], tombstone=True)
             logger.info(f"Deleted face {face_id}")
         return existed
     
@@ -1461,17 +1645,21 @@ class FaceVectorStore:
                 errors=errors,
             )
         if removed_ids:
+            self._index_delete(removed_ids, tombstone=True)
             logger.info(f"Deleted {len(removed_ids)} face(s) for image {image_path}")
         return len(removed_ids)
 
     def invalidate_stats_cache(self) -> None:
         """Drop the in-memory and on-disk statistics cache."""
+        with self._revision_lock:
+            self._revision = int(getattr(self, "_revision", 0)) + 1
         self._stats_cache = None
         self._last_face_count = None
         self._cache_timestamp = None
         with self._people_cache_lock:
             self._persons_cache = None
             self._persons_cache_count = None
+            self._persons_cache_index_revision = None
         try:
             self._stats_cache_file().unlink(missing_ok=True)
         except OSError as exc:
@@ -1724,6 +1912,8 @@ class FaceVectorStore:
                 self.detected_face_store.clear()
             except Exception as sidecar_exc:  # noqa: BLE001
                 logger.warning("Could not clear detected-face sidecar: %s", sidecar_exc)
+            self._metadata_index_last_error = None
+            self._metadata_index_clear(clear_tombstones=True)
             self.invalidate_stats_cache()
             
             logger.info(f"Cleared collection {self.collection_name}")
@@ -2686,7 +2876,18 @@ class FaceVectorStore:
             except Exception:  # noqa: BLE001 - cache key unknown, rebuild below
                 count = -1
             cached = self._persons_cache
-            if cached is not None and count >= 0 and self._persons_cache_count == count:
+            index_revision = -1
+            if self._metadata_index is not None:
+                try:
+                    index_revision = self._metadata_index.write_revision()
+                except Exception:  # noqa: BLE001 - cache key falls back below
+                    index_revision = -1
+            if (
+                cached is not None
+                and count >= 0
+                and self._persons_cache_count == count
+                and getattr(self, "_persons_cache_index_revision", -1) == index_revision
+            ):
                 persons = cached
             else:
                 persons_map: Dict[str, Dict[str, Any]] = {}
@@ -2723,6 +2924,7 @@ class FaceVectorStore:
                     persons.append(entry)
                 self._persons_cache = persons
                 self._persons_cache_count = count
+                self._persons_cache_index_revision = index_revision
             if include_hidden:
                 return [dict(person) for person in persons]
             return [dict(person) for person in persons if not person.get("hidden")]
@@ -2894,6 +3096,7 @@ class FaceVectorStore:
         image_path: Optional[str] = None,
         unnamed: Optional[bool] = None,
         include_hidden: bool = False,
+        after: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return one ordered page of faces without loading the collection.
 
@@ -2908,8 +3111,77 @@ class FaceVectorStore:
         offset = int(offset)
         if limit < 1 or offset < 0:
             raise ValueError("limit must be >= 1 and offset must be >= 0")
-        if sort_by not in (None, "added_at", "image_path", "person_name", "face_id"):
+        if sort_by not in SORT_COLUMNS:
             raise ValueError(f"unsupported sort_by: {sort_by!r}")
+
+        if self._metadata_index is not None:
+            try:
+                return self._metadata_index.page_faces(
+                    limit=limit,
+                    offset=offset,
+                    sort_by=sort_by,
+                    descending=bool(descending),
+                    person_id=person_id,
+                    image_path=image_path,
+                    unnamed=unnamed,
+                    include_hidden=bool(include_hidden),
+                    after=after,
+                )
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to bounded scans
+                logger.warning("Metadata index page failed; using scan: %s", exc)
+
+        # Cursor fallback without the index: scan, sort, then apply the keyset.
+        if after is not None and str(after).strip():
+            values = decode_cursor(str(after))
+            if len(values) != 2:
+                raise ValueError("invalid cursor")
+            boundary = (values[0], values[1])
+            effective_sort = sort_by if sort_by is not None else "face_id"
+            matched = []
+            for face_id, metadata in self._iter_face_rows(
+                include_hidden=include_hidden,
+                person_id=str(person_id) if person_id is not None else None,
+            ):
+                if image_path is not None and str(metadata.get("image_path") or "") != str(image_path):
+                    continue
+                person_key = self._clean_person_id(metadata.get("person_id"))
+                if unnamed is True and person_key:
+                    continue
+                if unnamed is False and not person_key:
+                    continue
+                matched.append({"face_id": face_id, "metadata": metadata})
+            matched.sort(
+                key=lambda row: self._face_sort_key(row["face_id"], row["metadata"], effective_sort),
+                reverse=bool(descending),
+            )
+            total = len(matched)
+            kept = []
+            for row in matched:
+                key = self._face_sort_key(row["face_id"], row["metadata"], effective_sort)
+                if descending and not key < boundary:
+                    continue
+                if not descending and not key > boundary:
+                    continue
+                kept.append(row)
+            page = kept[offset: offset + limit]
+            has_more = offset + len(page) < len(kept)
+            next_cursor = None
+            if has_more and page:
+                last = page[-1]
+                last_key = self._face_sort_key(last["face_id"], last["metadata"], effective_sort)
+                next_cursor = encode_cursor([last_key[0], last_key[1]])
+            return {
+                "faces": page,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "has_more": has_more,
+                "sort_by": sort_by,
+                "descending": bool(descending),
+                "next_cursor": next_cursor,
+            }
 
         # Fast path 1: media file filter -> indexed metadata lookup.
         if image_path is not None:
@@ -3361,6 +3633,18 @@ class FaceVectorStore:
         limit = int(limit)
         if limit < 1:
             raise ValueError("limit must be >= 1")
+        if self._metadata_index is not None:
+            try:
+                return self._metadata_index.changed_since(
+                    since_text,
+                    limit=limit,
+                    after=after,
+                    include_hidden=include_hidden,
+                )
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - fall back to chunked heap scan
+                logger.warning("Metadata index change feed failed; using scan: %s", exc)
         after_ts = ""
         after_id = ""
         if after is not None and str(after).strip():
@@ -3403,6 +3687,84 @@ class FaceVectorStore:
             "since": since_text,
             "after": str(after).strip() if after else None,
             "cursor": cursor,
+        }
+
+    def get_deleted_faces_since(
+        self,
+        since: str,
+        *,
+        limit: int = 500,
+        after: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Incremental sync page of deleted face tombstones (keyset cursor)."""
+        since_text = validate_iso_timestamp(since, "since")
+        limit = int(limit)
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        if self._metadata_index is None:
+            return {
+                "deleted": [], "total": 0, "limit": limit, "has_more": False,
+                "since": since_text, "after": after, "cursor": after or since_text,
+            }
+        return self._metadata_index.deleted_since(since_text, limit=limit, after=after)
+
+    def metadata_integrity(self, *, deep: bool = False) -> Dict[str, Any]:
+        """Check the derived SQLite metadata index against the source stores."""
+        vector_count = int(self.collection.count())
+        sidecar = self.detected_face_store
+        sidecar_count = int(sidecar.count())
+        index = self._metadata_index
+        if index is None:
+            return {
+                "ok": False,
+                "enabled": False,
+                "reason": "metadata index is disabled or unavailable",
+                "source_counts": {"vector": vector_count, "sidecar": sidecar_count},
+            }
+        vector_ids = None
+        sidecar_ids = None
+        expected_rows: Dict[str, Dict[str, Any]] | None = None
+        if deep:
+            vector_ids = []
+            expected_rows = {}
+            for face_id, metadata in self._iter_metadata_chunks():
+                vector_ids.append(face_id)
+                expected_rows[str(face_id)] = build_row(str(face_id), metadata, "vector")
+            sidecar_rows = sidecar.get_all_faces_metadata()
+            sidecar_ids = [
+                str(row.get("face_id") or "")
+                for row in sidecar_rows
+            ]
+            for row in sidecar_rows:
+                face_id = str(row.get("face_id") or "")
+                if face_id:
+                    expected_rows[face_id] = build_row(
+                        face_id, row.get("metadata") or {}, "sidecar"
+                    )
+        report = index.integrity(
+            vector_count=vector_count,
+            sidecar_count=sidecar_count,
+            vector_ids=vector_ids,
+            sidecar_ids=sidecar_ids,
+            expected_rows=expected_rows,
+        )
+        report["enabled"] = True
+        report["path"] = str(index.db_path)
+        return report
+
+    def rebuild_metadata_index(self) -> Dict[str, Any]:
+        """Recreate the derived metadata index from ChromaDB and the sidecar."""
+        index = self._metadata_index
+        if index is None:
+            raise RuntimeError("metadata index is disabled or unavailable")
+        counts = index.rebuild(
+            self._iter_metadata_chunks(), self.detected_face_store.get_all_faces_metadata()
+        )
+        self.invalidate_stats_cache()
+        return {
+            "success": True,
+            "indexed": counts,
+            "integrity": self.metadata_integrity(deep=False),
         }
 
     def candidate_hits_for_person(
@@ -4947,17 +5309,24 @@ class FaceVectorStore:
     def search_faces_by_name(self, search_term: str) -> List[Dict[str, Any]]:
         """Search faces by person name (chunked scan, metadata only)."""
         try:
-            term = str(search_term or "").casefold().strip()
+            from face_core.metadata_index import fold_name
+
+            term = fold_name(search_term)
             if not term:
                 return []
+            if self._metadata_index is not None:
+                try:
+                    return self._metadata_index.search_faces_by_name(term)
+                except Exception as exc:  # noqa: BLE001 - fall back to chunked scan
+                    logger.warning("Metadata index name search failed; using scan: %s", exc)
             matching_faces: List[Dict[str, Any]] = []
             for face_id, metadata in self._iter_metadata_chunks():
                 person_id = self._clean_person_id(metadata.get("person_id"))
                 if not person_id:
                     continue
-                first_name = str(metadata.get("first_name") or "").casefold()
-                last_name = str(metadata.get("last_name") or "").casefold()
-                full_name = str(metadata.get("full_name") or "").casefold()
+                first_name = fold_name(metadata.get("first_name"))
+                last_name = fold_name(metadata.get("last_name"))
+                full_name = fold_name(metadata.get("full_name"))
                 if term in first_name or term in last_name or term in full_name:
                     matching_faces.append({
                         "face_id": face_id,

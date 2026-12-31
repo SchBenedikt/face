@@ -57,8 +57,10 @@ from face_core.detection_policy import (
 )
 from face_core.detection_rescan_job import detection_rescan_jobs
 from face_core.incremental_identity import IncrementalPolicy
+from face_core.metadata_index import decode_cursor, encode_cursor, validate_iso_timestamp
 from face_core.model_registry import MODEL_REGISTRY
 from face_core.recognition_policy import normalise_profile
+from face_core.thumbnail_cache import ThumbnailCache
 from face_core.scrfd_detector import get_scrfd_detector
 from .models import (
     EmbeddingCluster,
@@ -95,6 +97,7 @@ class FaceService:
         # The HTTP service shares one FaceService across request threads;
         # lazy engine/store creation must not race (ChromaDB client cache).
         self._init_lock = threading.Lock()
+        self._thumb_cache: ThumbnailCache | None = None
 
     # -- construction helpers -------------------------------------------------
     @classmethod
@@ -893,8 +896,9 @@ class FaceService:
         image_path: str | None = None,
         unnamed: bool | None = None,
         include_hidden: bool = False,
+        after: str | None = None,
     ) -> dict[str, Any]:
-        """One page of faces plus ``total`` and ``has_more`` pagination data."""
+        """One page of faces plus ``total``, ``has_more`` and ``next_cursor``."""
         if sort_by not in (None, "added_at", "image_path", "person_name", "face_id"):
             raise ValueError(f"unsupported sort_by: {sort_by!r}")
         limit = int(limit)
@@ -904,16 +908,24 @@ class FaceService:
         store = self._ensure_store()
         page_fn = getattr(store, "get_faces_sorted_page", None)
         if callable(page_fn):
-            result = page_fn(
-                limit=limit,
-                offset=offset,
-                sort_by=sort_by,
-                descending=bool(descending),
-                person_id=person_id,
-                image_path=image_path,
-                unnamed=unnamed,
-                include_hidden=bool(include_hidden),
-            ) or {}
+            kwargs = {
+                "limit": limit,
+                "offset": offset,
+                "sort_by": sort_by,
+                "descending": bool(descending),
+                "person_id": person_id,
+                "image_path": image_path,
+                "unnamed": unnamed,
+                "include_hidden": bool(include_hidden),
+            }
+            if after is not None and str(after).strip():
+                kwargs["after"] = str(after).strip()
+            try:
+                result = page_fn(**kwargs) or {}
+            except TypeError:
+                if "after" in kwargs:
+                    raise ValueError("cursor pagination is not supported by this store")
+                raise
             records = [FaceRecord.from_store_row(row) for row in (result.get("faces") or [])]
             return {
                 "faces": records,
@@ -923,6 +935,7 @@ class FaceService:
                 "has_more": bool(result.get("has_more", False)),
                 "sort_by": sort_by,
                 "descending": bool(descending),
+                "next_cursor": result.get("next_cursor"),
             }
         # Fallback for custom stores that only implement get_all_faces_metadata.
         rows = store.get_all_faces_metadata() or []
@@ -935,12 +948,46 @@ class FaceService:
             records = [r for r in records if not r.person_id]
         elif unnamed is False:
             records = [r for r in records if r.person_id]
+        effective_sort = sort_by or "face_id"
         if sort_by is not None:
             records.sort(
                 key=lambda r: (getattr(r, sort_by) or "", r.face_id),
                 reverse=bool(descending),
             )
+        elif after is not None and str(after).strip():
+            records.sort(key=lambda r: r.face_id, reverse=bool(descending))
         total = len(records)
+        next_cursor = None
+        if after is not None and str(after).strip():
+            values = decode_cursor(str(after).strip())
+            if len(values) != 2:
+                raise ValueError("after must be a cursor returned by this endpoint")
+            boundary = (str(values[0]), str(values[1]))
+            kept = []
+            for record in records:
+                key = (getattr(record, effective_sort) or "", record.face_id)
+                if descending and not key < boundary:
+                    continue
+                if not descending and not key > boundary:
+                    continue
+                kept.append(record)
+            page = kept[offset: offset + limit]
+            has_more = offset + len(page) < len(kept)
+            if has_more and page:
+                last = page[-1]
+                next_cursor = encode_cursor([
+                    (getattr(last, effective_sort) or ""), last.face_id
+                ])
+            return {
+                "faces": page,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "has_more": has_more,
+                "sort_by": sort_by,
+                "descending": bool(descending),
+                "next_cursor": next_cursor,
+            }
         page = records[offset: offset + limit]
         return {
             "faces": page,
@@ -950,6 +997,7 @@ class FaceService:
             "has_more": offset + len(page) < total,
             "sort_by": sort_by,
             "descending": bool(descending),
+            "next_cursor": next_cursor,
         }
 
     # -- persons ---------------------------------------------------------------
@@ -977,8 +1025,9 @@ class FaceService:
         offset: int = 0,
         sort: str = "name",
         include_hidden: bool = False,
+        after: str | None = None,
     ) -> dict[str, Any]:
-        """One page of named people, optionally filtered by a name substring."""
+        """One page of named people with ``total``, ``has_more`` and ``next_cursor``."""
         if sort not in {"name", "face_count"}:
             raise ValueError("sort must be 'name' or 'face_count'")
         if limit is not None and int(limit) < 1:
@@ -986,6 +1035,12 @@ class FaceService:
         offset = int(offset)
         if offset < 0:
             raise ValueError("offset must be >= 0")
+        after_key: tuple[str, ...] | None = None
+        if after is not None and str(after).strip():
+            values = decode_cursor(str(after).strip())
+            if len(values) != (3 if sort == "face_count" else 2):
+                raise ValueError("after must be a cursor returned by this endpoint")
+            after_key = tuple(str(value) for value in values)
         rows = self._person_rows(include_hidden=include_hidden)
         if query is not None and str(query).strip():
             term = str(query).strip().casefold()
@@ -1001,16 +1056,32 @@ class FaceService:
         else:
             persons.sort(key=lambda p: (p.full_name.casefold(), p.person_id))
         total = len(persons)
+
+        def _person_key(person: PersonRecord) -> list[str]:
+            if sort == "face_count":
+                return [
+                    f"{(1_000_000_000 - int(person.face_count)):012d}",
+                    person.full_name.casefold(),
+                    person.person_id,
+                ]
+            return [person.full_name.casefold(), person.person_id]
+
+        if after_key is not None:
+            persons = [person for person in persons if tuple(_person_key(person)) > after_key]
+        remaining = len(persons)
         if limit is not None:
             page = persons[offset: offset + int(limit)]
         else:
             page = persons[offset:]
+        has_more = offset + len(page) < remaining
+        next_cursor = encode_cursor(_person_key(page[-1])) if (has_more and page) else None
         return {
             "persons": page,
             "total": total,
             "offset": offset,
             "limit": int(limit) if limit is not None else None,
-            "has_more": offset + len(page) < total,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
         }
 
     def list_persons(
@@ -1347,6 +1418,17 @@ class FaceService:
             people.values(), key=lambda item: (item["full_name"].casefold(), item["person_id"])
         )
 
+    def thumbnail_cache(self) -> ThumbnailCache:
+        cache = self._thumb_cache
+        if cache is None:
+            with self._init_lock:
+                if self._thumb_cache is None:
+                    self._thumb_cache = ThumbnailCache(
+                        self.config.resolve_data_dir() / "thumbnails"
+                    )
+                cache = self._thumb_cache
+        return cache
+
     def face_thumbnail(self, face_id: str, *, size: int = 160) -> bytes | None:
         """JPEG thumbnail of one indexed face crop (``None`` if unavailable)."""
         size = int(size)
@@ -1360,7 +1442,16 @@ class FaceService:
         from face_core.utils import encode_face_thumbnail
 
         box = face.box.to_tuple() if face.box else None
-        return encode_face_thumbnail(face.image_path, box, size=(size, size))
+        image_path = face.image_path
+        cache_box = box
+        data, _key, _from_cache = self.thumbnail_cache().get_or_create(
+            image_path,
+            cache_box,
+            size,
+            lambda: encode_face_thumbnail(image_path, cache_box, size=(size, size)),
+            kind="face",
+        )
+        return data
 
     def person_thumbnail(self, person_id: str, *, size: int = 160) -> bytes | None:
         """JPEG thumbnail of the person's best reference face."""
@@ -1385,12 +1476,22 @@ class FaceService:
                 ordered.append(face)
         from face_core.utils import encode_face_thumbnail
 
+        cache = self.thumbnail_cache()
         for face in ordered:
             if not face.image_path:
                 continue
             box = face.box.to_tuple() if face.box else None
+            image_path = face.image_path
             try:
-                data = encode_face_thumbnail(face.image_path, box, size=(size, size))
+                data, _key, _from_cache = cache.get_or_create(
+                    image_path,
+                    box,
+                    size,
+                    lambda path=image_path, crop=box: encode_face_thumbnail(
+                        path, crop, size=(size, size)
+                    ),
+                    kind="person",
+                )
             except Exception:  # noqa: BLE001 - an unreadable image must not fail the request
                 data = None
             if data:
@@ -1650,6 +1751,71 @@ class FaceService:
             paths=[face.image_path], preview=not bool(apply), apply=bool(apply)
         )
 
+    def state_token(self) -> str:
+        """Opaque token that changes on every store mutation (used for ETags)."""
+        store = self._store
+        if store is None:
+            return "uninitialized"
+        revision_fn = getattr(store, "get_revision", None)
+        revision = revision_fn() if callable(revision_fn) else 0
+        return f"r{revision}"
+
+    def deleted_faces_since(
+        self, since: str, *, limit: int = 500, after: str | None = None
+    ) -> dict[str, Any]:
+        """Incremental sync page of deletion tombstones (keyset cursor)."""
+        since_text = validate_iso_timestamp(since, "since")
+        limit = int(limit)
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        store = self._ensure_store()
+        availability = getattr(store, "metadata_index_available", None)
+        if callable(availability) and not availability():
+            raise FaceServiceError(
+                "deletion tombstones require the derived metadata index",
+                code="metadata_index_unavailable",
+                status_code=409,
+            )
+        getter = getattr(store, "get_deleted_faces_since", None)
+        if callable(getter):
+            return getter(since_text, limit=limit, after=after)
+        return {
+            "deleted": [],
+            "total": 0,
+            "limit": limit,
+            "has_more": False,
+            "since": since_text,
+            "after": after,
+            "cursor": after or since_text,
+        }
+
+    def metadata_integrity(self, *, deep: bool = False) -> dict[str, Any]:
+        """Check the derived SQLite metadata index against vector + sidecar."""
+        store = self._ensure_store()
+        getter = getattr(store, "metadata_integrity", None)
+        if callable(getter):
+            return getter(deep=deep)
+        return {
+            "ok": False,
+            "enabled": False,
+            "reason": "metadata index is not supported by this store",
+        }
+
+    def rebuild_metadata_index(self) -> dict[str, Any]:
+        """Rebuild the derived SQLite metadata index from source stores."""
+        store = self._ensure_store()
+        getter = getattr(store, "rebuild_metadata_index", None)
+        if not callable(getter):
+            raise FaceServiceError("metadata index is not supported by this store")
+        try:
+            return getter()
+        except RuntimeError as exc:
+            raise FaceServiceError(str(exc)) from exc
+
+    def thumbnail_cache_stats(self) -> dict[str, Any]:
+        """Disk usage and hit statistics of the persistent thumbnail cache."""
+        return self.thumbnail_cache().stats()
+
     # -- processing status / errors / capabilities -----------------------------
     def processing_status(self) -> dict[str, Any]:
         """Readiness plus background job progress for administration tools."""
@@ -1679,6 +1845,7 @@ class FaceService:
                 "unique_images": int(stats.get("unique_images", 0) or 0),
             },
             "detection_rescan": rescan,
+            "thumbnail_cache": self.thumbnail_cache_stats(),
         }
 
     def processing_errors(self, *, limit: int = 50) -> dict[str, Any]:
@@ -1725,17 +1892,30 @@ class FaceService:
             from . import __version__ as service_version
         except Exception:  # noqa: BLE001 - version is informational only
             service_version = None
+        store = self._store
+        if store is None:
+            try:
+                store = self._ensure_store()
+            except Exception:  # noqa: BLE001 - capabilities stay informative
+                store = None
+        availability = getattr(store, "metadata_index_available", None)
+        index_available = bool(availability()) if callable(availability) else False
+        features = [
+            "person_management",
+            "face_management",
+            "media_integration",
+            "incremental_sync",
+            "thumbnails",
+            "conditional_requests",
+            "cursor_pagination",
+            "thumbnail_cache",
+        ]
+        if index_available:
+            features.extend(["deletion_tombstones", "metadata_index"])
         payload["service"] = {
             "version": service_version,
             "api_versions": ["v1"],
-            "features": [
-                "person_management",
-                "face_management",
-                "media_integration",
-                "incremental_sync",
-                "thumbnails",
-                "conditional_requests",
-            ],
+            "features": features,
         }
         return payload
 

@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import os
 import threading
 from typing import Any
@@ -93,7 +94,7 @@ from .service import FaceService
 __all__ = ["API_VERSION", "create_app"]
 
 #: Version of the public HTTP API (OpenAPI ``info.version``).
-API_VERSION = "1.3.0"
+API_VERSION = "1.4.0"
 
 
 def create_app(
@@ -265,27 +266,77 @@ def create_app(
         finally:
             request_slots.release()
 
+    def _json_etag(request: Any, state: str) -> str:
+        """Weak ETag from the store state token and the request target.
+
+        The versioned ``/v1`` prefix is ignored so legacy and versioned URLs
+        share one validator. The state token is read before the handler runs,
+        so a matching ``If-None-Match`` returns 304 without any store work.
+        """
+        path = str(getattr(request.url, "path", ""))
+        if path == "/v1":
+            path = "/"
+        elif path.startswith("/v1/"):
+            path = path[3:]
+        query = str(getattr(request.url, "query", ""))
+        material = f"{path}?{query}|{state}".encode("utf-8")
+        return f'W/"{hashlib.sha1(material).hexdigest()}"'
+
     @app.middleware("http")
     async def json_etag_middleware(request: Any, call_next: Any) -> Any:
-        """Add a weak ETag to JSON GET responses and answer If-None-Match with 304."""
+        """Conditional requests for JSON GET responses.
+
+        Store-backed listings use a state token before the handler runs, so
+        an unchanged query returns 304 without any store work. Dynamic
+        endpoints (processing status, health, cache statistics, diagnostics)
+        can change without a store write; their validator is a hash of the
+        generated body, so a 304 is only returned for exactly the same body.
+        """
+        if request.method not in {"GET", "HEAD"}:
+            return await call_next(request)
+        path = str(getattr(request.url, "path", ""))
+        norm_path = "/" if path == "/v1" else (path[3:] if path.startswith("/v1/") else path)
+        if norm_path.startswith("/openapi"):
+            return await call_next(request)
+        token_fn = getattr(faces, "state_token", None)
+        state = str(token_fn()) if callable(token_fn) else "static"
+        pre_etag = _json_etag(request, state)
+        if_none_match = str(request.headers.get("if-none-match", "") or "")
+        candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
+        pre_allowed = (
+            any(
+                norm_path == prefix or norm_path.startswith(prefix + "/")
+                for prefix in ("/faces", "/persons", "/media", "/search")
+            )
+            and not norm_path.endswith("/thumbnail")
+        )
+        if pre_allowed and pre_etag in candidates:
+            # The middleware runs before route dependencies, so enforce the
+            # service token before returning a pre-handler 304. Without this
+            # an unauthenticated caller with an old validator would get 304
+            # instead of 401.
+            if token and norm_path not in {"/health", "/ping", "/v1/health", "/v1/ping"}:
+                authorization = str(request.headers.get("authorization", "") or "")
+                if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                    return await call_next(request)
+            return Response(
+                status_code=304,
+                headers={"ETag": pre_etag, "Cache-Control": "no-cache"},
+            )
         response = await call_next(request)
-        if request.method not in {"GET", "HEAD"} or response.status_code != 200:
+        if response.status_code != 200:
             return response
         content_type = str(response.headers.get("content-type", ""))
-        path = str(getattr(request.url, "path", ""))
-        if not content_type.startswith("application/json") or path.startswith("/openapi"):
+        if not content_type.startswith("application/json"):
             return response
         body = b""
         async for chunk in response.body_iterator:
             body += chunk
-        etag = f'W/"{hashlib.sha1(body).hexdigest()}"'
-        if_none_match = str(request.headers.get("if-none-match", "") or "")
-        candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
-        if etag in candidates or "*" in candidates:
-            return Response(
-                status_code=304,
-                headers={"ETag": etag, "Cache-Control": "no-cache"},
-            )
+        if pre_allowed:
+            state_after = str(token_fn()) if callable(token_fn) else "static"
+            etag = _json_etag(request, state_after)
+        else:
+            etag = f'W/"{hashlib.sha1(body).hexdigest()}"'
         headers = {
             key: value
             for key, value in response.headers.items()
@@ -293,6 +344,8 @@ def create_app(
         }
         headers["ETag"] = etag
         headers["Cache-Control"] = "no-cache"
+        if "*" in candidates or etag in candidates:
+            return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
         return Response(content=body, status_code=200, headers=headers)
 
     @router.get(
@@ -545,6 +598,7 @@ def create_app(
         offset: int = 0,
         sort: str = "name",
         include_hidden: bool = False,
+        after: str | None = None,
     ) -> dict[str, Any]:
         if limit is not None and (limit < 1 or limit > 1000):
             raise HTTPException(
@@ -558,7 +612,12 @@ def create_app(
             )
         try:
             page = faces.list_persons_page(
-                query=q, limit=limit, offset=offset, sort=sort, include_hidden=include_hidden
+                query=q,
+                limit=limit,
+                offset=offset,
+                sort=sort,
+                include_hidden=include_hidden,
+                after=after,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
@@ -569,6 +628,7 @@ def create_app(
                 "offset": page["offset"],
                 "limit": page["limit"],
                 "has_more": page["has_more"],
+                "next_cursor": page.get("next_cursor"),
             },
         }
 
@@ -680,6 +740,15 @@ def create_app(
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
+    def _thumbnail_response(request: Request, data: bytes) -> Response:
+        etag = f'W/"{hashlib.sha1(data).hexdigest()}"'
+        if_none_match = str(request.headers.get("if-none-match", "") or "")
+        candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=300"}
+        if etag in candidates or "*" in candidates:
+            return Response(status_code=304, headers=headers)
+        return Response(content=data, media_type="image/jpeg", headers=headers)
+
     @router.get(
         "/persons/{person_id}/thumbnail",
         dependencies=[Depends(require_token)],
@@ -690,7 +759,7 @@ def create_app(
             404: {"description": "Unknown person or image unavailable"},
         },
     )
-    def person_thumbnail(person_id: str, size: int = 160) -> Any:
+    def person_thumbnail(person_id: str, request: Request, size: int = 160) -> Any:
         if faces.get_person(person_id) is None:
             raise HTTPException(status_code=404, detail=f"unknown person_id: {person_id}")
         try:
@@ -702,11 +771,7 @@ def create_app(
                 status_code=404,
                 detail=error_detail("thumbnail_unavailable", "no readable image for this person"),
             )
-        return Response(
-            content=data,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+        return _thumbnail_response(request, data)
 
     @router.post(
         "/persons/{person_id}/split",
@@ -1042,6 +1107,7 @@ def create_app(
         image_path: str | None = None,
         unnamed: bool | None = None,
         include_hidden: bool = False,
+        after: str | None = None,
     ) -> dict[str, Any]:
         if limit < 1 or limit > 1000 or offset < 0:
             raise HTTPException(
@@ -1060,6 +1126,7 @@ def create_app(
                 image_path=image_path,
                 unnamed=unnamed,
                 include_hidden=include_hidden,
+                after=after,
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
@@ -1070,6 +1137,7 @@ def create_app(
                 "offset": page["offset"],
                 "limit": page["limit"],
                 "has_more": page["has_more"],
+                "next_cursor": page.get("next_cursor"),
             },
         }
 
@@ -1083,8 +1151,8 @@ def create_app(
             "(ISO 8601), ordered by change time and face id. Pass the opaque "
             "`cursor` from the previous response as `after` to fetch the next "
             "page without losing faces that share a timestamp. `total` counts "
-            "matching faces from the current cursor onward. Deletions are not "
-            "reported; reconcile them with /faces or /media/batch."
+            "matching faces from the current cursor onward. Deletions are "
+            "reported separately by the /faces/deleted feed (tombstones)."
         ),
     )
     def faces_changes(
@@ -1097,6 +1165,71 @@ def create_app(
             )
         try:
             return faces.faces_changed_since(since, limit=limit, after=after)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/faces/deleted",
+        dependencies=[Depends(require_token)],
+        tags=["faces"],
+        summary="Incremental sync: deleted face tombstones since a timestamp",
+        description=(
+            "Returns deletion tombstones (face id, deletion time) newer than `since`"
+            "(ISO 8601), ordered by deletion time and face id. Pass the opaque `cursor`"
+            "from the previous response as `after` to fetch the next page without"
+            "losing tombstones that share a timestamp. Tombstones expire after"
+            "FACE_TOMBSTONE_RETENTION_DAYS (default 30)."
+        ),
+    )
+    def faces_deleted(
+        since: str = "", limit: int = 500, after: str | None = None
+    ) -> dict[str, Any]:
+        if not since.strip():
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "since (ISO timestamp) is required"),
+            )
+        if limit < 1 or limit > 1000:
+            raise HTTPException(
+                status_code=422,
+                detail=error_detail("invalid_request", "limit must be between 1 and 1000"),
+            )
+        try:
+            return faces.deleted_faces_since(since, limit=limit, after=after)
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.get(
+        "/index/integrity",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Check the derived SQLite metadata index against vector + sidecar stores",
+        description=(
+            "Reports schema version, source/index counts, missing, orphaned and"
+            "stale entries. Set deep=true to compare every face id and indexed"
+            "column value (slow on large libraries; count comparisons are always"
+            "exact)."
+        ),
+    )
+    def index_integrity(deep: bool = False) -> dict[str, Any]:
+        try:
+            return faces.metadata_integrity(deep=bool(deep))
+        except (FaceServiceError, ValueError) as exc:
+            guard_http_error(exc)
+
+    @router.post(
+        "/index/rebuild",
+        dependencies=[Depends(require_token)],
+        tags=["system"],
+        summary="Rebuild the derived SQLite metadata index from vector + sidecar stores",
+        description=(
+            "Recreates face_metadata.db from ChromaDB and the detected-face sidecar."
+            "Safe to run at any time; the source stores are not modified."
+        ),
+    )
+    def index_rebuild() -> dict[str, Any]:
+        try:
+            return faces.rebuild_metadata_index()
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
 
@@ -1195,7 +1328,7 @@ def create_app(
             404: {"description": "Unknown face or image unavailable"},
         },
     )
-    def face_thumbnail(face_id: str, size: int = 160) -> Any:
+    def face_thumbnail(face_id: str, request: Request, size: int = 160) -> Any:
         try:
             data = faces.face_thumbnail(face_id, size=size)
         except (FaceServiceError, ValueError) as exc:
@@ -1205,11 +1338,7 @@ def create_app(
                 status_code=404,
                 detail=error_detail("thumbnail_unavailable", "no readable image for this face"),
             )
-        return Response(
-            content=data,
-            media_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+        return _thumbnail_response(request, data)
 
     @router.put(
         "/faces/{face_id}/name",

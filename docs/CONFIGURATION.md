@@ -23,6 +23,9 @@ the `.env`** – it is excluded via `.gitignore`.
 | `FACE_LIVE_CAMERA_PORT` | `0` (automatic) | Live-camera WebSocket port. Docker uses `8765`; forward that port to `127.0.0.1:8765` when starting the container manually. For HTTPS domains, route `/live/` to this internal port; see [Installation](INSTALLATION.md#https-domain--reverse-proxy). |
 | `FACE_SCRFD_MODEL_PATH` | empty | Optional local SCRFD ONNX model file; weights are not bundled. Without it SCRFD is unavailable and skipped (no silent MTCNN/OpenCV substitution). |
 | `FACE_SCRFD_INPUT_SIZE` | `640` | Square input size of the configured SCRFD ONNX export. |
+| `FACE_METADATA_INDEX` | `on` | Set to `0`, `off`, `false` or `no` to disable the derived SQLite metadata index (`face_metadata.db`) and use the bounded scan fallback. |
+| `FACE_TOMBSTONE_RETENTION_DAYS` | `30` | Days deletion tombstones are kept for `/v1/faces/deleted`; `0` keeps them forever. |
+| `FACE_THUMBNAIL_CACHE_MB` | `128` | Disk limit for the persistent thumbnail cache in `data/thumbnails`; `0` stops caching new thumbnails. |
 
 Further settings (model, thresholds, detector order, tiled detection) live in
 `face_core/config.py` and can be changed in the app under **Settings**.

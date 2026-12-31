@@ -19,6 +19,20 @@ partially covered, and which remain open.
 > [`benchmarks/dashboard.html`](benchmarks/dashboard.html). They are
 > diagnostics, not real-photo accuracy claims.
 
+## Phase II status (2026-12-31)
+
+Phase II delivered an indexed SQLite metadata layer, cursor pagination,
+deletion tombstones, a persistent thumbnail cache, state-token conditional
+requests, frontend loading reductions and index diagnostics. Details and
+limits are in [DATABASE.md](DATABASE.md), [API.md](API.md) and
+[PERFORMANCE.md](PERFORMANCE.md). Items that remain open or partial include a
+general persistent job queue with pause/resume/cancel (only the existing
+rescan/refinement/optimizer jobs are persistent), webhook delivery, distributed
+workers, multi-tenant collections and scoped tokens, new recognition-model
+evaluation, FTS5 trigram as the default for very large collections (it is
+optional and falls back to normalized `instr()`), and benchmarks beyond
+250,000 synthetic metadata rows.
+
 ## 1. Face detection
 
 | # | Item | Status | Evidence and remaining gap |
@@ -171,7 +185,7 @@ partially covered, and which remain open.
 | 9.8 | P1 idempotent indexing operations | Partial | Deterministic face IDs and duplicate handling exist; idempotency is not verified for every endpoint/job. |
 | 9.9 | P2 async batch jobs with progress | Implemented | Detection rescan, optimization and quality refinement run as background jobs with progress/status; upload/index request flow itself is synchronous. |
 | 9.10 | P2 unified error codes and structured errors | Partial | Service/HTTP/Immich paths use structured errors; new v1 endpoints return `{"code", "message"}` details; app pages still have broad exception handlers (`RELIABILITY.md`). |
-| 9.11 | P2 webhooks for finished jobs | Open | Not implemented; completion is polled via `/v1/processing/status` and `/v1/faces/changes`. |
+| 9.11 | P2 webhooks for finished jobs | Open | Not implemented; completion is polled via `/v1/processing/status`, `/v1/faces/changes` and the deletion tombstone feed `/v1/faces/deleted`. |
 | 9.12 | P2 resource limits, timeouts, rate limiting | Partial | Token rate limiter, upload size limit, detection time budget and bounded jobs exist; no general per-tenant quota model. |
 | 9.13 | P2 OpenAPI contract tests | Implemented | `tests/test_openapi_contract.py` checks the generated `/openapi.json` (all REST and Immich paths/methods, grouping/search query and multipart fields, JSON request bodies, `/docs` availability). It is not a full schema snapshot diff. |
 | 9.14 | P2 SDKs and integration examples | Partial | Python, HTTP and Nextcloud PHP examples exist; no generated/maintained SDKs. |

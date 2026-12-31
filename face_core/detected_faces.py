@@ -9,11 +9,14 @@ vector database and keeps face IDs stable across rescans.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 SIDECAR_FILENAME = "detected_faces.db"
 CORE_METADATA_FIELDS = (
@@ -107,7 +110,27 @@ class DetectedFaceStore:
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path).expanduser().resolve()
         self._lock = threading.RLock()
+        self._change_callback: Optional[Callable[[str, Dict[str, Any]], None]] = None
         self._ensure_schema()
+
+    def set_change_callback(
+        self, callback: Optional[Callable[[str, Dict[str, Any]], None]]
+    ) -> None:
+        """Register an optional observer for sidecar metadata writes.
+
+        Used by the store to keep the derived SQLite metadata index in sync.
+        Callback failures are logged and never fail the sidecar write.
+        """
+        self._change_callback = callback
+
+    def _notify(self, action: str, payload: Dict[str, Any]) -> None:
+        callback = self._change_callback
+        if callback is None:
+            return
+        try:
+            callback(action, payload)
+        except Exception as exc:  # noqa: BLE001 - observer must not break writes
+            logger.warning("Sidecar change observer failed for %s: %s", action, exc)
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +171,7 @@ class DetectedFaceStore:
     def upsert_faces(self, image_path: str, faces: Iterable[Dict[str, Any]]) -> int:
         """Store unembedded faces for one image, preserving manual names."""
         rows = []
+        changed_rows: List[Tuple[str, Dict[str, Any]]] = []
         now = datetime.now().isoformat()
         for face in faces:
             metadata = metadata_from_face(face, image_path)
@@ -165,6 +189,7 @@ class DetectedFaceStore:
                 metadata["added_at"] = now
             metadata["updated_at"] = now
             rows.append((face_id, str(image_path), _json_dump(metadata), now))
+            changed_rows.append((face_id, metadata))
         if not rows:
             return 0
         with self._lock, self._connect() as connection:
@@ -176,26 +201,54 @@ class DetectedFaceStore:
                 "updated_at=excluded.updated_at",
                 rows,
             )
+        self._notify("upsert", {"rows": changed_rows})
         return len(rows)
 
     def delete_faces_by_image_path(self, image_path: str) -> int:
         with self._lock, self._connect() as connection:
+            ids = [
+                str(row["face_id"])
+                for row in connection.execute(
+                    "SELECT face_id FROM detected_faces WHERE image_path = ?",
+                    (str(image_path),),
+                ).fetchall()
+            ]
             cursor = connection.execute(
                 "DELETE FROM detected_faces WHERE image_path = ?", (str(image_path),)
             )
-            return int(cursor.rowcount or 0)
+            removed = int(cursor.rowcount or 0)
+        if ids:
+            self._notify("delete", {"face_ids": ids})
+        return removed
 
     def delete_face(self, face_id: str) -> bool:
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
                 "DELETE FROM detected_faces WHERE face_id = ?", (str(face_id),)
             )
-            return bool(cursor.rowcount)
+            deleted = bool(cursor.rowcount)
+        if deleted:
+            self._notify("delete", {"face_ids": [str(face_id)]})
+        return deleted
 
     def clear(self) -> None:
         """Remove all metadata-only detections (privacy delete)."""
         with self._lock, self._connect() as connection:
+            ids = [
+                str(row["face_id"])
+                for row in connection.execute("SELECT face_id FROM detected_faces").fetchall()
+            ]
             connection.execute("DELETE FROM detected_faces")
+        with self._lock, self._connect() as connection:
+            try:
+                connection.execute("PRAGMA secure_delete=ON")
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                connection.execute("VACUUM")
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
+        if ids:
+            self._notify("clear", {"face_ids": ids})
 
     def get_face(self, face_id: str) -> Optional[Dict[str, Any]]:
         with self._lock, self._connect() as connection:
@@ -244,6 +297,7 @@ class DetectedFaceStore:
                 "UPDATE detected_faces SET metadata = ?, updated_at = ? WHERE face_id = ?",
                 (_json_dump(metadata), metadata["updated_at"], str(face_id)),
             )
+        self._notify("update", {"face_id": str(face_id), "metadata": metadata})
         return True
 
     def get_faces_by_person_id(self, person_id: str) -> List[Dict[str, Any]]:
@@ -313,34 +367,27 @@ class DetectedFaceStore:
 
     def search_faces_by_name(self, search_term: str) -> List[Dict[str, Any]]:
         """Return metadata-only faces whose person name contains the term."""
-        raw = str(search_term or "")
-        term = raw.casefold()
-        if term.isascii():
-            # SQLite's lower() folds ASCII reliably; non-ASCII terms use the
-            # Python casefold fallback below so umlauts and accents still match.
-            try:
-                with self._lock, self._connect() as connection:
-                    rows = connection.execute(
-                        "SELECT face_id, metadata FROM detected_faces "
-                        "WHERE instr(lower(json_extract(metadata, '$.full_name')), ?) > 0 "
-                        "ORDER BY face_id",
-                        (term,),
-                    ).fetchall()
-                return [
-                    {
-                        "face_id": row["face_id"],
-                        "metadata": json.loads(row["metadata"] or "{}"),
-                        "embedding": None,
-                    }
-                    for row in rows
-                ]
-            except sqlite3.OperationalError:
-                pass
-        return [
-            {"face_id": row["face_id"], "metadata": row["metadata"], "embedding": None}
-            for row in self.get_all_faces_metadata()
-            if term in str((row.get("metadata") or {}).get("full_name") or "").casefold()
-        ]
+        from face_core.metadata_index import fold_name
+
+        term = fold_name(search_term)
+        if not term:
+            return []
+        matched = []
+        for row in self.get_all_faces_metadata():
+            metadata = row.get("metadata") or {}
+            names = (
+                fold_name(metadata.get("full_name")),
+                fold_name(metadata.get("first_name")),
+                fold_name(metadata.get("last_name")),
+            )
+            if any(term in value for value in names):
+                matched.append({
+                    "face_id": row["face_id"],
+                    "metadata": metadata,
+                    "embedding": None,
+                })
+        matched.sort(key=lambda row: str(row.get("face_id") or ""))
+        return matched
 
     def get_faces_with_errors(self, limit: int = 50) -> List[Dict[str, Any]]:
         """Return metadata-only detections that recorded processing errors."""

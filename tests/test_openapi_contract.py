@@ -57,6 +57,9 @@ EXPECTED_ROUTES = {
     ("/persons/merge", "post"),
     ("/persons/merge/undo", "post"),
     ("/faces/changes", "get"),
+    ("/faces/deleted", "get"),
+    ("/index/integrity", "get"),
+    ("/index/rebuild", "post"),
     ("/faces/{face_id}/thumbnail", "get"),
     ("/faces/{face_id}/name", "delete"),
     ("/faces/{face_id}/reprocess", "post"),
@@ -112,7 +115,7 @@ def test_openapi_document_and_documented_routes():
     schema = _openapi()
     assert schema["openapi"].startswith("3.")
     assert schema["info"]["title"] == "Face Search Service"
-    assert schema["info"]["version"] == "1.3.0"
+    assert schema["info"]["version"] == "1.4.0"
     assert schema["info"]["description"].startswith("Local face indexing/search service")
     # Every REST endpoint is also exposed under the versioned /v1 prefix.
     for path, method in sorted(EXPECTED_ROUTES):
@@ -147,7 +150,7 @@ def test_openapi_grouping_and_search_contract():
     } <= _query_parameters(groups)
 
     faces = _operation(schema, "/faces", "get")
-    assert {"limit", "offset", "sort_by", "descending"} <= _query_parameters(faces)
+    assert {"limit", "offset", "sort_by", "descending", "after"} <= _query_parameters(faces)
 
     # JSON body endpoints accept a documented application/json object even
     # when field validation is intentionally manual in the handler.

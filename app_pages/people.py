@@ -775,8 +775,16 @@ def render_people_page(get_cached_all_persons, invalidate_persons_cache, invalid
                             st.session_state.pop(confirm_key, None)
                             with st.spinner("Removing the name from all faces..."):
                                 removed_count = 0
-                                for face_id in person['face_ids']:
-                                    if st.session_state.vector_store.remove_person_name(
+                                store = st.session_state.vector_store
+                                details = store.get_person_by_id(person['person_id']) or {}
+                                face_ids = details.get('face_ids') or [
+                                    row.get('face_id')
+                                    for row in store.get_faces_by_person_id(person['person_id'])
+                                ]
+                                for face_id in face_ids:
+                                    if not face_id:
+                                        continue
+                                    if store.remove_person_name(
                                         face_id, actor=authenticated_actor()
                                     ):
                                         removed_count += 1

@@ -91,6 +91,8 @@ def api(tmp_path):
         updated["added_at"] = added_at
         updated["updated_at"] = added_at
         store.collection.update(ids=[face_id], metadatas=[updated])
+    if getattr(store, "_metadata_index", None) is not None:
+        store.rebuild_metadata_index()
 
     # One metadata-only detection (unembedded face) for person-ada on photo_a.
     sidecar = store.detected_face_store
@@ -142,7 +144,7 @@ def test_versioned_paths_match_legacy_and_etag_round_trip(api):
     assert refreshed.status_code == 200
     assert refreshed.headers["etag"] != etag
     assert api.client.get("/v1/health").status_code == 200
-    assert api.client.get("/health").json()["api_version"] == "1.3.0"
+    assert api.client.get("/health").json()["api_version"] == "1.4.0"
 
 
 def test_person_list_search_pagination_stats_and_media(api):
@@ -151,7 +153,7 @@ def test_person_list_search_pagination_stats_and_media(api):
     assert [person["full_name"] for person in everyone["persons"]] == [
         "Ada Lovelace", "Charles Babbage"
     ]
-    assert everyone["page"] == {"total": 2, "offset": 0, "limit": None, "has_more": False}
+    assert everyone["page"] == {"total": 2, "offset": 0, "limit": None, "has_more": False, "next_cursor": None}
     assert all(person["hidden"] is False for person in everyone["persons"])
 
     searched = client.get("/v1/persons", params={"q": "babbage"}).json()
