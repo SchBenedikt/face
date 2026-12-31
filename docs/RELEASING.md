@@ -14,8 +14,11 @@ runs `twine check` on the built distributions before uploading.
 > `smart-face-recognition` was verified free on PyPI.
 
 1. **Docker → GHCR:** builds the image (linux/amd64 + linux/arm64) and
-   pushes it to `ghcr.io/schbenedikt/face` with tags `latest`, the semver
-   (`1.2.0`) and the commit SHA. Users can then run:
+   pushes it to `ghcr.io/schbenedikt/face` with the semver and commit SHA tags. Only the highest stable numeric release
+   receives `latest`; a lower 0.2.0 tag must not replace the existing 1.9.x
+   image. The workflow validates matching package/tag version, tests and audits,
+   and configures build provenance and SBOM. No release has been created merely
+   by editing the workflow. Users can then run:
    ```bash
    docker pull ghcr.io/schbenedikt/face:latest
    docker run --rm -p 127.0.0.1:8501:8501 -v face-data:/app/data ghcr.io/schbenedikt/face:latest

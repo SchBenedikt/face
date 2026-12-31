@@ -25,3 +25,12 @@ def test_publishing_jobs_only_run_for_version_tags():
             r"(?m)^    if: startsWith\(github\.ref, 'refs/tags/v'\)$",
             job,
         ), f"{job_name} can publish without a version tag"
+
+def test_lower_or_prerelease_version_cannot_replace_latest():
+    from scripts.release_version import allow_latest
+
+    tags=["v1.9.0","v1.9.2","v0.2.0","v2.0.0-rc.1"]
+    assert not allow_latest("v0.2.0",tags)
+    assert not allow_latest("v2.0.0-rc.1",tags)
+    assert allow_latest("v1.9.2",tags)
+    assert allow_latest("v2.0.0",tags)

@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.2.0] - Unreleased (version numbering reset)
+
+- Continue 1.9.2 without reverting features, model or embedding/database schemas.
+- Intentionally reset application/package version; existing installations must
+  explicitly select the new line. Historical tags and releases remain intact.
+- Fix service CLI option preservation for explicit data directories, require
+  authentication for non-loopback binds unless explicitly opted in for an
+  isolated trusted network, and correct DEEPFACE_HOME weight verification.
+- Authenticate before multipart parsing, bound request sizes and concurrency,
+  redact public health and prohibit authenticated response caching.
+- Persist model cache, guard shared volume ownership and enforce one process
+  per container volume; preserve higher stable Docker latest tags.
+- Add expiring exact-version audit policy, package checks and measured service
+  verification; see the infrastructure report for unfixed advisory details.
+
+
 All notable changes are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

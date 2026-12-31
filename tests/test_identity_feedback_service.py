@@ -131,8 +131,10 @@ def test_docker_entrypoint_script_contract():
     assert script.is_file()
     assert os.access(script, os.X_OK)
     content = script.read_text(encoding="utf-8")
-    assert "chown -R" in content
+    assert 'find "$DATA_DIR" -xdev ! -user "$APP_USER" -exec chown -h' in content
+    assert "flock -n -x" in content
     assert "exec gosu" in content
+    assert "chown -R" not in content
     assert "rm -rf" not in content
 
     dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")

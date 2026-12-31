@@ -42,6 +42,7 @@ from typing import Any
 try:  # Optional extra ("smart-face-recognition[service]")
     from fastapi import File, Form, HTTPException, UploadFile
     from fastapi.responses import PlainTextResponse
+    from starlette.concurrency import run_in_threadpool
 except ImportError:  # pragma: no cover - only without the service extra
     File = Form = HTTPException = UploadFile = None  # type: ignore[assignment]
     PlainTextResponse = None  # type: ignore[assignment]
@@ -171,7 +172,9 @@ def _requested_face_models(entries: list[dict[str, Any]]) -> list[str]:
     return names
 
 
-def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | None = None) -> None:
+def register_immich_routes(
+    app: Any, faces: Any, *, dependencies: list[Any] | None = None, infer: Any = None
+) -> None:
     """Add the Immich ML endpoints (``/``, ``/ping``, ``/predict``) to ``app``.
 
     ``dependencies`` (e.g. a bearer-token guard) applies to ``/predict`` only;
@@ -266,8 +269,9 @@ def register_immich_routes(app: Any, faces: Any, *, dependencies: list[Any] | No
                 },
             ) from exc
         try:
-            result = faces.detect_faces_with_embeddings(
-                data,
+            execute = infer or run_in_threadpool
+            result = await execute(
+                faces.detect_faces_with_embeddings, data,
                 include_embeddings=wants_recognition,
                 min_score=min_score,
             )

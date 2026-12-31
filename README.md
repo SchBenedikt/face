@@ -25,6 +25,16 @@ question: *“On which of my photos does this person appear?”* You review ever
 result yourself. It does not search the public web, and a similarity score is a
 ranking signal, not proof of identity.
 
+## Development line: 0.2.0
+
+This release line retains the complete 1.9.2 code and improves its operational
+infrastructure. The lower version number is an intentional numbering reset,
+not a rollback. API version **1.4.0**, database and embedding pipeline are
+unchanged. Package managers will not automatically select 0.2.0 over 1.9.x;
+see [the version transition](docs/releases/0.2.0.md). Existing releases remain
+available. See the [measured infrastructure verification](docs/reports/FACE_0.2.0_INFRASTRUCTURE_REPORT.md)
+for tests, service benchmark, dependency audit and remaining limitations.
+
 ## Why Face Search?
 
 - **Local and private by default.** The app binds to `127.0.0.1`, needs no
@@ -237,7 +247,8 @@ curl "http://127.0.0.1:8000/v1/search/name?q=Alex"
 curl "http://127.0.0.1:8000/v1/faces/changes?since=2026-01-01T00:00:00"
 ```
 
-The service binds to `127.0.0.1` by default. Set `FACE_SERVICE_TOKEN=<secret>`
+The service binds to `127.0.0.1` by default. Non-loopback binds require
+a bearer token (or explicit isolated-network opt-in). Set `FACE_SERVICE_TOKEN=<secret>`
 to require `Authorization: Bearer <secret>` on every endpoint except `/health`,
 `/v1/health`, `/ping`, `/v1/ping` and the OpenAPI pages (`/docs`, `/redoc`,
 `/openapi.json`). Put TLS and an identity proxy in front before network

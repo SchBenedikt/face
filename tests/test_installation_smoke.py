@@ -15,7 +15,10 @@ def test_bootstrap_help_and_version_run_from_any_shell():
         cwd=ROOT, capture_output=True, text=True, timeout=60,
     )
     assert version.returncode == 0, version.stderr
-    assert "1." in version.stdout
+    import tomllib
+
+    declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert version.stdout.strip() == f"Face Search {declared}"
 
     doctor_help = subprocess.run(
         [PYTHON, "scripts/bootstrap.py", "doctor", "--help"],
@@ -70,3 +73,15 @@ def test_core_modules_import_cleanly():
         cwd=ROOT, capture_output=True, text=True, timeout=120,
     )
     assert completed.returncode == 0, completed.stderr[-2000:]
+
+
+
+def test_importing_service_metadata_does_not_initialize_data_paths(tmp_path):
+    import os
+
+    env = dict(os.environ, FACE_DATA_DIR=str(tmp_path / "should-not-exist"))
+    code = "import sys, face_service; assert 'face_core.config' not in sys.modules"
+    result = subprocess.run([PYTHON, "-c", code], cwd=ROOT, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert not (tmp_path / "should-not-exist").exists()

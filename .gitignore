@@ -103,3 +103,14 @@ htmlcov/
 .claude/
 .freebuff/
 .junie/
+
+.uv-python/
+.uv-cache/
+.test-data/
+.test-models/
+.test-pycache/
+
+.test-home/
+.audit-cache/
+
+.face-dependency-audit.json

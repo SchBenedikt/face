@@ -132,7 +132,7 @@ only).
 
 | Method & path | Input | Output |
 | --- | --- | --- |
-| `GET /health` | – | `{ok, faces, images, model, pipeline_version, reindex_required}` |
+| `GET /health` | – | Public redacted `{ok, api_version}` with token configured; authenticated full readiness and counters |
 | `GET /stats` | – | collection statistics |
 | `GET /detection/capabilities` | – | detection profiles, detectors, SCRFD status, models/spaces and states |
 | `POST /detection/configure` | JSON `{"profile": "custom", "min_confidence": 0.3, ...}` | active policy (service-local override) |
@@ -207,7 +207,7 @@ curl http://127.0.0.1:8000/persons
 
 All REST endpoints above are available under the canonical `/v1` prefix
 (`/v1/persons`, `/v1/faces`, ...) and remain available at the legacy root
-paths. `GET /health` reports `api_version` (currently `1.3.0`). Successful
+paths. `GET /health` reports `api_version` (currently `1.4.0`). Successful
 `GET` JSON responses carry a weak `ETag`; send `If-None-Match` to receive
 `304 Not Modified`. `GET /v1/faces/changes?since=<ISO timestamp>` returns
 faces changed after a timestamp; pass the returned opaque `cursor` as
@@ -247,7 +247,8 @@ face embeddings (people grouping stays in Immich):
 - **Token:** when `FACE_SERVICE_TOKEN` is set, `/predict` requires
   `Authorization: Bearer <token>`. Immich does not send that header, so keep
   the token unset and bind the service to loopback when you connect Immich
-  directly.
+  directly. For a trusted isolated container network, explicitly opt in with
+  `FACE_SERVICE_ALLOW_UNAUTHENTICATED=1`; never expose it publicly.
 - Embeddings are returned by `/predict` when recognition is requested because
   Immich performs its own matching. All other endpoints never return
   embeddings by default;
@@ -264,8 +265,14 @@ curl -F 'entries={"facial-recognition":{"detection":{"modelName":"buffalo_l"},"r
 
 The service has **no user accounts**: the default bind is loopback
 (`127.0.0.1`) – only run it on your own device or in a protected network.
-With `FACE_SERVICE_TOKEN=<secret>` all endpoints except `/health` require
-`Authorization: Bearer <token>` (mitigation, not a production auth system –
+Non-loopback binds require `FACE_SERVICE_TOKEN=<secret>` unless deliberately
+using `FACE_SERVICE_ALLOW_UNAUTHENTICATED=1` on an isolated network. With
+a token configured, protected endpoints require `Authorization: Bearer <token>`
+before request-body parsing; public health only reports status/API version.
+Ping and API documentation remain public. Authenticated responses are private
+and non-cacheable. Defaults: 25 MiB per image, 100 MiB aggregate batch,
+16 MiB JSON, plus bounded multipart framing. Bearer auth is a mitigation, not
+a production multi-tenant auth system (
 put TLS + an identity proxy in front for internet operation). Index,
 uploads and backups are biometric data: restrict access, encrypt `data/`
 backups, delete when no longer needed (details: [SECURITY.md](../SECURITY.md)).
