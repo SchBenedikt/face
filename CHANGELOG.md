@@ -8,6 +8,49 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Indexed SQLite metadata layer (Phase II):** a derived, rebuildable
+  `face_metadata.db` next to the vector store now serves sorted face pages,
+  person-filtered pages, unassigned-face pages, date-range and change feeds,
+  Unicode-aware substring name search, statistics and integrity checks
+  without scanning every ChromaDB row. It is synchronized from store writes
+  and `detected_faces.db` sidecar callbacks, uses schema version 2 with
+  `person_names` plus optional FTS5 trigram search, keeps deletion tombstones
+  with a retention window (`FACE_TOMBSTONE_RETENTION_DAYS`), and falls back to
+  the existing chunked scan when `FACE_METADATA_INDEX=0` or an index error
+  occurs. `POST /index/rebuild` and `GET /index/integrity` (also
+  `FaceService.rebuild_metadata_index`, `metadata_integrity`) diagnose and
+  repair drift; `POST /index/rebuild` requires the configured shared service
+  token when `FACE_SERVICE_TOKEN` is set. Existing data upgrades in place
+  with no re-embedding. Documented
+  in [docs/DATABASE.md](docs/DATABASE.md) and [docs/MIGRATION.md](docs/MIGRATION.md).
+- **Persistent bounded thumbnail cache:** face and person thumbnails are
+  stored as JPEG files under the data directory (`data/thumbnails`, size
+  limit `FACE_THUMBNAIL_CACHE_MB`, default 128 MiB) keyed by image path,
+  modification time, file size, crop box, edge size and kind. Concurrent
+  requests for the same thumbnail deduplicate through per-key locks; the
+  cache uses atomic writes, least-recently-used pruning and clears with
+  privacy deletion. Thumbnail endpoints send a content-derived ETag,
+  answer `If-None-Match` with 304 and set `Cache-Control: private, max-age=300`
+  so shared caches do not store private face images.
+- **Cursor pagination, tombstones and conditional requests in API 1.4.0:**
+  `GET /faces` and `GET /persons` accept an opaque `after` cursor (returned
+  as `page.next_cursor`) for stable keyset pagination without deep offsets.
+  `GET /faces/deleted` lists deletion tombstones for incremental sync.
+  Conditional `GET` responses now compare a store state token and request
+  target before the handler runs, so unchanged queries return `304` without
+  rebuilding JSON; `/v1` and legacy paths share the same ETag. Capability
+  discovery reports `cursor_pagination`, `deletion_tombstones`,
+  `metadata_index` and `thumbnail_cache`.
+- **Metadata benchmark artifact:** `scripts/benchmark_metadata_index.py`
+  measures 10,000, 100,000 and 250,000 synthetic faces with median and p95
+  latency, query plans (`EXPLAIN QUERY PLAN`), result counts, index build
+  time and size. Results are in
+  [docs/benchmarks/metadata_index.json](docs/benchmarks/metadata_index.json)
+  and summarized in [docs/PERFORMANCE.md](docs/PERFORMANCE.md). At 250,000
+  rows the first sorted page is 9.2 ms versus 88.2 ms for an in-memory full
+  scan, person-filtered pages are 0.14 ms versus 25.6 ms, and unique ASCII
+  and Cyrillic name searches are under 0.8 ms versus about 25 ms. The host
+  was shared (load average about 3), so read the artifact for exact runs.
 - **Live camera page (real-time stream):** the new **Live camera** section
   uses the browser webcam through a local component and streams small JPEG
   frames over a local WebSocket endpoint on 127.0.0.1 with a random
@@ -80,6 +123,24 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **README redesign and realistic demo screenshots:** the README now has a
+  shorter overview, a clear quick start, a feature summary, measured results,
+  API and library examples and a documentation table. Four new UI screenshots
+  (`face-search.png`, `face-library.png`, `people.png`, `review-groups.png`)
+  replace the cartoon images as the primary documentation screenshots. They
+  show an isolated demo library with fictional, AI-generated StyleGAN
+  portraits; no real people or personal photos are used. The earlier drawn
+  demo screenshots were removed.
+- **Streamlit frontend uses directory and lazy lookups:** the app's person
+  directory refresh now calls the cached `get_person_directory` method
+  instead of loading every face ID for every person, and the People page
+  loads one person's face IDs only when removing a name. Shared thumbnails
+  use the persistent disk cache under `st.cache_data`, and cache clearing in
+  Settings removes both layers. Privacy deletion also removes cached
+  thumbnails and vacuums the metadata index with `secure_delete`.
+- **Name search stays consistent across paths:** metadata-index search and
+  the legacy scan fallback share the same Unicode folding function, so
+  accent, case and Cyrillic handling match when the index is disabled.
 - **Scalable data access paths in the store and service:** person faces,
   media lookups, person listings and face pages no longer load every face
   row when a targeted lookup or chunked page is possible. The cached person
@@ -150,6 +211,17 @@ versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Tests
 
+- Add `tests/test_metadata_index.py` (32 tests: name folding and Unicode,
+  FTS5 trigram search and substring fallback, schema upgrade from version 1,
+  deletion tombstones and retention, clear vacuum, keyset cursors, store
+  synchronization and delete/rebuild paths, orphan detection and repair,
+  concurrent writes, thumbnail cache reuse, invalidation, deduplication and
+  LRU pruning, HTTP cursor pages, deleted/index admin endpoints, private
+  thumbnail headers and 304, state-token ETags that skip the handler, privacy
+  deletion and sidecar callbacks, deep integrity with float32-rounded
+  metadata). `tests/test_openapi_contract.py` checks API
+  version `1.4.0` and the new routes/parameters. Full suite: 483 tests
+  passed.
 - Add `tests/test_store_scaling.py` (real temporary ChromaDB store and SQLite
   sidecar: sorted face pages against a full sort, filters, direct paging,
   descending order, person directory cache invalidation, hide/restore, media
