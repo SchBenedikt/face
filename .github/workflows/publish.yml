@@ -13,14 +13,40 @@ permissions:
   contents: write        # GitHub release
   packages: write        # GHCR image
   id-token: write        # PyPI trusted publishing (OIDC)
+  attestations: write
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Verify release tag and choose latest safely
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      latest: ${{ steps.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Validate version and protect the latest Docker tag
+        id: version
+        run: |
+          python scripts/release_version.py
+      - name: Regression tests before publication
+        run: |
+          python -m pip install --upgrade pip 'setuptools>=84.1'
+          python -m pip install -r requirements-dev.txt
+          python .github/scripts/check_repository_artifacts.py
+          python -m pytest -q tests
+
   docker:
     name: Publish Docker image (GHCR)
+    needs: validate
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -36,20 +62,31 @@ jobs:
         id: meta
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ needs.validate.outputs.latest == 'true' }}
             type=semver,pattern={{version}}
             type=sha
       - uses: docker/build-push-action@v7
+        id: publish
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/schbenedikt/face
+          subject-digest: ${{ steps.publish.outputs.digest }}
+          push-to-registry: true
 
   pypi:
     name: Publish Python package (PyPI)
+    needs: validate
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment:
@@ -81,6 +118,7 @@ jobs:
 
   release:
     name: GitHub release with artifacts
+    needs: validate
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

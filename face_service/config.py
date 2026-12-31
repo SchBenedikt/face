@@ -41,6 +41,8 @@ class FaceServiceConfig:
     default_limit: int = 10
     max_image_bytes: int = DEFAULT_MAX_IMAGE_BYTES
     max_concurrent_requests: int = 4
+    max_batch_upload_bytes: int = 100 * 1024 * 1024
+    max_json_bytes: int = 16 * 1024 * 1024
     allowed_roots: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
@@ -50,8 +52,10 @@ class FaceServiceConfig:
             raise ValueError("default_limit must be at least 1")
         if int(self.max_image_bytes) < 1:
             raise ValueError("max_image_bytes must be at least 1")
-        if int(self.max_concurrent_requests) < 1:
-            raise ValueError("max_concurrent_requests must be at least 1")
+        if not 1 <= int(self.max_concurrent_requests) <= 64:
+            raise ValueError("max_concurrent_requests must be between 1 and 64")
+        if int(self.max_batch_upload_bytes) < 1 or int(self.max_json_bytes) < 1:
+            raise ValueError("aggregate request byte limits must be positive")
         object.__setattr__(
             self,
             "allowed_roots",
@@ -77,6 +81,13 @@ class FaceServiceConfig:
         raw_concurrency = (values.get("FACE_SERVICE_MAX_CONCURRENT") or "").strip()
         if raw_concurrency:
             kwargs["max_concurrent_requests"] = int(raw_concurrency)
+        for key, field in (
+            ("FACE_SERVICE_MAX_BATCH_BYTES", "max_batch_upload_bytes"),
+            ("FACE_SERVICE_MAX_JSON_BYTES", "max_json_bytes"),
+        ):
+            raw_limit = (values.get(key) or "").strip()
+            if raw_limit:
+                kwargs[field] = int(raw_limit)
         raw_roots = (values.get("FACE_SERVICE_ALLOWED_ROOTS") or "").strip()
         if raw_roots:
             kwargs["allowed_roots"] = tuple(

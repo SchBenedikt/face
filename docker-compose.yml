@@ -22,6 +22,9 @@ services:
     volumes:
       # All generated data (index, images, backups) survives container restarts.
       - face-data:/app/data
+    init: true
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://127.0.0.1:8501/_stcore/health"]
@@ -45,10 +48,23 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       FACE_DATA_DIR: /app/data
-      # Optional: FACE_SERVICE_TOKEN=<secret> for bearer auth (except /health)
+      # Non-loopback container bind authenticated by default. Deliberately opt
+      # in only for Immich on a trusted isolated network.
+      FACE_SERVICE_TOKEN: ${FACE_SERVICE_TOKEN:-}
+      FACE_SERVICE_ALLOW_UNAUTHENTICATED: ${FACE_SERVICE_ALLOW_UNAUTHENTICATED:-0}
     volumes:
       - face-data:/app/data
+    init: true
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
+    # Inherited Dockerfile probe is for Streamlit, not the HTTP service.
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8000/ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
 volumes:
   face-data:

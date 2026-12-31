@@ -31,3 +31,14 @@ embeddings/
 *.log
 *.db
 *.egg-info/
+
+.uv-python/
+.uv-cache/
+.test-data/
+.test-models/
+.test-pycache/
+dist/
+build/
+
+.test-home/
+.audit-cache/

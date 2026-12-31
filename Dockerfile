@@ -10,7 +10,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     FACE_DATA_DIR=/app/data \
     FACE_LIVE_CAMERA_HOST=0.0.0.0 \
-    FACE_LIVE_CAMERA_PORT=8765
+    FACE_LIVE_CAMERA_PORT=8765 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    XDG_CACHE_HOME=/tmp/face-cache
 
 WORKDIR /app
 
@@ -22,6 +24,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl \
         gosu \
+        util-linux \
         libgl1 \
         libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -32,10 +35,11 @@ RUN apt-get update \
 # still runs the app, API and all non-browser features.
 COPY requirements.txt ./
 RUN python -m pip install --upgrade pip \
+    && python -m pip install --upgrade "setuptools>=84.1" \
     && python -m pip install -r requirements.txt \
         "fastapi>=0.115" "uvicorn>=0.30" "python-multipart>=0.0.9" \
     && if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
-        python -m playwright install --with-deps chromium; \
+        python -m playwright install --with-deps chromium && chmod -R a+rX /ms-playwright; \
     else \
         echo "Skipping Playwright Chromium on $TARGETARCH"; \
     fi

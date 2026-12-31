@@ -60,9 +60,7 @@ accordingly (see SECURITY.md).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
-import hmac
 import os
 import threading
 from typing import Any
@@ -73,6 +71,7 @@ try:  # Optional extra ("smart-face-recognition[service]"); resolved at module l
     from fastapi.exceptions import RequestValidationError
     from fastapi.responses import JSONResponse, Response
     from starlette.exceptions import HTTPException as StarletteHTTPException
+    from starlette.concurrency import run_in_threadpool
 except ImportError:  # pragma: no cover - exercised only without the extra
     APIRouter = Depends = FastAPI = File = Form = Header = HTTPException = Request = UploadFile = None  # type: ignore[assignment]
     RequestValidationError = StarletteHTTPException = None  # type: ignore[assignment]
@@ -110,6 +109,8 @@ def create_app(
             'pip install "smart-face-recognition[service]"  (or: pip install fastapi uvicorn python-multipart)'
         )
 
+    from .request_guard import RequestGuard, token_matches
+
     faces = service or FaceService(config or FaceServiceConfig.from_env())
     token = (api_token if api_token is not None else os.environ.get("FACE_SERVICE_TOKEN", "")).strip()
 
@@ -140,8 +141,7 @@ def create_app(
     def require_token(authorization: str | None = Header(default=None)) -> None:
         if not token:
             return
-        expected = f"Bearer {token}"
-        if authorization != expected:
+        if not token_matches(authorization, token):
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
 
     def error_detail(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -169,7 +169,17 @@ def create_app(
 
     max_upload_bytes = int(getattr(faces.config, "max_image_bytes", 25 * 1024 * 1024))
     max_concurrent = int(getattr(faces.config, "max_concurrent_requests", 4) or 4)
-    request_slots = threading.BoundedSemaphore(max_concurrent)
+    max_batch_bytes = int(getattr(faces.config, "max_batch_upload_bytes", 100 * 1024 * 1024))
+    max_json_bytes = int(getattr(faces.config, "max_json_bytes", 16 * 1024 * 1024))
+    # Upload-based inference formerly blocked the event loop. Dispatch it to
+    # a worker and serialize model-heavy upload calls, including Immich.
+    upload_inference_lock = threading.Lock()
+
+    async def infer(function, *args, **kwargs):
+        def locked():
+            with upload_inference_lock:
+                return function(*args, **kwargs)
+        return await run_in_threadpool(locked)
 
     async def read_upload(upload: UploadFile, limit: int | None = None) -> bytes:
         """Read an upload with a hard byte cap instead of loading everything."""
@@ -240,32 +250,6 @@ def create_app(
             },
         )
 
-    @app.middleware("http")
-    async def limit_concurrent_requests(request: Any, call_next: Any) -> Any:
-        path = str(getattr(request.url, "path", "/"))
-        if (
-            path in {"/health", "/ping", "/v1/health", "/v1/ping"}
-            or path.startswith("/docs")
-            or path.startswith("/openapi")
-        ):
-            return await call_next(request)
-        acquired = await asyncio.to_thread(request_slots.acquire, True, 1.0)
-        if not acquired:
-            return JSONResponse(
-                status_code=503,
-                content={
-                    "detail": error_detail(
-                        "service_busy",
-                        "too many concurrent requests; retry shortly",
-                    )
-                },
-                headers={"Retry-After": "1"},
-            )
-        try:
-            return await call_next(request)
-        finally:
-            request_slots.release()
-
     def _json_etag(request: Any, state: str) -> str:
         """Weak ETag from the store state token and the request target.
 
@@ -299,8 +283,6 @@ def create_app(
         if norm_path.startswith("/openapi"):
             return await call_next(request)
         token_fn = getattr(faces, "state_token", None)
-        state = str(token_fn()) if callable(token_fn) else "static"
-        pre_etag = _json_etag(request, state)
         if_none_match = str(request.headers.get("if-none-match", "") or "")
         candidates = {part.strip() for part in if_none_match.split(",") if part.strip()}
         pre_allowed = (
@@ -310,6 +292,9 @@ def create_app(
             )
             and not norm_path.endswith("/thumbnail")
         )
+        pre_etag = _json_etag(
+            request, str(await run_in_threadpool(token_fn)) if pre_allowed and callable(token_fn) else "static"
+        )
         if pre_allowed and pre_etag in candidates:
             # The middleware runs before route dependencies, so enforce the
             # service token before returning a pre-handler 304. Without this
@@ -317,7 +302,7 @@ def create_app(
             # instead of 401.
             if token and norm_path not in {"/health", "/ping", "/v1/health", "/v1/ping"}:
                 authorization = str(request.headers.get("authorization", "") or "")
-                if not hmac.compare_digest(authorization, f"Bearer {token}"):
+                if not token_matches(authorization, token):
                     return await call_next(request)
             return Response(
                 status_code=304,
@@ -333,7 +318,7 @@ def create_app(
         async for chunk in response.body_iterator:
             body += chunk
         if pre_allowed:
-            state_after = str(token_fn()) if callable(token_fn) else "static"
+            state_after = str(await run_in_threadpool(token_fn)) if callable(token_fn) else "static"
             etag = _json_etag(request, state_after)
         else:
             etag = f'W/"{hashlib.sha1(body).hexdigest()}"'
@@ -352,10 +337,12 @@ def create_app(
         "/health",
         tags=["system"],
         summary="Readiness and index/model status",
-        description="Never requires a token. Reports face/image counts and whether the stored index matches the active pipeline.",
+        description="Public coarse readiness. Detailed counts and model status require the configured token.",
     )
-    def health() -> dict[str, Any]:
+    def health(request: Request) -> dict[str, Any]:
         payload = faces.health().to_dict()
+        if token and not token_matches(request.headers.get("authorization"), token):
+            return {"ok": bool(payload["ok"]), "api_version": API_VERSION}
         payload["api_version"] = API_VERSION
         return payload
 
@@ -429,8 +416,8 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             data = await read_upload(file)
-            return faces.detect_faces_detailed(
-                data, include_embeddings=include_embeddings
+            return await infer(
+                faces.detect_faces_detailed, data, include_embeddings=include_embeddings
             )
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
@@ -506,7 +493,7 @@ def create_app(
     async def index_image(file: UploadFile = File(...)) -> dict[str, Any]:  # noqa: B008 - FastAPI upload idiom
         try:
             data = await read_upload(file)
-            result = faces.index_image_bytes(data, filename=file.filename or "upload.jpg")
+            result = await infer(faces.index_image_bytes, data, filename=file.filename or "upload.jpg")
         except (FaceServiceError, ValueError) as exc:
             guard_http_error(exc)
         return result.to_dict()
@@ -521,8 +508,8 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             data = await read_upload(file)
-            page = faces.search_by_image_page(
-                data,
+            page = await infer(
+                faces.search_by_image_page, data,
                 face_index=face_index,
                 limit=limit,
                 min_similarity=min_similarity,
@@ -568,9 +555,14 @@ def create_app(
                 detail=error_detail("too_many_files", "at most 20 reference images are allowed"),
             )
         try:
-            blobs = [await read_upload(upload) for upload in files]
-            page = faces.search_by_images_page(
-                blobs,
+            blobs = []
+            remaining = max_batch_bytes
+            for upload in files:
+                blob = await read_upload(upload, min(max_upload_bytes, remaining))
+                remaining -= len(blob)
+                blobs.append(blob)
+            page = await infer(
+                faces.search_by_images_page, blobs,
                 face_index=face_index,
                 limit=limit,
                 min_similarity=min_similarity,
@@ -1410,6 +1402,12 @@ def create_app(
     app.include_router(router, tags=[])
     app.include_router(router, prefix="/v1")
     # Immich-compatible machine-learning endpoints (/ping, /predict).
-    register_immich_routes(app, faces, dependencies=[Depends(require_token)])
+    register_immich_routes(app, faces, dependencies=[Depends(require_token)], infer=infer)
+    # Added last: ASGI order is outermost first; no multipart parser or ETag
+    # state lookup is reached by an unauthorized request.
+    app.add_middleware(
+        RequestGuard, token=token, max_image_bytes=max_upload_bytes,
+        max_batch_bytes=max_batch_bytes, max_json_bytes=max_json_bytes, max_concurrent=max_concurrent,
+    )
 
     return app
