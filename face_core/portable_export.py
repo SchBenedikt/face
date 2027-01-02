@@ -134,8 +134,19 @@ def restore_face_export(
         with tempfile.TemporaryDirectory(prefix="face-restore-") as temp_dir:
             archive_path = Path(temp_dir) / "restore.zip"
             if hasattr(archive_data, "read"):
+                # BinaryIO inputs may be unseekable and may not advertise their
+                # length. Stage at most the compressed-size limit, reading one
+                # extra byte only to distinguish EOF from an oversized input.
+                remaining = MAX_ARCHIVE_BYTES
                 with archive_path.open("wb") as destination:
-                    shutil.copyfileobj(archive_data, destination)
+                    while True:
+                        block = archive_data.read(min(1024 * 1024, remaining + 1))
+                        if not block:
+                            break
+                        if len(block) > remaining:
+                            raise ValueError("The archive exceeds the 128 MiB limit.")
+                        destination.write(block)
+                        remaining -= len(block)
             else:
                 if len(archive_data) > MAX_ARCHIVE_BYTES:
                     raise ValueError("The archive exceeds the 128 MiB limit.")

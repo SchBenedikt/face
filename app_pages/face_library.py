@@ -223,8 +223,9 @@ def render_face_library_page(faces_to_csv, invalidate_persons_cache, invalidate_
                                 key="restore_face_archive_button",
                                 type="primary",
                             ):
+                                restore_file.seek(0)
                                 outcome = restore_face_export(
-                                    restore_file.getvalue(),
+                                    restore_file,
                                     st.session_state.vector_store,
                                     IMAGES_DIR,
                                 )
