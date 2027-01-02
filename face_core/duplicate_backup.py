@@ -97,12 +97,13 @@ def restore_duplicate_backup(
 ) -> dict[str, Any]:
     """Restore a local duplicate cleanup archive and remove it after success."""
     path = Path(archive_path)
-    result = restore_face_export(
-        path.read_bytes(),
-        vector_store,
-        image_directory,
-        skip_existing=True,
-    )
+    with path.open("rb") as archive:
+        result = restore_face_export(
+            archive,
+            vector_store,
+            image_directory,
+            skip_existing=True,
+        )
     if result.get("success"):
         path.unlink(missing_ok=True)
     return result

@@ -83,7 +83,8 @@ required); afterwards everything runs locally.
   delete single faces; CSV or ZIP export (images/embeddings are opt-in;
   ZIPs are capped at 128 MiB). Restoring works only with included
   embeddings and a matching model pipeline, and refuses face IDs that
-  already exist.
+  already exist. Both uploaded and recovery ZIPs enforce the compressed
+  128 MiB limit before parsing; oversized input leaves the index unchanged.
 - **Duplicates**: finds byte-identical image files. Before every deletion a
   preview list is checked and a recovery archive (faces + source images,
   biometric data!) is stored under `data/duplicate_backups` – keep it there
